@@ -1,166 +1,147 @@
-# `setaccio_html` v0.2.0 — Cross-Language Scientific Benchmark Report
+# `setaccio_html` v0.3.0 — Cross-Language Scientific Benchmark Report
 
-This report documents the empirical evaluation of **`setaccio_html` v0.2.0** (Pure Blood `0.0.28 #de7e0ab5`, MIT, `caps: []`, zero `unsafe`, zero FFI, zero external deps, zero ML, **`444.7 KiB` / `455,416` bytes** stripped release binary) across **7 accuracy corpora (`3,205` total benchmark pages)**, **20 live modern web pages**, **linear scaling up to `50 MB` and `100k` nesting**, and **adversarial fuzzing**.
+This report documents the empirical evaluation of **`setaccio_html` v0.3.0** (frozen code commit `9dc64b2`, Pure Blood `0.0.28 #de7e0ab5` pre-alpha, MIT, `caps: []`, zero `unsafe`, zero FFI, zero external deps, zero ML, **`464.4 KiB` / `475,576` bytes** stripped x86_64 release binary, SHA-256 `ec4ba7763e4153e231c8a2f40343c686d35b926928241512537f7ff85d0bfce2`) across **9 accuracy corpora (`3,976` total benchmark pages, including 2 brand-new untouched `v0.3.0` blind WCXB corpora totaling `771` pages)**, **20 live modern web pages**, **paired `v0.2.0 → v0.3.0` linear scaling up to `50 MB` and `100k` nesting**, **adversarial fuzzing (`100,000` + `1,003` cases)**, and **public API / `attrs_pool` / XSS boundary checks**.
 
 ---
 
 ## 1. Environment, Baselines & Statistical Protocol
 
-- **Pinned x86_64 VM Host:** Linux x86_64 QEMU VM, every run pinned to core 0 (`taskset -c 0`), isolated per-run subprocess Peak RSS via `/usr/bin/time -v`. Throughput is computed from in-process extraction wall-clock time over raw input HTML bytes (excluding CLI startup and output JSON serialization via discard mode). All 7 accuracy corpora and `live_20` use **`N >= 5` runs** (median + IQR).
-- **Bare-Metal ARM64 Host:** Linux `aarch64`, `N = 5` runs with `/usr/bin/time -v` Peak RSS and IQR on the repaired 20-page live corpus (`5.806 MiB`).
-- **Exact Baseline Versions & Stripped Binary Sizes:**
-  - `setaccio_html v0.2.0` (`blood 0.0.28 #de7e0ab5`, `--release`, stripped): **`444.7 KiB`** (`455,416` B)
+- **Pinned x86_64 VM Host:** Linux `6.12.111+deb13-amd64` (`glibc 2.41`), QEMU Virtual CPU (`16` vCPUs, `31.3 GB` RAM), every run pinned to core 0 (`taskset -c 0`), isolated per-run subprocess Peak RSS via `/usr/bin/time -v`. Throughput is computed from in-process extraction wall-clock time over raw input HTML bytes (excluding CLI startup and output JSON serialization via discard mode). All 9 accuracy corpora and `live_20` use **`N >= 5` runs** (`N = 10` on `sh_hold91`), reporting median + IQR.
+- **Bare-Metal ARM64 Host:** Linux `6.17.0` `aarch64` (`glibc 2.41`, `15.1 GB` RAM), `N = 5` runs with `/usr/bin/time -v` Peak RSS and IQR on `live_20` (`5.806 MiB`), measured both in 1× streaming mode (directly comparable to `v0.2.0` and rivals) and in a 25× preloaded low-jitter loop (`> 1.1 s` runtime, relative IQR `1.6%–3.3%`).
+- **Exact Baseline Versions, Stripped Binary Sizes & CLI Invocation Flags:**
+  - `setaccio_html v0.3.0` (`blood 0.0.28 #de7e0ab5`, `--release`, stripped x86_64): **`464.4 KiB`** (`475,576` B)
   - `dom_smoothie 0.14.0` (Rust LTO + strip, native `article.text_content`): **`2.16 MB`**
-  - `rs-trafilatura 0.2.2` (git `#2a4f56ee`, Rust LTO + strip): **`5.35 MB`**
-  - `go-trafilatura` (`v1.12.3-0.20250515093937-ae7ea0621e7c`, Go `1.25.0`, `-s -w`): **`13.12 MB`**
-  - `py-trafilatura 2.4.0` (Python `3.14.8` on x86_64 VM / Python `3.13` on bare-metal `aarch64`)
-- **Work-Scope Disclosure:** `setaccio_plain` extracts body prose directly without metadata, JSON-LD, or full-DOM serialization, and omits `<h1>`, `<figcaption>`, and non-prose `<header>` in `v0.2.0`. `dom_smoothie` and `rs-trafilatura` always build a full HTML5 DOM and extract metadata. `go-trafilatura` and `py-trafilatura` `default` additionally run fallback, metadata, and comment passes; `matched_fast` disables fallback, comments, and metadata (`EnableFallback:false, ExcludeComments:true` / `fast=True, include_comments=False, with_metadata=False`) for closer scope parity.
-- **Exact Statistical Protocol:** Every accuracy score uses the official ScrapingHub 4-shingle corpus macro-P/R harmonic mean estimand (`F1 = 2 * mean(P) * mean(R) / (mean(P) + mean(R))`). `diff`, 2-sided paired permutation (`p_perm`, `2,000–5,000` permutations), and paired bootstrap `CI95` (`4,000–10,000` resamples) are computed on the **exact same estimand**. **Holm-Bonferroni** adjusted p-values (`p_holm`) are computed per `(corpus, mode)` family (`m = 6` rivals). No equivalence is claimed when `CI95` spans `0`.
+  - `rs-trafilatura 0.2.2` (git `#2a4f56ee`, Rust LTO + strip, default `extract`): **`5.35 MB`**
+  - `go-trafilatura` (`v1.12.3-0.20250515093937-ae7ea0621e7c`, Go `1.25.0`, `-s -w`): **`13.12 MB`** (`default`: `EnableFallback=true, ExcludeComments=false, metadata=on`; `matched_fast`: `EnableFallback=false, ExcludeComments=true, metadata=off`)
+  - `py-trafilatura 2.4.0` (Python `3.14.8` on x86_64 VM / Python `3.13` on `aarch64`; `default`: `favor_precision=False, include_comments=True, with_metadata=True`; `matched_fast`: `fast=True, include_comments=False, with_metadata=False`)
+- **Work-Scope & Evaluation Protocol:** `setaccio_plain` extracts body prose directly without metadata, JSON-LD, or full-DOM serialization (omitting `<h1>` and `<figcaption>` by default; configurable via `ExtractOptions`). All extractors are scored identically on raw emitted outputs using the official ScrapingHub `evaluate.py` 4-shingle tokenizer without post-stripping. Primary tables report ScrapingHub's corpus macro-P/R harmonic mean (`F1 = 2 * mean(P) * mean(R) / (mean(P) + mean(R))`); untouched blind corpora additionally report per-document mean F1 (`mean_doc_f1`).
+- **Strict Blind vs Post-Hoc Discipline:** Formal 2-sided paired permutation (`p_perm`, `3,000–5,000` permutations), paired bootstrap `CI95` (`6,000–10,000` resamples), and Holm-Bonferroni adjusted p-values (`p_holm`, per `(corpus, mode)` family `m = 6`) are reported **only** on the two newly added untouched `v0.3.0` blind corpora (`cleanportaleval`, `cetd`), and labeled **exploratory** on previously exposed `sh_hold91`/`sh_obf91`/`readability`. All four `v0.3.0` relabeled post-hoc corpora (`cleaneval`, `gt2017`, `l3s-gn1`, `dragnet`) report **descriptive metrics only** (no post-selection `p_holm` claims).
 
 ---
 
-## 2. ScrapingHub Holdout (`sh_holdout_91`), Domain-Disjoint Subset & CSS Obfuscation
+## 2. New Untouched `v0.3.0` Blind WCXB Corpora (`N = 771` Pages)
 
-Development tuning used only `sh_dev_90` (`setaccio_plain F1 = 0.9749`, `setaccio_markdown F1 = 0.9613`).
+Evaluated **one-shot on frozen `v0.3.0` commit `9dc64b2`** with zero prior inspection and zero subsequent `.blood` edits.
 
-### `sh_holdout_91` (`N = 91`, `N = 10` fast / `N = 5` slow runs)
+### A. Untouched Blind: `cleanportaleval` (`N = 71`; `69` Non-Empty GT, `N = 5` runs)
 
-| Engine | F1 | P | R | Exact | Empty | p10 / p50 | Leaks | Throughput (IQR) | Peak RSS | `diff` vs `sp` [`CI95`], `p_holm` |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| **`setaccio_plain`** | **`0.9524`** | `0.9267` | `0.9796` | **`0.3077`** | `0` | **`0.888 / 0.989`** | `0` | **`130.12 MiB/s`** (`7.29`) | **`6.4 MB`** | baseline |
-| **`setaccio_markdown`** | `0.9412` | `0.9058` | `0.9795` | `0.2747` | `0` | `0.872 / 0.982` | `0` | `111.69 MiB/s` (`7.82`) | `6.9 MB` | — |
-| `dom_smoothie` | `0.9421` | `0.9047` | `0.9828` | `0.1648` | `0` | `0.854 / 0.969` | `0` | `31.85 MiB/s` (`3.04`) | `9.7 MB` | `+0.0103 [-0.0101, +0.0269]`, `1.000` |
-| `rs-trafilatura` | `0.9522` | `0.9183` | `0.9888` | `0.2527` | `0` | `0.869 / 0.985` | `0` | `6.89 MiB/s` (`0.54`) | `19.9 MB` | `+0.0002 [-0.0221, +0.0224]`, `1.000` |
-| `go_default` | `0.9517` | `0.9307` | `0.9737` | `0.2747` | `0` | `0.875 / 0.985` | `0` | `4.40 MiB/s` (`0.07`) | `108.3 MB` | `+0.0007 [-0.0194, +0.0202]`, `1.000` |
-| `go_matched_fast` | **`0.9623`** | `0.9408` | `0.9847` | `0.2747` | `0` | `0.886 / 0.985` | `0` | `7.07 MiB/s` (`0.12`) | `104.7 MB` | `-0.0099 [-0.0400, +0.0126]`, `1.000` |
-| `py_default` | `0.9496` | `0.9176` | `0.9839` | `0.2198` | `0` | `0.864 / 0.983` | `0` | `6.24 MiB/s` (`0.78`) | `57.2 MB` | `+0.0028 [-0.0173, +0.0227]`, `1.000` |
-| `py_matched_fast` | `0.9613` | `0.9397` | `0.9839` | `0.2857` | `0` | `0.886 / 0.986` | `0` | `8.51 MiB/s` (`0.41`) | `55.9 MB` | `-0.0089 [-0.0391, +0.0142]`, `1.000` |
+| Engine | Harm. F1 | `mean_doc_f1` (`N=71` / `69`) | P | R | Empty | p10 / p50 | Leaks | Throughput (IQR) | Peak RSS | `sp` `diff` [`CI95`], `p_holm` | `sm` `diff`, `p_holm` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+| **`setaccio_markdown`** | **`0.9485`** | **`0.9327` / `0.9597`** | `0.9462` | **`0.9507`** | `0` | **`0.857 / 0.979`** | `0` | `65.34 MiB/s` (`5.91`) | **`2.82 MB`** | — | baseline |
+| **`setaccio_plain`** | **`0.9474`** | **`0.9316` / `0.9586`** | `0.9458` | `0.9490` | `0` | `0.857 / 0.978` | `0` | **`65.98 MiB/s`** (`7.69`) | `2.98 MB` | baseline | — |
+| `py_matched_fast` | `0.9350` | `0.9171` / `0.9437` | **`0.9480`** | `0.9223` | `0` | `0.837 / 0.972` | `0` | `3.40 MiB/s` (`0.18`) | `45.14 MB` | **`+0.0124 [+0.0027,+0.0248]`, `0.0182`** | **`+0.0135`, `0.0074`** |
+| `dom_smoothie` | `0.9345` | `0.9163` / `0.9429` | `0.9218` | `0.9476` | `0` | `0.831 / 0.972` | `0` | `16.25 MiB/s` (`1.56`) | `7.07 MB` | **`+0.0128 [+0.0051,+0.0228]`, `0.0012`** | **`+0.0139`, `0.0012`** |
+| `rs-trafilatura` | `0.9287` | `0.9108` / `0.9372` | `0.9361` | `0.9214` | `0` | `0.829 / 0.960` | `0` | `2.88 MiB/s` (`0.18`) | `11.81 MB` | **`+0.0187 [+0.0086,+0.0317]`, `0.0012`** | **`+0.0198`, `0.0012`** |
+| `py_default` | `0.9201` | `0.9005` / `0.9266` | `0.9012` | `0.9399` | `0` | `0.792 / 0.956` | `0` | `2.29 MiB/s` (`0.14`) | `47.30 MB` | **`+0.0273 [+0.0134,+0.0441]`, `0.0012`** | **`+0.0284`, `0.0012`** |
+| `go_default` | `0.9125` | `0.8918` / `0.9177` | `0.8928` | `0.9330` | `0` | `0.771 / 0.937` | `0` | `2.43 MiB/s` (`0.17`) | `94.75 MB` | **`+0.0349 [+0.0181,+0.0547]`, `0.0012`** | **`+0.0360`, `0.0012`** |
+| `go_matched_fast` | `0.9055` | `0.8824` / `0.9079` | `0.8929` | `0.9185` | `0` | `0.698 / 0.936` | `0` | `3.16 MiB/s` (`0.32`) | `87.96 MB` | **`+0.0419 [+0.0230,+0.0628]`, `0.0012`** | **`+0.0430`, `0.0012`** |
 
-- **Domain-Disjoint Holdout Subset (`N = 68` of 91 pages with zero domain overlap against `sh_dev_90`):** `setaccio_plain = 0.9465`, `setaccio_markdown = 0.9364`, `dom_smoothie = 0.9386`, `rs-trafilatura = 0.9557`, `go_default = 0.9489`, `go_fast = 0.9630`, `py_default = 0.9501`, `py_fast = 0.9620`.
-- **Non-ASCII Holdout Subset (`N = 8` of 91 pages):** `setaccio_plain = 0.8286`, `setaccio_markdown = 0.8259` vs `dom_smoothie = 0.9163`, `rs = 0.9098`, `go_default = 0.9213`, `go_fast = 0.9243`, `py_default = 0.9183`, `py_fast = 0.9243` (disclosed ~9-point deficit tracked for `v0.3.0`; the 1 CJK page scored `1.000`).
-- **Markdown Diagnostic on `sh_holdout_91`:** Stripping Markdown syntax leaves `setaccio_markdown` unchanged (`0.9412 -> 0.9408`); removing `# H1` raises F1 to `0.9432` (vs `py-trafilatura(output_format="markdown")` raw `0.9470`, Exact `0.2088`). Inspecting the top-5 `sp` vs `sm` gap pages confirms `5/5` contain `<header>` and `4/5` contain `<figure>/<figcaption>`, which `extract_html` intentionally keeps and `extract_plain_text` skips.
+*Note:* `2` of the `71` documents (`274020ec55`, `b0dcb099a7`) have empty ground truth (`tc = 0`, `F1 = 0.0` across all 8 engines); on the `69` non-empty pages `setaccio_markdown` reaches `mean_doc_f1 = 0.9597` and its worst non-empty page scores `0.748`.
 
-### Total CSS Obfuscation Stress Test (`sh_hold91_css_obfuscated`, all `class`/`id` MD5-hashed, `N = 5` runs)
+### B. Untouched Blind: `cetd` (`N = 700`, `N = 5` runs)
 
-| Engine | F1 | P | R | Leaks | Throughput (IQR) | Peak RSS | `diff` vs `sp` [`CI95`], `p_holm` |
+| Engine | Harm. F1 (Rank/7) | `mean_doc_f1` | P | R | Empty | p10 / p50 | Leaks | Throughput (IQR) | Peak RSS | `sp` `diff` [`CI95`], `p_holm` | `sm` `diff`, `p_holm` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+| `py_default` | **`0.9214`** (1) | **`0.9136`** | `0.9732` | `0.8748` | `0` | **`0.767 / 0.956`** | `0` | `1.77 MiB/s` (`0.07`) | `59.30 MB` | **`-0.0106 [-0.0157,-0.0056]`, `0.0020`** | **`-0.0090`, `0.0083`** |
+| `dom_smoothie` | `0.9191` (2) | `0.9068` | `0.9654` | **`0.8770`** | `0` | `0.683 / 0.970` | `0` | `12.32 MiB/s` (`0.59`) | `14.05 MB` | `-0.0083 [-0.0144,-0.0019]`, `0.0506` | `-0.0067`, `0.1853` |
+| `go_default` | `0.9157` (3) | `0.9046` | `0.9641` | `0.8720` | `0` | `0.725 / 0.948` | `0` | `1.62 MiB/s` (`0.08`) | `119.48 MB` | `-0.0049 [-0.0107,+0.0010]`, `0.2749` | `-0.0034`, `0.6688` |
+| `py_matched_fast` | `0.9143` (4) | `0.9008` | **`0.9845`** | `0.8535` | `0` | `0.720 / 0.954` | `0` | `2.49 MiB/s` (`0.23`) | `58.84 MB` | `-0.0036 [-0.0085,+0.0016]`, `0.3659` | `-0.0020`, `0.6688` |
+| **`setaccio_markdown`** | `0.9124` (**5**) | `0.9015` (4/7) | `0.9841` | `0.8503` | `0` | `0.723 / 0.947` | `0` | `51.11 MiB/s` (`3.08`) | **`5.46 MB`** | — | baseline |
+| **`setaccio_plain`** | `0.9108` (**5**) | `0.8999` (5/7) | `0.9836` | `0.8480` | `0` | `0.722 / 0.944` | `0` | **`57.28 MiB/s`** (`3.13`) | `5.82 MB` | baseline | — |
+| `rs-trafilatura` | `0.9072` (6) | `0.8943` | `0.9610` | `0.8591` | `0` | `0.711 / 0.956` | `0` | `2.71 MiB/s` (`0.07`) | `25.86 MB` | `+0.0036 [-0.0042,+0.0120]`, `0.3809` | `+0.0052`, `0.6688` |
+| `go_matched_fast` | `0.8895` (7) | `0.8757` | `0.9461` | `0.8393` | `0` | `0.688 / 0.944` | `0` | `2.56 MiB/s` (`0.25`) | `116.25 MB` | **`+0.0213 [+0.0101,+0.0336]`, `0.0020`** | **`+0.0229`, `0.0020`** |
+
+- **Pareto ratios on `cetd`:** `setaccio_plain` runs **`4.65×–35.36×` faster** at **`2.41×–20.53×` lower RSS** (`32.4×` faster / `10.2×` lower RSS vs `py_default`); `setaccio_markdown` runs **`4.15×–31.55×` faster** at **`2.57×–21.88×` lower RSS** (`28.9×` faster / `10.9×` lower RSS vs `py_default`).
+- **Disclosed `cetd` weaknesses:**
+  - `cetd.non_ascii_sub` (`N = 46`): `setaccio` finishes **last** (`sp = 0.8816`, `sm = 0.8829`) behind `ds (0.9453)`, `go (0.9223)`, `py (0.9189)`, `pf (0.9159)`, `gf (0.9130)`, and `rs (0.9006)`. (On the tiny `N = 3` CJK subset: `sp = 0.7780`, `sm = 0.7785`, `go = 0.8041`, `gf = 0.7846`, `ds = 0.7403`, `rs = 0.7365`, `pf = 0.7321`, `py = 0.7186`.)
+  - `cetd` `worst5` are all recall truncations on long multi-section articles (`f8e64e21cc`: `tc=21,719, pc=4,011, sp=0.302, ds=0.306, py=0.942`; `f13ce845d4`: `tc=25,034, pc=4,642, sp=0.329, ds=0.985, py=0.120`).
+
+---
+
+## 3. Paired `v0.2.0 → v0.3.0` Comparison Across All 7 Prior Corpora (`N = 3,205` Pages)
+
+All `v0.2.0` (`5249440`) and `v0.3.0` (`9dc64b2`) numbers were collected on the exact same pinned x86_64 host (`taskset -c 0`, `N >= 5` runs). Corpora inspected during `v0.3.0` bug fixing are explicitly labeled **post-hoc (descriptive only)**.
+
+| Corpus (`N`, Status) | `sp` `v0.2.0 → v0.3.0` F1 | `sm` `v0.2.0 → v0.3.0` F1 | `sp` `emp / tiny` (`v0.3.0`) | `sp` `MiB/s` (`v0.2.0 → v0.3.0`) | `sp` RSS MB (`v0.2.0 → v0.3.0`) | `lk` (`sp / sm`) | Best Rival F1 |
 |---|---:|---:|---:|---:|---:|---:|---|
-| **`setaccio_plain`** | `0.9300` | `0.8866` | `0.9779` | `0` | **`104.70 MiB/s`** (`10.87`) | **`5.1 MB`** | baseline |
-| **`setaccio_markdown`** | `0.9155` | `0.8609` | `0.9776` | `0` | `99.39 MiB/s` (`9.28`) | `5.0 MB` | — |
-| `dom_smoothie` | `0.9100` | `0.8731` | `0.9502` | `0` | `22.42 MiB/s` (`1.25`) | `9.0 MB` | `+0.0200 [-0.0092, +0.0546]`, `1.000` |
-| `rs-trafilatura` | `0.8777` | `0.7944` | `0.9805` | `0` | `4.97 MiB/s` (`0.56`) | `16.6 MB` | **`+0.0523 [+0.0235, +0.0862]`, `0.0012`** |
-| `go_default` | `0.9157` | `0.8763` | `0.9588` | `0` | `2.64 MiB/s` (`0.09`) | `107.1 MB` | `+0.0143 [-0.0101, +0.0405]`, `1.000` |
-| `go_matched_fast` | `0.9132` | `0.8717` | `0.9589` | `1` | `5.43 MiB/s` (`0.41`) | `98.3 MB` | `+0.0168 [-0.0199, +0.0552]`, `1.000` |
-| `py_default` | `0.9345` | `0.8911` | `0.9824` | `0` | `3.98 MiB/s` (`0.46`) | `55.5 MB` | `-0.0045 [-0.0228, +0.0112]`, `1.000` |
-| `py_matched_fast` | **`0.9393`** | `0.9003` | `0.9820` | `0` | `6.11 MiB/s` (`0.32`) | `53.2 MB` | `-0.0093 [-0.0393, +0.0140]`, `1.000` |
+| `sh_hold91` (`91`, holdout) | `0.9524 → 0.9524` | `0.9412 → 0.9412` | `0 / 0` | `130.12 → 111.14` (`-14.6%`) | `6.36 → 5.73` | `0 / 0` | `gf 0.9623` |
+| `sh_obf91` (`91`, CSS-obf) | `0.9300 → 0.9307` | `0.9155 → 0.9162` | `0 / 0` | `104.70 → 125.18` (`+19.6%`) | `5.05 → 4.79` | `0 / 0` | `pf 0.9393` |
+| `readability` (`115`, exploratory) | `0.9534 → 0.9526` | `0.9622 → 0.9613` | `0 / 0` | `96.19 → 112.21` (`+16.7%`) | `11.49 → 7.81` (`-32%`) | `2* / 2*` | `ds 0.9966` |
+| `l3s-gn1` (`621`, post-hoc) | `0.8860 → 0.9016` (`+1.56`) | `0.8759 → 0.9031` (`+2.72`) | `0 / 0` | `53.62 → 56.07` | `4.95 → 3.41` (`-31%`) | `0 / 0` | `ds 0.9273` |
+| `gt2017` (`180`, post-hoc) | `0.8417 → 0.8505` (`+0.88`) | `0.8339 → 0.8434` (`+0.95`) | `0 / 0` | `97.05 → 104.71` | `12.86 → 9.20` (`-28%`) | `0 / 1*` | `pf 0.8466` |
+| `cleaneval` (`738`, post-hoc) | `0.8957 → 0.9044` (`+0.87`) | `0.8723 → 0.9069` (`+3.46`) | **`0 / 0`** (was `1 / 3`) | `44.23 → 45.13` | `4.77 → 3.98` (`-17%`) | `2* / 2*` | `ds 0.8900` |
+| `dragnet` (`1,379`, post-hoc) | `0.8537 → 0.8540` | `0.8561 → 0.8569` | `1 / 0` | `49.94 → 50.07` | `13.33 → 7.82` (`-41%`) | `6* / 6*` | `py 0.8972` |
+
+- **`sh_dev_90`:** `sp = 0.9754`, `sm = 0.9697`.
+- **Domain-Disjoint Holdout (`sh_dom_disj`, `N = 68` of 91):** `sp = 0.9464` (6th/7), `sm = 0.9364` (7th/7) vs `ds 0.9386`, `go 0.9489`, `py 0.9501`, `rs 0.9557`, `pf 0.9620`, `gf 0.9630`.
+- **Non-ASCII Holdout (`sh_non_ascii_8`, `N = 8` of 91):** `sp = 0.8286`, `sm = 0.8259` (last of 7 vs `0.9098–0.9243` for rivals).
+
+### Per-Document Before/After Verification of `v0.2.0` Failure Modes (`sp`)
+
+- **CleanEval `pc=6` collapses & empty (`4/4` recovered):**
+  - `1ea9731683` (`tc = 18,049`): `v0.2.0 F1 = 0.0000` (`6 chars`) → **`v0.3.0 F1 = 0.9894`** (`P = 0.9981, R = 0.9809`, `17,681 chars`)
+  - `395e729519` (`tc = 34,525`): `v0.2.0 F1 = 0.0000` (`6 chars`) → **`v0.3.0 F1 = 0.9956`** (`P = 1.0000, R = 0.9912`, `34,208 chars`)
+  - `3ee20d6b2c` (`tc = 4,447`): `v0.2.0 F1 = 0.0000` (`6 chars`) → **`v0.3.0 F1 = 0.9730`** (`P = 1.0000, R = 0.9474`, `4,221 chars`)
+  - `8d75938bb0` (`tc = 9,915`): `v0.2.0 F1 = 0.0000` (`0 chars`) → **`v0.3.0 F1 = 0.8851`** (`P = 0.8124, R = 0.9721`, `11,540 chars`)
+- **GT2017 `22.7 KB` GDPR CMP vendor-modal hijacks (`4/4` CMP modals pruned; `2/4` substantial articles recovered):**
+  - `1060054fcc` (`tc = 6,289`): `v0.2.0 F1 = 0.0000` (`22,730 chars`) → **`v0.3.0 F1 = 0.7969`** (`P = 0.9370, R = 0.6932`, `4,679 chars`)
+  - `98aa28b0d5` (`tc = 2,465`): `v0.2.0 F1 = 0.0000` (`22,737 chars`) → **`v0.3.0 F1 = 0.7886`** (`P = 0.6936, R = 0.9138`, `3,245 chars`)
+  - `61f3c2b35f` (`tc = 39` stub GT) & `ac99cf70dd` (`tc = 50` stub GT): CMP modal pruned (`22,730 → 567 / 842 chars`), both remain `F1 = 0.0000` against 39–50 char stub ground truths.
 
 ---
 
-## 3. External WCXB Evaluation (3 Untouched Blind Corpora + Readability + Post-Hoc L3S-GN1)
+## 4. Deterministic Leak Detector Audit (All 9 Corpora)
 
-The first three corpora (`2,297` pages) were evaluated **one-shot on frozen `v0.2.0` (`5249440`) with zero subsequent parser/heuristic changes**. All timings use `N = 5` runs (`taskset -c 0`).
-
-### A. Untouched Blind: `google-trends-2017` (`N = 180`)
-
-| Engine | F1 | P | R | Empty | p10 / p50 | Leaks | Throughput (IQR) | Peak RSS | `sp` `diff` [`CI95`], `p_holm` |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| **`setaccio_plain`** | `0.8417` | `0.8563` | `0.8275` | `0` | `0.401 / 0.928` | `0` | **`97.05 MiB/s`** (`11.42`) | **`12.9 MB`** | baseline |
-| **`setaccio_markdown`** | `0.8339` | `0.8376` | `0.8303` | `0` | `0.375 / 0.929` | `1`* | `95.89 MiB/s` (`10.22`) | `12.6 MB` | — |
-| `dom_smoothie` | `0.7906` | `0.8059` | `0.7758` | `0` | `0.229 / 0.889` | `0` | `28.35 MiB/s` (`2.70`) | `19.4 MB` | **`+0.0511 [+0.0173, +0.0864]`, `0.0216`** |
-| `rs-trafilatura` | `0.8420` | `0.8463` | `0.8377` | `0` | `0.429 / 0.928` | `1` | `6.06 MiB/s` (`0.12`) | `44.0 MB` | `-0.0003 [-0.0278, +0.0275]`, `1.000` |
-| `go_default` | `0.8293` | `0.8327` | `0.8259` | `0` | `0.302 / 0.926` | `4` | `4.90 MiB/s` (`0.22`) | `124.8 MB` | `+0.0124 [-0.0135, +0.0393]`, `1.000` |
-| `go_matched_fast` | `0.8305` | `0.8621` | `0.8012` | `0` | `0.302 / 0.926` | `2` | `7.91 MiB/s` (`0.42`) | `118.5 MB` | `+0.0112 [-0.0194, +0.0409]`, `1.000` |
-| `py_default` | `0.8407` | `0.8522` | `0.8295` | `0` | `0.439 / 0.928` | `0` | `4.39 MiB/s` (`0.12`) | `81.5 MB` | `+0.0010 [-0.0249, +0.0261]`, `1.000` |
-| `py_matched_fast` | **`0.8466`** | `0.8836` | `0.8127` | `0` | `0.388 / 0.931` | `0` | `5.53 MiB/s` (`0.17`) | `81.5 MB` | `-0.0050 [-0.0338, +0.0235]`, `1.000` |
-
-*Known tail failure mode:* `4` pages (`1060054fcc`, `98aa28b0d5`, `61f3c2b35f`, `ac99cf70dd`) suffered a repeated `~22.7 KB` boilerplate-hijack failure (tracked for `v0.3.0`).
-
-### B. Untouched Blind: `cleaneval` (`N = 738`)
-
-| Engine | F1 | P | R | Empty | p10 / p50 | Leaks | Throughput (IQR) | Peak RSS | `sp` `diff` [`CI95`], `p_holm` |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| **`setaccio_plain`** | **`0.8957`** | `0.8717` | `0.9211` | `1` | **`0.666 / 0.960`** | `2`* | **`44.23 MiB/s`** (`2.67`) | **`4.8 MB`** | baseline |
-| **`setaccio_markdown`** | `0.8723` | `0.8273` | `0.9225` | `1` | `0.572 / 0.950` | `2`* | `33.67 MiB/s` (`4.37`) | `7.2 MB` | trails `ds` (`-0.0177`, `p_holm=0.016`) |
-| `dom_smoothie` | `0.8900` | `0.8908` | `0.8893` | `0` | `0.640 / 0.962` | `2`* | `8.02 MiB/s` (`0.63`) | `8.1 MB` | `+0.0057 [-0.0053, +0.0168]`, `0.317` |
-| `rs-trafilatura` | `0.7975` | `0.7123` | `0.9059` | `0` | `0.218 / 0.884` | `3` | `1.90 MiB/s` (`0.10`) | `17.3 MB` | **`+0.0982 [+0.0808, +0.1151]`, `0.002`** |
-| `go_default` | `0.8770` | `0.8842` | `0.8701` | `0` | `0.644 / 0.945` | `3` | `0.70 MiB/s` (`0.03`) | `109.2 MB` | **`+0.0187 [+0.0074, +0.0299]`, `0.002`** |
-| `go_matched_fast` | `0.7578` | `0.7982` | `0.7213` | `0` | `0.052 / 0.871` | `24` | `1.64 MiB/s` (`0.09`) | `100.5 MB` | **`+0.1379 [+0.1178, +0.1580]`, `0.002`** |
-| `py_default` | `0.8799` | `0.8742` | `0.8858` | `12` | `0.639 / 0.944` | `2`* | `1.30 MiB/s` (`0.05`) | `54.1 MB` | **`+0.0158 [+0.0045, +0.0265]`, `0.0107`** |
-| `py_matched_fast` | `0.8460` | `0.8571` | `0.8351` | `13` | `0.423 / 0.928` | `3` | `1.88 MiB/s` (`0.08`) | `49.9 MB` | **`+0.0498 [+0.0352, +0.0638]`, `0.002`** |
-
-- *Non-ASCII multilingual subset (`N = 16`):* `setaccio_plain = 0.9293` (#1), `py_default = 0.9077`, `dom_smoothie = 0.8987`, `go_default = 0.8951`, `setaccio_markdown = 0.8660`.
-- *Known tail failure mode:* `3` large documents (`1ea9731683`, `395e729519`, `3ee20d6b2c`) silently collapsed to `6` characters (`F1 = 0.0`, bypassing `emp`) and `1` page returned empty (tracked for `v0.3.0`).
-
-### C. Untouched Blind: `dragnet` (`N = 1,379`)
-
-| Engine | F1 | P | R | Empty | p10 / p50 | Leaks | Throughput (IQR) | Peak RSS | `sp` `diff` [`CI95`], `p_holm` | `sm` `diff`, `p_holm` |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
-| **`setaccio_plain`** | `0.8537` | `0.8954` | `0.8157` | `1` | `0.447 / 0.930` | `6`* | **`49.94 MiB/s`** (`3.16`) | **`13.3 MB`** | baseline | — |
-| **`setaccio_markdown`** | `0.8561` | `0.8935` | `0.8217` | `1` | `0.451 / 0.930` | `6`* | `45.31 MiB/s` (`7.07`) | `13.1 MB` | — | baseline |
-| `dom_smoothie` | `0.8442` | `0.9027` | `0.7927` | `0` | `0.391 / 0.929` | `1` | `15.39 MiB/s` (`1.04`) | `22.5 MB` | `+0.0095 [+0.0006,+0.0185]`, `0.075` | **`+0.0120`, `0.024`** |
-| `rs-trafilatura` | `0.8240` | `0.8471` | `0.8022` | `0` | `0.340 / 0.906` | `2` | `2.72 MiB/s` (`0.11`) | `26.4 MB` | **`+0.0296 [+0.0191,+0.0407]`, `0.003`** | **`+0.0321`, `0.003`** |
-| `go_default` | `0.8652` | `0.9105` | `0.8241` | `0` | `0.471 / 0.937` | `1` | `1.79 MiB/s` (`0.06`) | `172.0 MB` | **`-0.0115 [-0.0192,-0.0030]`, `0.030`** | **`-0.0090`, `0.044`** |
-| `go_matched_fast` | `0.8559` | `0.9094` | `0.8084` | `0` | `0.412 / 0.935` | `6` | `2.88 MiB/s` (`0.07`) | `172.8 MB` | `-0.0022 [-0.0111,+0.0070]`, `0.597` | `+0.0002`, `0.961` |
-| `py_default` | **`0.8972`** | `0.9002` | `0.8941` | `0` | **`0.703 / 0.953`** | `1` | `1.92 MiB/s` (`0.07`) | `82.7 MB` | **`-0.0435 [-0.0519,-0.0351]`, `0.003`** | **`-0.0410`, `0.003`** |
-| `py_matched_fast` | `0.8414` | `0.9233` | `0.7729` | `0` | `0.330 / 0.936` | `2` | `3.20 MiB/s` (`0.21`) | `58.3 MB` | `+0.0123 [+0.0018,+0.0222]`, `0.060` | **`+0.0147`, `0.020`** |
-
-### D. `readability` (`N = 115`) & Post-Hoc `l3s-gn1` (`N = 621`)
-
-- **`readability` (`N = 115`, `N = 5` runs; Mozilla Readability test suite):** `dom_smoothie` leads at **`0.9966`** (`22.6 MiB/s`, `17.5 MB`); `setaccio_markdown` scores **`0.9622`** (`85.6 MiB/s`, `12.4 MB` — significantly beating `rs-trafilatura 0.9284`, `go_fast 0.9287`, `py_default 0.9346`, `py_fast 0.9364`, `p_holm <= 0.0304`); `setaccio_plain` scores `0.9534` (`96.2 MiB/s`, `11.5 MB`).
-- **Post-hoc `l3s-gn1` (`N = 621`, `N = 5` runs):** Relabeled post-hoc after inspecting `65/621` initial empties (`F1 = 0.8420`) and adding WHATWG omitted-`</head>` auto-close (`0/621` empties, **`F1 = 0.8860`** @ `53.6 MiB/s` / `5.0 MB` RSS; `setaccio_markdown = 0.8759` @ `49.9 MiB/s`). Significantly beats `rs-trafilatura` (`0.8139`) and `go_fast` (`0.8101`, `p_holm = 0.002`), while trailing `dom_smoothie` (`0.9273`, `p_holm = 0.002`) and `go_default` (`0.9056`, `p_holm = 0.011`).
-
----
-
-## 4. Deterministic Leak Detector Audit
-
-All 8 engines were scanned on every corpus using four deterministic regexes:
-1. **`danger_tag`**: `<(?:script|style|noscript|iframe|img|svg|meta|link|object|embed)\b[^>]*>`
-2. **`struct_tag`**: `</?(?:div|span|p|table|tr|td|th|ul|li|header|footer|nav|section|article|aside|form|input|button)\b[^>]*>`
-3. **`css_js`**: `@media\s*\(...\)\s*\{`, `document\.getElementById\(`, `window\.addEventListener\(`, or inline CSS `{...display:|background-color:|font-size:...}`
-4. **`hydration`**: `__NEXT_DATA__`, `window.__INITIAL_STATE__`, or `"@context":"https?://schema.org"`
-
-**Verified audit of every non-zero hit for `setaccio_html`:**
-- **`sh_hold91`, `sh_obf91`, `l3s-gn1`, `gt2017` (`plain`):** **`0` hits** across all 4 categories.
-- **`gt2017` (`markdown`, `1/180`):** page `e4d6e138425a9a28` retains NPR's visible "Embed" audio-player copy-paste widget text (`<iframe src="https://www.npr.org/player/embed/...">`), omitted by `extract_plain_text`.
-- **`dragnet` (`6/1,379`):** all 6 hits (`24d26dac`, `5f429a42`, `81e99ab7`, `b058146c`, `b2875fec`, `cbdc651c`) are decoded `&lt;ul&gt;` comment-form allowed-HTML instructions (`<i> • <strong> • <ul> <ol> <li>`) on Schneier blog posts (`0` unstripped raw HTML tags, `0` danger/CSS/JS/hydration; `ds`/`go`/`py` stripped that comment footer on 5 of 6 posts).
-- **`readability` (`2/115`), `cleaneval` (`2/738`), `live20` (`2/20`):** identical across all 8 engines — genuine HTML/CSS/PHP documentation code examples (`5593c6b7`, `f6a1c98f`, `0ecaa01d`, `4332b72b`, `tailwindcss`, `pharos_report_rust_lang`).
+Every output across all 8 engines and 9 corpora was scanned with 4 regexes (`danger_tag`, `struct_tag`, `css_js`, `hydration`):
+- **`cleanportaleval`, `cetd`, `sh_hold91`, `sh_obf91`, `l3s-gn1`:** **`0` hits** in both `sp` and `sm`.
+- **`gt2017`:** `sp = 0`, `sm = 1` (NPR visible "Embed" audio-player copy-paste widget text containing `<iframe src="https://www.npr.org/player/embed/...">`).
+- **`cleaneval` (`2/738`) & `readability` (`2/115`):** identical genuine HTML/JS documentation code examples across `ds`/`py` and all 8 engines on `readability`.
+- **`dragnet` (`6/1,379`):** decoded `&lt;ul&gt;` comment-form allowed-HTML boilerplate lines on 6 Schneier blog posts (`0` raw unstripped HTML tags; `ds`/`go`/`py` pruned that comment footer on 5 of 6 posts, hence `lk = 1`).
 
 ---
 
 ## 5. Live-Web 20-Page Corpus (`live_20`, `5.806 MiB`, `N = 5`)
 
-Replaces `pypi_requests` (Fastly JS bot-stub) with `docs_rs_serde` (`https://docs.rs/serde/latest/serde/`).
-
-### Bare-Metal Linux `aarch64` (`N = 5`) vs Pinned x86_64 QEMU VM (`N = 5`)
-
 | Engine | Bare-Metal `aarch64` `MiB/s` (IQR) | `aarch64` Peak RSS | x86_64 VM `MiB/s` (IQR) | x86_64 VM Peak RSS |
 |---|---:|---:|---:|---:|
-| **`setaccio_plain`** | **`91.81 MiB/s`** (`13.24`) | **`16.62 MB`** | **`48.83 MiB/s`** (`8.89`) | **`17.24 MB`** |
-| **`setaccio_markdown`** | **`81.57 MiB/s`** (`15.66`) | **`16.50 MB`** | **`47.32 MiB/s`** (`7.35`) | **`17.35 MB`** |
-| `dom_smoothie 0.14.0` | `26.37 MiB/s` (`2.00`) | `28.55 MB` | `16.60 MiB/s` (`0.91`) | `24.69 MB` |
-| `rs-trafilatura 0.2.2` | — | — | `3.66 MiB/s` (`0.13`) | `35.90 MB` |
-| `go-trafilatura` `matched_fast` | — | — | `3.90 MiB/s` (`0.62`) | `122.44 MB` |
-| `go-trafilatura` `default` | — | — | `1.41 MiB/s` (`0.10`) | `132.32 MB` |
-| `py-trafilatura` `matched_fast` | `6.84 MiB/s` (`0.60`) | `75.32 MB` | `3.32 MiB/s` (`0.35`) | `76.26 MB` |
-| `py-trafilatura` `default` | `4.92 MiB/s` (`0.24`) | `93.28 MB` | `2.23 MiB/s` (`0.11`) | `94.20 MB` |
+| **`setaccio_plain` `v0.3.0` (1× streaming)** | `87.05 MiB/s` (`17.84`) | **`6.88 MB`** (`-58.6%` vs `v0.2.0`) | **`56.42 MiB/s`** (`3.67`) | **`8.79 MB`** (`-49.0%`) |
+| **`setaccio_markdown` `v0.3.0` (1× streaming)** | `75.61 MiB/s` (`28.09`) | **`6.88 MB`** (`-58.3%` vs `v0.2.0`) | `51.97 MiB/s` (`6.88`) | **`8.70 MB`** (`-49.9%`) |
+| `setaccio_plain` `v0.3.0` (25× preloaded, `>1.1s`) | `127.11 MiB/s` (`4.16`, `3.3%` rel IQR) | `12.25 MB` (all 20 HTMLs in RAM) | — | — |
+| `setaccio_markdown` `v0.3.0` (25× preloaded, `>1.2s`) | `117.94 MiB/s` (`1.83`, `1.6%` rel IQR) | `12.12 MB` (all 20 HTMLs in RAM) | — | — |
+| `setaccio_plain` `v0.2.0` (1× streaming) | `91.81 MiB/s` (`13.24`) | `16.62 MB` | `48.83 MiB/s` (`8.89`) | `17.24 MB` |
+| `dom_smoothie 0.14.0` (1×) | `26.37 MiB/s` (`2.00`) | `28.55 MB` | `16.60 MiB/s` (`0.91`) | `24.69 MB` |
+| `rs-trafilatura 0.2.2` (1×) | — | — | `3.66 MiB/s` (`0.13`) | `35.90 MB` |
+| `go-trafilatura` `matched_fast` (1×) | — | — | `3.90 MiB/s` (`0.62`) | `122.44 MB` |
+| `go-trafilatura` `default` (1×) | — | — | `1.41 MiB/s` (`0.10`) | `132.32 MB` |
+| `py-trafilatura` `matched_fast` (1×) | `6.84 MiB/s` (`0.60`) | `75.32 MB` | `3.32 MiB/s` (`0.35`) | `76.26 MB` |
+| `py-trafilatura` `default` (1×) | `4.92 MiB/s` (`0.24`) | `93.28 MB` | `2.23 MiB/s` (`0.11`) | `94.20 MB` |
 
-Isolated `sqlite_syntax` (`2.04 MB` HTML) Peak RSS: **`17.34 MB`**. Manual page audits confirm `wiki_tables_gdp` retains `10/10` top countries in both `plain` and `markdown`, `stripe_pricing` extracts genuine product/plan headings (`8.6 KB`, matching `rs-trafilatura 8.4 KB`), and `svelte_dev` (`715 B`) cleanly matches `py-trafilatura` (`850 B`).
+Isolated `sqlite_syntax` (`2.04 MB` HTML) Peak RSS dropped from `17.34 MB` (`v0.2.0`) to **`8.45 MB`** (`v0.3.0`, **`-51.3%`**).
 
 ---
 
-## 6. Linear O(N) Scaling (`100 KB → 50 MB`) & Adversarial Fuzzing
+## 6. Linear O(N) Scaling (`100 KB → 50 MB`), Fuzzing & API Security Audit
 
-### Dense-Card Scaling (`N = 5` runs for `setaccio`; `N = 3` for `ds@1MB`, `N = 1` for slower baselines)
+### Paired `v0.2.0 → v0.3.0` Dense-Card & Deep-Nesting Scaling (`N = 5` for `setaccio`; `N = 1` for slower rivals on `10 MB`/`50 MB`)
 
-| Workload | `setaccio_plain` `MiB/s` (IQR) / RSS | `setaccio_markdown` `MiB/s` (IQR) / RSS | `dom_smoothie` `MiB/s` / RSS | `rs-traf` `MiB/s` / RSS | `py_default` `MiB/s` / RSS | `go_default` `MiB/s` / RSS |
-|---|---:|---:|---:|---:|---:|---:|
-| `card_100kb` | `12.11` (`0.68`) / `3.7 MB` | `12.34` (`0.60`) / `3.8 MB` | — | — | — | — |
-| `card_1mb` | `10.18` (`1.31`) / **`20.9 MB`** | `9.08` (`0.50`) / `20.9 MB` | `2.60` / `29.3 MB` | `1.29` / `43.1 MB` | `0.33` / `87.2 MB` | `0.29` / `237.5 MB` |
-| `card_10mb` | `9.60` (`0.70`) / **`192.5 MB`** | `8.03` (`0.56`) / `192.5 MB` | `2.32` / `260.3 MB` | `1.24` / `366.9 MB` | `0.20` / `527.8 MB` | `0.10` / **`5,292.8 MB`** |
-| `card_25mb` | `8.51` (`1.13`) / `473.8 MB` | `7.90` (`0.91`) / `474.0 MB` | — | — | — | — |
-| `card_50mb` | **`8.75`** (`0.58`) / **`945.6 MB`** | **`7.62`** (`0.63`) / `946.6 MB` | `1.91` / `1,298.2 MB` | — | — | — |
+| Workload | `v0.2.0 sp` `MiB/s` / RSS | **`v0.3.0 sp`** `MiB/s` (IQR) / RSS | **`v0.3.0 sm`** `MiB/s` (IQR) / RSS | `dom_smoothie` `MiB/s` / RSS | `rs-traf` / `py` / `go` RSS |
+|---|---:|---:|---:|---:|---:|
+| `card_100kb` | `12.11` / `3.7 MB` | `12.15` (`3.70`) / **`2.69 MB`** | `8.67` (`2.31`) / `2.68 MB` | — | — |
+| `card_1mb` | `10.18` / `20.87 MB` | `10.43` (`3.50`) / **`10.34 MB`** (`-50%`) | `9.37` (`1.29`) / `10.23 MB` | `2.60` / `29.3 MB` | `43.1` / `87.2` / `237.5 MB` |
+| `card_10mb` | `9.60` / `192.47 MB` | `9.80` (`0.67`) / **`90.61 MB`** (`-53%`) | `7.43` (`0.21`) / `90.60 MB` | `2.32` / `260.3 MB` | `366.9` / `527.8` / `5,292.8 MB` |
+| `card_25mb` | `8.51` / `473.84 MB` | `9.70` (`0.68`) / **`180.84 MB`** (`-62%`) | `8.89` (`0.84`) / `194.65 MB` | — | — |
+| `card_50mb` | `8.75` / `945.62 MB` | **`9.43`** (`0.64`) / **`355.34 MB`** (`-62.4%`) | `8.73` (`0.37`) / `370.92 MB` | `1.91` / `1,298.2 MB` | — |
+| `nest_100k` (`N=3`) | `19.08` / `25.50 MB` | **`25.58`** / **`11.79 MB`** (`-53.8%`) | `22.17` / `11.86 MB` | — | — |
 
-- Both `FIRST_CARD_SENTINEL` and `LAST_CARD_SENTINEL` survive on every tier up to `50 MB`.
-- **Deep Nesting (`nest_1k`, `nest_10k`, `nest_100k`, `N = 3`):** `nest_100k` (`1.05 MB`, 100,000 nested `<div>`s) runs at `19.08 MiB/s` (`plain`) / `17.51 MiB/s` (`markdown`), `25.5 MB` RSS, with `DEEP_SENTINEL_PAYLOAD` preserved (`kept = true`) in both modes.
-- **Adversarial Fuzzing:**
-  - **`1,003` pathological HTML cases** (incl. `adv_0000`: `110 KB` 10k-nested `<div>` bomb): `26.5 ms` total (`max = 5.75 ms`) plain, `27.2 ms` (`max = 5.64 ms`) markdown, `0` crashes.
-  - **`100,000` native Blood mutated HTML cases** (`200,000` extractions across both APIs, `108.8 MB` total, `1,087 B` avg/case): completed in `2.67 s`, `max = 11.08 ms`, `1.86 MB` Peak RSS, **`0` crashes**, **`0` leaks** across `<noscript>`, `<script>`, `<style>`, `<iframe>`, and hydration probes.
+Both `FIRST_CARD_SENTINEL` and `LAST_CARD_SENTINEL` survive on every card tier up to `50 MB`, and `DEEP_SENTINEL_PAYLOAD` survives `nest_1k`, `nest_10k`, and `nest_100k` (`kept = true`).
+
+### Adversarial Fuzzing & `v0.3.0` Public API / Security Audit
+
+- **`100,000` native Blood mutated HTML cases (`200,000` extractions, `108.8 MB`, `1,087 B` avg):** `2,144 ms` (`25%` faster than `v0.2.0`), `max = 11.34 ms`, `1.95 MB` Peak RSS, **`0` crashes**, **`0` leaks** across `<noscript>`, `<script>`, `<style>`, `<iframe>`, and hydration probes.
+- **`1,003` pathological HTML cases (`adv_1003`):** `24.15 ms` total (`max = 6.59 ms`) plain, `26.60 ms` (`max = 5.52 ms`) markdown, **`0` crashes**, **`0` danger-tag leaks**.
+- **Public API & Boundary Security Audit (`7/7 PASS` on frozen `9dc64b2` + `38/38` `--release` unit tests, `0` lint):**
+  1. `ExtractOptions` (`include_h1`, `include_figures`) verified on both `extract_plain_text_with` and `extract_html_with`.
+  2. `max_input_bytes` mid-`<script>`, mid-tag, and mid-UTF-8 3-byte CJK truncation verified (`truncated = true`, `truncation_reason = "max_input_bytes"`, `bytes_scanned <= cap`, `0` script/attr leaks).
+  3. `max_nodes` cap verified (`truncated = true`, `truncation_reason = "max_nodes"`, bounded allocation).
+  4. **`>100 KiB` benign prefix attributes (`450 × 256 B` classes) followed by GDPR CMP modal, `style="display:none"` trap, and link-dense `<nav>`:** all 3 still pruned cleanly in both plain and markdown (confirming the `16 KiB` cap is strictly **per individual attribute value**, zero document-level fail-open).
+  5. `extract_html_with` & `extract_plain_text` XSS/tag-leak check on `<svg><script>`, `<math>`, `<template>`, `<textarea>`, `<noscript>`, `<!-- comment -->`, and unclosed `<!--`: `0` leaks.

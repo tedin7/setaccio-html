@@ -72,7 +72,10 @@ priv fn is_pruned_element_inner(node: HtmlNode, allow_aside: bool, allow_form: b
     }
     if html_get_attr(node, "style") is .Some(st) {
         let slow: str = strip_ws_lower(st)
-        if slow.contains("display:none") || slow.contains("visibility:hidden") {
+        if slow.contains("display:none") || slow.contains("visibility:hidden")
+            || slow.contains("left:-9999") || slow.contains("top:-9999")
+            || slow.contains("text-indent:-9999") || slow.contains("clip:rect(0")
+        {
             return true
         }
     }
@@ -141,6 +144,8 @@ priv fn is_chrome_class_token(tok: str) -> bool {
         || tok == "newsletter-box" || tok == "paywall-banner"
         || tok == "countdown-banner" || tok == "sticky-cart"
         || tok == "mega-menu"
+        || tok == "sr-only" || tok == "visually-hidden"
+        || tok == "screen-reader-text" || tok == "skip-link"
 }
 
 priv fn has_chrome_class_token(node: HtmlNode) -> bool {
@@ -216,7 +221,7 @@ priv fn str_boilerplate_level(raw: str) -> u64 {
         || low.contains("related-posts") || low.contains("more-stories")
         || low.contains("read-more") || low.contains("most-popular")
         || low.contains("most-read") || low.contains("reprints")
-        || low.contains("copyright-notice") || low.contains("breaking-news")
+        || low.contains("copyright-notice")
     {
         return 2
     }
@@ -336,6 +341,16 @@ priv fn str_heavy_boilerplate_section(raw: str) -> bool {
         || low.contains("newsletter box") || low.contains("email signup")
         || low.contains("subscribe box") || low.contains("subscription box")
         || low.contains("paywall banner")
+        || low.contains("related article") || low.contains("related post")
+        || low.contains("related story") || low.contains("popular posts")
+        || low.contains("recent posts") || low.contains("trending posts")
+        || low.contains("comments list") || low.contains("comment thread")
+        || low.contains("article comments") || low.contains("post comments")
+        || low.contains("story comments") || low.contains("tag cloud")
+        || low.contains("post tag") || low.contains("article tag")
+        || low.contains("social buttons") || low.contains("share container")
+        || low.contains("share wrapper") || low.contains("author profile")
+        || low.contains("disclaimer") || low.contains("recirculation")
     {
         return true
     }
@@ -700,6 +715,19 @@ priv fn has_disclosure_boilerplate_text(low: str) -> bool {
         || low.contains("most read")
         || low.contains("more stories")
         || low.contains("also read")
+        || low.contains("関連記事")
+        || low.contains("おすすめ記事")
+        || low.contains("人気記事")
+        || low.contains("recent articles")
+        || low.contains("top stories")
+        || low.contains("comentários")
+        || low.contains("comentarios")
+        || low.contains("commentaires")
+        || low.contains("kommentare")
+        || low.contains("отзывы")
+        || low.contains("комментарии")
+        || low.contains("more from")
+        || low.contains("you may also like")
 }
 
 priv fn has_combo_boilerplate_text(low: str) -> bool {
@@ -789,6 +817,76 @@ priv fn node_text_density(total_c: u64, link_c: u64, tags: u64) -> f64 {
     let non_link: f64 = if total_c > link_c { (total_c - link_c).to_f64() } else { 0.0 }
     let denom: f64 = (tags + 1).to_f64()
     non_link / denom
+}
+
+/// True when an element carries semantic `itemprop="articleBody"` or `itemprop="mainEntityOfPage"`.
+priv fn is_article_body_attr(node: HtmlNode) -> bool {
+    if node.kind != .Element {
+        return false
+    }
+    if html_get_attr(node, "itemprop") is .Some(ip) {
+        let ilow: str = strip_ws_lower(ip)
+        return ilow == "articlebody" || ilow == "mainentityofpage"
+    }
+    false
+}
+
+priv fn str_has_article_body_cue(raw: str) -> bool {
+    if raw.is_empty() {
+        return false
+    }
+    let low: str = normalize_attr_lower(raw)
+    low.contains("entry content") || low.contains("article body")
+        || low.contains("post content") || low.contains("post body")
+        || low.contains("story body") || low.contains("story content")
+        || low.contains("article content") || low.contains("article text")
+        || low.contains("single contents") || low.contains("detail body")
+        || low.contains("snippet body") || low.contains("article story")
+        || low.contains("main article")
+}
+
+/// Semantic multiplier for Pass 3 root selection to prevent additive-parent `<body>` traps.
+priv fn node_semantic_multiplier(nd: HtmlNode) -> f64 {
+    if is_article_body_attr(nd) {
+        return 3.5
+    }
+    if html_get_attr(nd, "class") is .Some(cls) {
+        if str_has_article_body_cue(cls) {
+            return 2.2
+        }
+    }
+    if html_get_attr(nd, "id") is .Some(idv) {
+        if str_has_article_body_cue(idv) {
+            return 2.2
+        }
+    }
+    if nd.tag == "article" || nd.tag == "main" {
+        return 1.6
+    }
+    if html_get_attr(nd, "role") is .Some(rl) {
+        let rlow: str = strip_ws_lower(rl)
+        if rlow == "main" || rlow == "article" {
+            return 1.6
+        }
+    }
+    if nd.tag == "body" {
+        return 0.55
+    }
+    1.0
+}
+
+priv fn density_multiplier(dens: f64) -> f64 {
+    if dens >= 40.0 {
+        1.35
+    } else if dens >= 20.0 {
+        1.20
+    } else if dens >= 10.0 {
+        1.05
+    } else if dens >= 4.0 {
+        0.90
+    } else {
+        0.72
+    }
 }
 
 /// Compute a compact structural tag signature for a surviving child element:
@@ -1107,7 +1205,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             if is_raw_skip_tag(nd0.tag) {
                 continue
             }
-            let art_m: bool = nd0.tag == "article" || nd0.tag == "main"
+            let art_m: bool = nd0.tag == "article" || nd0.tag == "main" || is_article_body_attr(nd0)
             let tbl_h1: bool = nd0.tag == "table" || nd0.tag == "h1"
             let pc0: u64 = if nd0.tag == "p" { 1 } else { 0 }
             let c0: u64 = 0
@@ -1382,11 +1480,12 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         punct_count[i2] = punc
 
         // Structural / density boilerplate pruning (class-name & language agnostic)
-        let is_pres_table: bool = false
+        let is_pres_table: bool = tag == "table" && is_layout_role(nd)
+        let protect_semantic: bool = is_article_body_attr(nd)
+            || (has_article_or_main[i2] && tag != "header")
         let should_prune: bool = false
-        if is_container_tag(tag) {
+        if !protect_semantic && is_container_tag(tag) {
             if tag == "table" {
-                is_pres_table = is_layout_role(nd)
                 // Prune navbox/link-layout tables; protect data & API reference tables
                 if is_pres_table {
                     if h1c == 0 && codec == 0 && tblc == 0 && pc == 0
@@ -1513,7 +1612,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         }
 
         // Heavy multi-paragraph boilerplate sections (comments, related stories, bio, share, tags, reprints)
-        if !should_prune && tc > 0
+        if !protect_semantic && !should_prune && tc > 0
             && (tag == "div" || tag == "section" || tag == "ul" || tag == "ol" || tag == "header" || tag == "dl")
             && h1c == 0 && tblc == 0 && codec == 0
             && tc * 100 < raw_body_chars * 65
@@ -1523,7 +1622,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         }
 
         // General real-world web chrome (Wikipedia [edit], GitHub reactions/actions, breadcrumbs, etc.)
-        if !should_prune && (is_container_tag(tag) || tag == "span" || tag == "p")
+        if !protect_semantic && !should_prune && (is_container_tag(tag) || tag == "span" || tag == "p")
             && h1c == 0 && tblc == 0 && codec == 0 && pc <= 1 && tc < 220
             && has_chrome_class_token(nd)
         {
@@ -1561,6 +1660,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
     // Pass 3: Score surviving main-content candidates + tightest container preference
     let best_idx: u64 = 0
     let best_score: f64 = -1.0
+    let best_raw_score: f64 = 0.0
     let body_idx: u64 = 0
     let has_body: bool = false
     let fallback_idx: u64 = 0
@@ -1569,7 +1669,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
     let i3: u64 = 0
     while i3 < n {
         let nd: HtmlNode = dom.nodes[i3]
-        if nd.kind == .Element && keep[i3] && is_main_candidate_tag(nd.tag) {
+        if nd.kind == .Element && keep[i3] && (is_main_candidate_tag(nd.tag) || is_article_body_attr(nd)) {
             if nd.tag == "body" && !has_body {
                 body_idx = i3
                 has_body = true
@@ -1580,7 +1680,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                 fallback_idx = i3
             }
             if tc >= 40 || table_count[i3] > 0 || code_count[i3] > 0 {
-                let sc: f64 = node_prose_score(
+                let raw_sc: f64 = node_prose_score(
                     tc,
                     link_chars[i3],
                     p_count[i3],
@@ -1590,6 +1690,8 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     code_count[i3],
                     punct_count[i3],
                 )
+                let dens: f64 = node_text_density(tc, link_chars[i3], tag_count[i3])
+                let sc: f64 = raw_sc * node_semantic_multiplier(nd) * density_multiplier(dens)
                 let better: bool = false
                 if sc > best_score {
                     better = true
@@ -1601,6 +1703,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                 }
                 if better {
                     best_score = sc
+                    best_raw_score = raw_sc
                     best_idx = i3
                 }
             }
@@ -1616,8 +1719,9 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             cur = fallback_idx
         }
     } else {
-        // Descend top-down into tightest child container retaining >= 92% of prose score
-        let cur_score: f64 = best_score
+        // Descend top-down into tightest child container retaining >= 92% of raw prose score,
+        // or into a semantic articleBody / high-density inner article container.
+        let cur_score: f64 = best_raw_score
         let steps: u64 = 0
         while steps < n {
             steps += 1
@@ -1633,25 +1737,26 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             let cur_code: u64 = code_count[cur]
             let cur_dens: f64 = node_text_density(cur_tc, link_chars[cur], cur_tags)
             let threshold: f64 = cur_score * 0.92
+            let hd_threshold: f64 = cur_score * 0.55
 
             let ci: u64 = 0
             while ci < cnd.children.len() {
                 let ch: u64 = cnd.children[ci]
                 if ch < n && ch > cur && keep[ch] {
                     let ch_nd: HtmlNode = dom.nodes[ch]
-                    if ch_nd.kind == .Element && is_layout_descent_child(cnd.tag, ch_nd) {
+                    if ch_nd.kind == .Element && (is_layout_descent_child(cnd.tag, ch_nd) || is_article_body_attr(ch_nd)) {
                         let ch_h1: u64 = h1_count[ch]
                         let ch_tags: u64 = tag_count[ch]
                         let ch_tc: u64 = total_chars[ch]
                         let ch_non_link: u64 = if ch_tc > link_chars[ch] { ch_tc - link_chars[ch] } else { 0 }
                         let tighter: bool = ch_tags < cur_tags || ch_tc < cur_tc
-                        let keeps_h1: bool = ch_h1 > 0 || cur_h1 == 0
-                        let keeps_body: bool = p_count[ch] >= 2
-                            && p_count[ch] * 100 >= cur_p * 85
-                            && ch_non_link * 100 >= cur_non_link * 80
-                            && table_count[ch] == cur_tbl
-                            && code_count[ch] == cur_code
-                        if tighter && (keeps_h1 || keeps_body) {
+                        if tighter {
+                            let keeps_h1: bool = ch_h1 > 0 || cur_h1 == 0
+                            let keeps_body: bool = p_count[ch] >= 2
+                                && p_count[ch] * 100 >= cur_p * 85
+                                && ch_non_link * 100 >= cur_non_link * 80
+                                && table_count[ch] == cur_tbl
+                                && code_count[ch] == cur_code
                             let ch_sc: f64 = node_prose_score(
                                 ch_tc,
                                 link_chars[ch],
@@ -1663,7 +1768,19 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                                 punct_count[ch],
                             )
                             let ch_dens: f64 = node_text_density(ch_tc, link_chars[ch], ch_tags)
-                            if ch_sc >= threshold && (ch_h1 > 0 || ch_dens >= cur_dens) {
+                            let same_rich: bool = table_count[ch] == cur_tbl && code_count[ch] == cur_code
+                            let tight_ok: bool = (keeps_h1 || keeps_body)
+                                && ch_sc >= threshold
+                                && (ch_h1 > 0 || ch_dens >= cur_dens)
+                            let article_body_ok: bool = is_article_body_attr(ch_nd)
+                                && ch_non_link >= 200
+                                && same_rich
+                            let hd_ok: bool = ch_sc >= hd_threshold
+                                && ch_dens >= cur_dens * 1.6
+                                && ch_non_link >= 250
+                                && same_rich
+                                && (ch_h1 > 0 || p_count[ch] >= 2)
+                            if tight_ok || article_body_ok || hd_ok {
                                 if ch_sc > next_score {
                                     next_score = ch_sc
                                     next_idx = ch

@@ -571,17 +571,92 @@ priv fn node_is_meta_credit(node: HtmlNode) -> bool {
     false
 }
 
+/// Packed per-node structural counters (32 bytes/node vs 104 bytes/node across 13 Vec<u64>).
+@derive(Copy)
+priv struct NodeStats {
+    total_chars: u32
+    link_chars: u32
+    tag_count: u32
+    punct_count: u32
+    link_count: u16
+    p_count: u16
+    heading_count: u16
+    h1_count: u16
+    table_count: u16
+    code_count: u16
+    bq_count: u16
+    btn_count: u16
+}
+
+priv const F_ART_OR_MAIN: u16 = 1u16
+priv const F_TBL_OR_H1: u16 = 2u16
+priv const F_RAW_SKIP: u16 = 4u16
+priv const F_IS_BTN: u16 = 8u16
+priv const F_IN_HEADER: u16 = 16u16
+priv const F_IN_MAIN: u16 = 32u16
+priv const F_PASS1_KEEP: u16 = 64u16
+priv const F_DENSE_LIST: u16 = 128u16
+priv const F_CTA_LINK_BOX: u16 = 256u16
+priv const F_HAS_TIME: u16 = 512u16
+
+priv fn empty_node_stats() -> NodeStats {
+    NodeStats {
+        total_chars: 0u32,
+        link_chars: 0u32,
+        tag_count: 0u32,
+        punct_count: 0u32,
+        link_count: 0u16,
+        p_count: 0u16,
+        heading_count: 0u16,
+        h1_count: 0u16,
+        table_count: 0u16,
+        code_count: 0u16,
+        bq_count: 0u16,
+        btn_count: 0u16,
+    }
+}
+
+priv fn sat_add_u32(a: u32, b: u32) -> u32 {
+    let cap: u32 = 4000000000u32
+    if b >= cap {
+        cap
+    } else if a >= cap - b {
+        cap
+    } else {
+        a + b
+    }
+}
+
+priv fn sat_add_u16(a: u16, b: u16) -> u16 {
+    let cap: u16 = 60000u16
+    if b >= cap {
+        cap
+    } else if a >= cap - b {
+        cap
+    } else {
+        a + b
+    }
+}
+
+priv fn sat_u64_to_u32(x: u64) -> u32 {
+    if x >= 4000000000 {
+        4000000000u32
+    } else {
+        x.to_u32()
+    }
+}
+
 /// Iteratively collect bounded text from surviving nodes (no recursion, strictly O(1) bounded).
 priv fn collect_node_text_bounded(
     dom: HtmlDom,
     keep: [bool],
-    node_chars: [u64],
+    stats: [NodeStats],
     start_idx: u64,
     limit: u64,
 ) -> str {
     let n: u64 = dom.nodes.len()
-    let nc: u64 = node_chars.len()
-    if start_idx >= n || start_idx >= nc || !keep[start_idx] || node_chars[start_idx] == 0 {
+    let nc: u64 = stats.len()
+    if start_idx >= n || start_idx >= nc || !keep[start_idx] || stats[start_idx].total_chars == 0u32 {
         return ""
     }
     let buf = std.bytes.Bytes.with_capacity(limit + 32)
@@ -591,7 +666,11 @@ priv fn collect_node_text_bounded(
     stack.push(start_idx)
     while stack.len() > 0 && buf.len() < limit && visited < 128 && scanned < 512 {
         let cur: u64 = stack.pop() catch { NotFound => break }
-        if cur >= n || cur >= nc || !keep[cur] || node_chars[cur] == 0 {
+        if cur >= n || cur >= nc || !keep[cur] {
+            continue
+        }
+        let cur_chars: u64 = stats[cur].total_chars.to_u64()
+        if cur_chars == 0 {
             continue
         }
         visited += 1
@@ -602,15 +681,72 @@ priv fn collect_node_text_bounded(
                 buf.push_byte(' ')
             }
         } else {
-            let rem_chars: u64 = node_chars[cur]
+            let rem_chars: u64 = cur_chars
             let k: u64 = nd.children.len()
             while k > 0 && rem_chars > 0 && scanned < 512 {
                 k -= 1
                 scanned += 1
                 let ch: u64 = nd.children[k]
-                if ch < nc && keep[ch] && node_chars[ch] > 0 {
-                    stack.push(ch)
-                    rem_chars = if rem_chars > node_chars[ch] { rem_chars - node_chars[ch] } else { 0 }
+                if ch < nc && keep[ch] {
+                    let ch_chars: u64 = stats[ch].total_chars.to_u64()
+                    if ch_chars > 0 {
+                        stack.push(ch)
+                        rem_chars = if rem_chars > ch_chars { rem_chars - ch_chars } else { 0 }
+                    }
+                }
+            }
+        }
+    }
+    bytes_to_str_safe(buf)
+}
+
+/// Bounded text collector for the rare link-hub fallback path reading `hub_chars: [u32]`.
+priv fn collect_node_text_bounded_u32(
+    dom: HtmlDom,
+    keep: [bool],
+    node_chars: [u32],
+    start_idx: u64,
+    limit: u64,
+) -> str {
+    let n: u64 = dom.nodes.len()
+    let nc: u64 = node_chars.len()
+    if start_idx >= n || start_idx >= nc || !keep[start_idx] || node_chars[start_idx] == 0u32 {
+        return ""
+    }
+    let buf = std.bytes.Bytes.with_capacity(limit + 32)
+    let stack: Vec<u64> = []
+    let visited: u64 = 0
+    let scanned: u64 = 0
+    stack.push(start_idx)
+    while stack.len() > 0 && buf.len() < limit && visited < 128 && scanned < 512 {
+        let cur: u64 = stack.pop() catch { NotFound => break }
+        if cur >= n || cur >= nc || !keep[cur] {
+            continue
+        }
+        let cur_chars: u64 = node_chars[cur].to_u64()
+        if cur_chars == 0 {
+            continue
+        }
+        visited += 1
+        let nd: HtmlNode = dom.nodes[cur]
+        if nd.kind == .Text {
+            if !nd.text.is_empty() {
+                buf.push_str(nd.text)
+                buf.push_byte(' ')
+            }
+        } else {
+            let rem_chars: u64 = cur_chars
+            let k: u64 = nd.children.len()
+            while k > 0 && rem_chars > 0 && scanned < 512 {
+                k -= 1
+                scanned += 1
+                let ch: u64 = nd.children[k]
+                if ch < nc && keep[ch] {
+                    let ch_chars: u64 = node_chars[ch].to_u64()
+                    if ch_chars > 0 {
+                        stack.push(ch)
+                        rem_chars = if rem_chars > ch_chars { rem_chars - ch_chars } else { 0 }
+                    }
                 }
             }
         }
@@ -619,7 +755,7 @@ priv fn collect_node_text_bounded(
 }
 
 /// Iteratively collect bounded text inside direct <button> children (excluding raw-skip subtrees).
-priv fn collect_direct_btn_text_bounded(dom: HtmlDom, raw_skip: [bool], is_btn: [bool], parent_idx: u64, limit: u64) -> str {
+priv fn collect_direct_btn_text_bounded(dom: HtmlDom, flags: [u16], parent_idx: u64, limit: u64) -> str {
     let buf = std.bytes.Bytes.with_capacity(limit + 16)
     let n: u64 = dom.nodes.len()
     if parent_idx >= n {
@@ -633,11 +769,11 @@ priv fn collect_direct_btn_text_bounded(dom: HtmlDom, raw_skip: [bool], is_btn: 
     while ci < pnd.children.len() && buf.len() < limit && visited < 64 && scanned < 256 {
         scanned += 1
         let ch: u64 = pnd.children[ci]
-        if ch < n && !raw_skip[ch] && is_btn[ch] {
+        if ch < n && (flags[ch] & (F_RAW_SKIP | F_IS_BTN)) == F_IS_BTN {
             stack.push(ch)
             while stack.len() > 0 && buf.len() < limit && visited < 64 && scanned < 256 {
                 let cur: u64 = stack.pop() catch { NotFound => break }
-                if cur >= n || raw_skip[cur] {
+                if cur >= n || (flags[cur] & F_RAW_SKIP) != 0u16 {
                     continue
                 }
                 visited += 1
@@ -1203,7 +1339,7 @@ priv fn child_struct_sig(dom: HtmlDom, keep: [bool], idx: u64) -> str {
 /// DR #1 Mechanism B1: Intra-page structural sibling-entropy / repeated-link-card sieve.
 /// True when container has >= 4 surviving child elements sharing the same structural
 /// tag signature, each containing at least one surviving <a> link.
-priv fn has_repeated_link_cards(dom: HtmlDom, keep: [bool], link_count: [u64], parent_idx: u64) -> bool {
+priv fn has_repeated_link_cards(dom: HtmlDom, keep: [bool], stats: [NodeStats], parent_idx: u64) -> bool {
     let pnd: HtmlNode = dom.nodes[parent_idx]
     let sigs: Vec<str> = []
     let counts: Vec<u64> = []
@@ -1213,7 +1349,7 @@ priv fn has_repeated_link_cards(dom: HtmlDom, keep: [bool], link_count: [u64], p
         let ch: u64 = pnd.children[ci]
         if ch < n && ch > parent_idx && keep[ch] {
             let cnd: HtmlNode = dom.nodes[ch]
-            if cnd.kind == .Element && link_count[ch] >= 1 {
+            if cnd.kind == .Element && stats[ch].link_count >= 1u16 {
                 let sig: str = child_struct_sig(dom, keep, ch)
                 let found: bool = false
                 let si: u64 = 0
@@ -1283,46 +1419,45 @@ priv fn is_hub_root_candidate_tag(tag: str) -> bool {
 /// `surviving_chars < 220 && raw_body_chars >= 200 && raw_body_chars > surviving_chars * 2`.
 priv fn run_link_hub_fallback(
     dom: HtmlDom,
-    pass1_keep: [bool],
-    raw_skip: [bool],
+    flags: [u16],
     raw_body_chars: u64,
 ) -> (u64, Vec<bool>) {
     let n: u64 = dom.nodes.len()
     let hub_keep: Vec<bool> = Vec.filled(n, false)
     let ci0: u64 = 0
     while ci0 < n {
-        if pass1_keep[ci0] {
+        if (flags[ci0] & F_PASS1_KEEP) != 0u16 {
             hub_keep[ci0] = true
         }
         ci0 += 1
     }
 
     // Bottom-up character and h1 counts on pass1_keep
-    let hub_chars: Vec<u64> = Vec.filled(n, 0)
-    let hub_h1: Vec<u64> = Vec.filled(n, 0)
+    let hub_chars: Vec<u32> = Vec.filled(n, 0u32)
+    let hub_h1: Vec<u16> = Vec.filled(n, 0u16)
     let b1: u64 = n
     while b1 > 0 {
         b1 -= 1
-        if raw_skip[b1] || !hub_keep[b1] {
+        if (flags[b1] & F_RAW_SKIP) != 0u16 || !hub_keep[b1] {
             continue
         }
         let nd: HtmlNode = dom.nodes[b1]
         if nd.kind == .Text {
-            hub_chars[b1] = count_non_ws_and_punct(nd.text).0
+            hub_chars[b1] = sat_u64_to_u32(count_non_ws_and_punct(nd.text).0)
         } else {
-            let tc: u64 = 0
-            let h1c: u64 = 0
+            let tc: u32 = 0u32
+            let h1c: u16 = 0u16
             let k: u64 = 0
             while k < nd.children.len() {
                 let ch: u64 = nd.children[k]
                 if ch < n && ch > b1 && hub_keep[ch] {
-                    tc += hub_chars[ch]
-                    h1c += hub_h1[ch]
+                    tc = sat_add_u32(tc, hub_chars[ch])
+                    h1c = sat_add_u16(h1c, hub_h1[ch])
                 }
                 k += 1
             }
             if nd.kind == .Element && nd.tag == "h1" {
-                h1c += 1
+                h1c = sat_add_u16(h1c, 1u16)
             }
             hub_chars[b1] = tc
             hub_h1[b1] = h1c
@@ -1333,22 +1468,22 @@ priv fn run_link_hub_fallback(
     let half_raw: u64 = raw_body_chars / 2
     let p1: u64 = 0
     while p1 < n {
-        if !raw_skip[p1] && hub_keep[p1] {
+        if (flags[p1] & F_RAW_SKIP) == 0u16 && hub_keep[p1] {
             let nd: HtmlNode = dom.nodes[p1]
             if nd.kind == .Element {
-                let hc: u64 = hub_chars[p1]
-                let hh1: u64 = hub_h1[p1]
+                let hc: u64 = hub_chars[p1].to_u64()
+                let hh1: u16 = hub_h1[p1]
                 let prune_hub: bool = false
-                if hh1 == 0 && is_cmp_consent_modal(nd) {
+                if hh1 == 0u16 && is_cmp_consent_modal(nd) {
                     prune_hub = true
-                } else if hh1 == 0 && hc < half_raw
+                } else if hh1 == 0u16 && hc < half_raw
                     && (node_boilerplate_attr_level(nd) >= 2 || has_chrome_class_token(nd))
                 {
                     prune_hub = true
-                } else if nd.tag == "header" && (hh1 == 0 || hc < 160) {
+                } else if nd.tag == "header" && (hh1 == 0u16 || hc < 160) {
                     prune_hub = true
-                } else if hh1 == 0 && hc > 0 && hc < 180 && is_hub_small_text_tag(nd.tag) {
-                    let low_txt: str = ascii_lower(collect_node_text_bounded(dom, hub_keep, hub_chars, p1, 240))
+                } else if hh1 == 0u16 && hc > 0 && hc < 180 && is_hub_small_text_tag(nd.tag) {
+                    let low_txt: str = ascii_lower(collect_node_text_bounded_u32(dom, hub_keep, hub_chars, p1, 240))
                     if has_strong_boilerplate_text(low_txt)
                         || has_disclosure_boilerplate_text(low_txt)
                         || has_ui_bar_text(low_txt)
@@ -1376,28 +1511,28 @@ priv fn run_link_hub_fallback(
     }
 
     // Recompute bottom-up hub_chars and tag counts on final hub_keep; locate <body>
-    let hub_tags: Vec<u64> = Vec.filled(n, 0)
+    let hub_tags: Vec<u32> = Vec.filled(n, 0u32)
     let body_idx: u64 = 0
     let has_body: bool = false
     let b2: u64 = n
     while b2 > 0 {
         b2 -= 1
-        if raw_skip[b2] || !hub_keep[b2] {
-            hub_chars[b2] = 0
+        if (flags[b2] & F_RAW_SKIP) != 0u16 || !hub_keep[b2] {
+            hub_chars[b2] = 0u32
             continue
         }
         let nd: HtmlNode = dom.nodes[b2]
         if nd.kind == .Text {
-            hub_chars[b2] = count_non_ws_and_punct(nd.text).0
+            hub_chars[b2] = sat_u64_to_u32(count_non_ws_and_punct(nd.text).0)
         } else {
-            let tc: u64 = 0
-            let tags: u64 = if nd.kind == .Element { 1 } else { 0 }
+            let tc: u32 = 0u32
+            let tags: u32 = if nd.kind == .Element { 1u32 } else { 0u32 }
             let k: u64 = 0
             while k < nd.children.len() {
                 let ch: u64 = nd.children[k]
                 if ch < n && ch > b2 && hub_keep[ch] {
-                    tc += hub_chars[ch]
-                    tags += hub_tags[ch]
+                    tc = sat_add_u32(tc, hub_chars[ch])
+                    tags = sat_add_u32(tags, hub_tags[ch])
                 }
                 k += 1
             }
@@ -1412,7 +1547,7 @@ priv fn run_link_hub_fallback(
         }
     }
 
-    let body_chars: u64 = if has_body { hub_chars[body_idx] } else { hub_chars[0] }
+    let body_chars: u64 = if has_body { hub_chars[body_idx].to_u64() } else { hub_chars[0].to_u64() }
 
     // Pick cleanest hub root:
     // 1. Best <main> with >= 150 chars and >= 25% of body_chars
@@ -1429,11 +1564,11 @@ priv fn run_link_hub_fallback(
 
     let r: u64 = 0
     while r < n {
-        if !raw_skip[r] && hub_keep[r] {
+        if (flags[r] & F_RAW_SKIP) == 0u16 && hub_keep[r] {
             let nd: HtmlNode = dom.nodes[r]
             if nd.kind == .Element {
-                let hc: u64 = hub_chars[r]
-                let ht: u64 = hub_tags[r]
+                let hc: u64 = hub_chars[r].to_u64()
+                let ht: u64 = hub_tags[r].to_u64()
                 if nd.tag == "main" && hc >= 150 && hc * 100 >= body_chars * 25 {
                     if !best_main_found || hc > best_main_chars
                         || (hc == best_main_chars && ht < best_main_tags)
@@ -1480,10 +1615,13 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         return (0, [])
     }
 
+    // Compact DP storage: 32 B/node NodeStats + 2 B/node flags + 1 B/node keep (35 B/node vs 115 B/node)
+    let stats: Vec<NodeStats> = Vec.filled(n, empty_node_stats())
+    let flags: Vec<u16> = Vec.filled(n, 0u16)
+    let keep: Vec<bool> = Vec.filled(n, true)
+
     // Pre-Pass 0: Bottom-up check for <aside>/<form> wrappers holding main content
-    let has_article_or_main: Vec<bool> = Vec.filled(n, false)
-    let has_table_or_h1: Vec<bool> = Vec.filled(n, false)
-    let p_desc_count: Vec<u64> = Vec.filled(n, 0)
+    // (temporarily stores p_desc_count in stats[i0].p_count, cleared cleanly in Pass 1)
     let i0: u64 = n
     while i0 > 0 {
         i0 -= 1
@@ -1494,81 +1632,91 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             }
             let art_m: bool = nd0.tag == "article" || nd0.tag == "main" || is_article_body_attr(nd0)
             let tbl_h1: bool = nd0.tag == "table" || nd0.tag == "h1"
-            let pc0: u64 = if nd0.tag == "p" { 1 } else { 0 }
+            let pc0: u16 = if nd0.tag == "p" { 1u16 } else { 0u16 }
             let c0: u64 = 0
             while c0 < nd0.children.len() {
                 let ch0: u64 = nd0.children[c0]
                 if ch0 < n && ch0 > i0 {
-                    if has_article_or_main[ch0] {
+                    let cf0: u16 = flags[ch0]
+                    if (cf0 & F_ART_OR_MAIN) != 0u16 {
                         art_m = true
                     }
-                    if has_table_or_h1[ch0] {
+                    if (cf0 & F_TBL_OR_H1) != 0u16 {
                         tbl_h1 = true
                     }
-                    pc0 += p_desc_count[ch0]
+                    pc0 = sat_add_u16(pc0, stats[ch0].p_count)
                 }
                 c0 += 1
             }
+            let f0: u16 = 0u16
             if art_m {
-                has_article_or_main[i0] = true
+                f0 = f0 | F_ART_OR_MAIN
             }
             if tbl_h1 {
-                has_table_or_h1[i0] = true
+                f0 = f0 | F_TBL_OR_H1
             }
-            p_desc_count[i0] = pc0
+            flags[i0] = f0
+            if pc0 > 0u16 {
+                stats[i0] = NodeStats {
+                    total_chars: 0u32,
+                    link_chars: 0u32,
+                    tag_count: 0u32,
+                    punct_count: 0u32,
+                    link_count: 0u16,
+                    p_count: pc0,
+                    heading_count: 0u16,
+                    h1_count: 0u16,
+                    table_count: 0u16,
+                    code_count: 0u16,
+                    bq_count: 0u16,
+                    btn_count: 0u16,
+                }
+            }
         }
     }
-
-    let raw_skip: Vec<bool> = Vec.filled(n, false)
-    let keep: Vec<bool> = Vec.filled(n, true)
-    let is_btn: Vec<bool> = Vec.filled(n, false)
-    let in_header: Vec<bool> = Vec.filled(n, false)
-    let in_main: Vec<bool> = Vec.filled(n, false)
 
     // Pass 1: Top-down hard pruning + button & raw-skip detection (O(N), non-recursive)
     let i1: u64 = 0
     while i1 < n {
         let nd: HtmlNode = dom.nodes[i1]
         let p: u64 = nd.parent
+        let f1: u16 = flags[i1]
         if i1 > 0 && p < i1 {
-            if raw_skip[p] {
-                raw_skip[i1] = true
-            }
+            f1 = f1 | (flags[p] & (F_RAW_SKIP | F_IN_HEADER | F_IN_MAIN))
             if !keep[p] {
                 keep[i1] = false
             }
-            if in_header[p] {
-                in_header[i1] = true
+        }
+        if nd.kind == .Element {
+            if nd.tag == "header" {
+                f1 = f1 | F_IN_HEADER
             }
-            if in_main[p] {
-                in_main[i1] = true
+            if nd.tag == "main" {
+                f1 = f1 | F_IN_MAIN
+            }
+            if (f1 & F_RAW_SKIP) == 0u16 && is_raw_skip_tag(nd.tag) {
+                f1 = f1 | F_RAW_SKIP
             }
         }
-        if nd.kind == .Element && nd.tag == "header" {
-            in_header[i1] = true
-        }
-        if nd.kind == .Element && nd.tag == "main" {
-            in_main[i1] = true
-        }
-        if !raw_skip[i1] && nd.kind == .Element && is_raw_skip_tag(nd.tag) {
-            raw_skip[i1] = true
-        }
-        let allow_aside: bool = nd.kind == .Element && nd.tag == "aside" && has_article_or_main[i1]
+        let allow_aside: bool = nd.kind == .Element && nd.tag == "aside" && (f1 & F_ART_OR_MAIN) != 0u16
         let allow_form: bool = nd.kind == .Element && nd.tag == "form"
-            && (has_article_or_main[i1] || has_table_or_h1[i1] || p_desc_count[i1] >= 2)
+            && ((f1 & (F_ART_OR_MAIN | F_TBL_OR_H1)) != 0u16 || stats[i1].p_count >= 2u16)
+        if stats[i1].p_count != 0u16 {
+            stats[i1] = empty_node_stats()
+        }
         if keep[i1] && is_pruned_element_inner(nd, allow_aside, allow_form) {
             keep[i1] = false
         }
-        if !raw_skip[i1] && nd.kind == .Element {
+        if (f1 & F_RAW_SKIP) == 0u16 && nd.kind == .Element {
             if nd.tag == "button" {
-                is_btn[i1] = true
+                f1 = f1 | F_IS_BTN
             } else if nd.tag == "input" {
                 let ai: u64 = 0
                 while ai < nd.attrs.len() {
                     if nd.attrs[ai].name == "type" {
                         let tlow: str = strip_ws_lower(nd.attrs[ai].value)
                         if tlow == "submit" || tlow == "button" || tlow == "reset" {
-                            is_btn[i1] = true
+                            f1 = f1 | F_IS_BTN
                         }
                         break
                     }
@@ -1579,7 +1727,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                 while ai < nd.attrs.len() {
                     if nd.attrs[ai].name == "role" {
                         if eq_strip_ws_lower(nd.attrs[ai].value, "button") {
-                            is_btn[i1] = true
+                            f1 = f1 | F_IS_BTN
                         }
                         break
                     }
@@ -1587,17 +1735,18 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                 }
             }
         }
+        flags[i1] = f1
         i1 += 1
     }
 
     // Snapshot Pass 1 survivors and raw non-header body text count for link-hub fallback
-    let pass1_keep: Vec<bool> = Vec.filled(n, false)
     let raw_body_chars: u64 = 0
     let s1: u64 = 0
     while s1 < n {
         if keep[s1] {
-            pass1_keep[s1] = true
-            if !in_header[s1] {
+            let fs1: u16 = flags[s1]
+            flags[s1] = fs1 | F_PASS1_KEEP
+            if (fs1 & F_IN_HEADER) == 0u16 {
                 let snd: HtmlNode = dom.nodes[s1]
                 if snd.kind == .Text {
                     raw_body_chars += count_non_ws_and_punct(snd.text).0
@@ -1608,32 +1757,31 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
     }
 
     // Pass 2: Single bottom-up O(N) DP pass (child_idx > parent_idx invariant)
-    let total_chars: Vec<u64> = Vec.filled(n, 0)
-    let link_chars: Vec<u64> = Vec.filled(n, 0)
-    let link_count: Vec<u64> = Vec.filled(n, 0)
-    let tag_count: Vec<u64> = Vec.filled(n, 0)
-    let p_count: Vec<u64> = Vec.filled(n, 0)
-    let heading_count: Vec<u64> = Vec.filled(n, 0)
-    let h1_count: Vec<u64> = Vec.filled(n, 0)
-    let table_count: Vec<u64> = Vec.filled(n, 0)
-    let code_count: Vec<u64> = Vec.filled(n, 0)
-    let bq_count: Vec<u64> = Vec.filled(n, 0)
-    let btn_count: Vec<u64> = Vec.filled(n, 0)
-    let punct_count: Vec<u64> = Vec.filled(n, 0)
-    let has_dense_list: Vec<bool> = Vec.filled(n, false)
-    let was_cta_link_box: Vec<bool> = Vec.filled(n, false)
-    let has_time_tag: Vec<bool> = Vec.filled(n, false)
     let cmp_pruned_chars: u64 = 0
 
     let i2: u64 = n
     while i2 > 0 {
         i2 -= 1
         let nd: HtmlNode = dom.nodes[i2]
-        if raw_skip[i2] {
+        let f2: u16 = flags[i2]
+        if (f2 & F_RAW_SKIP) != 0u16 {
             continue
         }
-        if is_btn[i2] {
-            btn_count[i2] = 1
+        if (f2 & F_IS_BTN) != 0u16 {
+            stats[i2] = NodeStats {
+                total_chars: 0u32,
+                link_chars: 0u32,
+                tag_count: 0u32,
+                punct_count: 0u32,
+                link_count: 0u16,
+                p_count: 0u16,
+                heading_count: 0u16,
+                h1_count: 0u16,
+                table_count: 0u16,
+                code_count: 0u16,
+                bq_count: 0u16,
+                btn_count: 1u16,
+            }
             continue
         }
         if !keep[i2] {
@@ -1641,46 +1789,84 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         }
         if nd.kind == .Text {
             let cp = count_non_ws_and_punct(nd.text)
-            total_chars[i2] = cp.0
-            punct_count[i2] = cp.1
+            stats[i2] = NodeStats {
+                total_chars: sat_u64_to_u32(cp.0),
+                link_chars: 0u32,
+                tag_count: 0u32,
+                punct_count: sat_u64_to_u32(cp.1),
+                link_count: 0u16,
+                p_count: 0u16,
+                heading_count: 0u16,
+                h1_count: 0u16,
+                table_count: 0u16,
+                code_count: 0u16,
+                bq_count: 0u16,
+                btn_count: 0u16,
+            }
             continue
         }
         if nd.kind != .Element {
+            let tc_d: u32 = 0u32
+            let lc_d: u32 = 0u32
+            let lcnt_d: u16 = 0u16
+            let tags_d: u32 = 0u32
+            let pc_d: u16 = 0u16
+            let hc_d: u16 = 0u16
+            let h1c_d: u16 = 0u16
+            let tblc_d: u16 = 0u16
+            let codec_d: u16 = 0u16
+            let bqc_d: u16 = 0u16
+            let punc_d: u32 = 0u32
             let c_doc: u64 = 0
             while c_doc < nd.children.len() {
                 let ch: u64 = nd.children[c_doc]
                 if ch < n && ch > i2 && keep[ch] {
-                    total_chars[i2] += total_chars[ch]
-                    link_chars[i2] += link_chars[ch]
-                    link_count[i2] += link_count[ch]
-                    tag_count[i2] += tag_count[ch]
-                    p_count[i2] += p_count[ch]
-                    heading_count[i2] += heading_count[ch]
-                    h1_count[i2] += h1_count[ch]
-                    table_count[i2] += table_count[ch]
-                    code_count[i2] += code_count[ch]
-                    bq_count[i2] += bq_count[ch]
-                    punct_count[i2] += punct_count[ch]
+                    let cst: NodeStats = stats[ch]
+                    tc_d = sat_add_u32(tc_d, cst.total_chars)
+                    lc_d = sat_add_u32(lc_d, cst.link_chars)
+                    lcnt_d = sat_add_u16(lcnt_d, cst.link_count)
+                    tags_d = sat_add_u32(tags_d, cst.tag_count)
+                    pc_d = sat_add_u16(pc_d, cst.p_count)
+                    hc_d = sat_add_u16(hc_d, cst.heading_count)
+                    h1c_d = sat_add_u16(h1c_d, cst.h1_count)
+                    tblc_d = sat_add_u16(tblc_d, cst.table_count)
+                    codec_d = sat_add_u16(codec_d, cst.code_count)
+                    bqc_d = sat_add_u16(bqc_d, cst.bq_count)
+                    punc_d = sat_add_u32(punc_d, cst.punct_count)
                 }
                 c_doc += 1
+            }
+            stats[i2] = NodeStats {
+                total_chars: tc_d,
+                link_chars: lc_d,
+                tag_count: tags_d,
+                punct_count: punc_d,
+                link_count: lcnt_d,
+                p_count: pc_d,
+                heading_count: hc_d,
+                h1_count: h1c_d,
+                table_count: tblc_d,
+                code_count: codec_d,
+                bq_count: bqc_d,
+                btn_count: 0u16,
             }
             continue
         }
 
         let tag: str = nd.tag
-        let tc: u64 = 0
-        let lc: u64 = 0
-        let lcnt: u64 = 0
-        let tags: u64 = 1
-        let pc: u64 = 0
-        let hc: u64 = 0
-        let h1c: u64 = 0
-        let tblc: u64 = 0
-        let codec: u64 = 0
-        let bqc: u64 = 0
-        let direct_btnc: u64 = 0
-        let pruned_wrapper_btnc: u64 = 0
-        let punc: u64 = 0
+        let tc: u32 = 0u32
+        let lc: u32 = 0u32
+        let lcnt: u16 = 0u16
+        let tags: u32 = 1u32
+        let pc: u16 = 0u16
+        let hc: u16 = 0u16
+        let h1c: u16 = 0u16
+        let tblc: u16 = 0u16
+        let codec: u16 = 0u16
+        let bqc: u16 = 0u16
+        let direct_btnc: u16 = 0u16
+        let pruned_wrapper_btnc: u16 = 0u16
+        let punc: u32 = 0u32
         let child_dense_list: bool = false
         let direct_cta_a: bool = false
         let child_has_time: bool = false
@@ -1689,33 +1875,35 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         while ci < nd.children.len() {
             let ch: u64 = nd.children[ci]
             if ch < n && ch > i2 {
+                let cst: NodeStats = stats[ch]
+                let cf: u16 = flags[ch]
                 if keep[ch] {
-                    tc += total_chars[ch]
-                    lc += link_chars[ch]
-                    lcnt += link_count[ch]
-                    tags += tag_count[ch]
-                    pc += p_count[ch]
-                    hc += heading_count[ch]
-                    h1c += h1_count[ch]
-                    tblc += table_count[ch]
-                    codec += code_count[ch]
-                    bqc += bq_count[ch]
-                    punc += punct_count[ch]
-                    pruned_wrapper_btnc += btn_count[ch]
-                    if has_dense_list[ch] {
+                    tc = sat_add_u32(tc, cst.total_chars)
+                    lc = sat_add_u32(lc, cst.link_chars)
+                    lcnt = sat_add_u16(lcnt, cst.link_count)
+                    tags = sat_add_u32(tags, cst.tag_count)
+                    pc = sat_add_u16(pc, cst.p_count)
+                    hc = sat_add_u16(hc, cst.heading_count)
+                    h1c = sat_add_u16(h1c, cst.h1_count)
+                    tblc = sat_add_u16(tblc, cst.table_count)
+                    codec = sat_add_u16(codec, cst.code_count)
+                    bqc = sat_add_u16(bqc, cst.bq_count)
+                    punc = sat_add_u32(punc, cst.punct_count)
+                    pruned_wrapper_btnc = sat_add_u16(pruned_wrapper_btnc, cst.btn_count)
+                    if (cf & F_DENSE_LIST) != 0u16 {
                         child_dense_list = true
                     }
-                    if has_time_tag[ch] {
+                    if (cf & F_HAS_TIME) != 0u16 {
                         child_has_time = true
                     }
                     let cnd: HtmlNode = dom.nodes[ch]
                     if cnd.kind == .Element {
-                        if cnd.tag == "a" && total_chars[ch] > 0 && total_chars[ch] <= 48 {
+                        if cnd.tag == "a" && cst.total_chars > 0u32 && cst.total_chars <= 48u32 {
                             direct_cta_a = true
                         } else if (cnd.tag == "div" || cnd.tag == "span" || cnd.tag == "p")
-                            && p_count[ch] == 0 && heading_count[ch] == 0
-                            && link_count[ch] == 1 && total_chars[ch] > 0 && total_chars[ch] <= 48
-                            && link_chars[ch] * 100 >= total_chars[ch] * 90
+                            && cst.p_count == 0u16 && cst.heading_count == 0u16
+                            && cst.link_count == 1u16 && cst.total_chars > 0u32 && cst.total_chars <= 48u32
+                            && cst.link_chars.to_u64() * 100 >= cst.total_chars.to_u64() * 90
                         {
                             direct_cta_a = true
                         }
@@ -1724,158 +1912,167 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     // Only count direct <button> children as direct buttons; track pruned
                     // button-only wrappers separately so action bars inside posts never
                     // propagate btn_count to prune the enclosing prose container.
-                    if is_btn[ch] {
-                        direct_btnc += 1
-                    } else if p_count[ch] == 0 && heading_count[ch] == 0 {
-                        pruned_wrapper_btnc += btn_count[ch]
+                    if (cf & F_IS_BTN) != 0u16 {
+                        direct_btnc = sat_add_u16(direct_btnc, 1u16)
+                    } else if cst.p_count == 0u16 && cst.heading_count == 0u16 {
+                        pruned_wrapper_btnc = sat_add_u16(pruned_wrapper_btnc, cst.btn_count)
                     }
                     // Propagate dense list marker out of pruned <ul>/<ol> or pure wrapper
-                    if has_dense_list[ch] && (dom.nodes[ch].tag == "ul" || dom.nodes[ch].tag == "ol"
-                        || (p_count[ch] == 0 && heading_count[ch] == 0))
+                    if (cf & F_DENSE_LIST) != 0u16 && (dom.nodes[ch].tag == "ul" || dom.nodes[ch].tag == "ol"
+                        || (cst.p_count == 0u16 && cst.heading_count == 0u16))
                     {
                         child_dense_list = true
                     }
-                    if was_cta_link_box[ch] {
+                    if (cf & F_CTA_LINK_BOX) != 0u16 {
                         direct_cta_a = true
                     }
                 }
             }
             ci += 1
         }
-        let btnc: u64 = direct_btnc + pruned_wrapper_btnc
-        let has_pruned_multi_btn: bool = pruned_wrapper_btnc >= 2
+        let btnc: u16 = sat_add_u16(direct_btnc, pruned_wrapper_btnc)
+        let has_pruned_multi_btn: bool = pruned_wrapper_btnc >= 2u16
 
-        let non_link: u64 = if tc > lc { tc - lc } else { 0 }
+        let non_link: u32 = if tc > lc { tc - lc } else { 0u32 }
 
         // Exact bottom-up accounting for <a>, prose blocks, headings, code, and tables
         if tag == "a" {
             lc = tc
-            lcnt = 1
-            punc = 0
-            pc = 0
-            non_link = 0
+            lcnt = 1u16
+            punc = 0u32
+            pc = 0u16
+            non_link = 0u32
         } else {
-            if tag == "p" && non_link >= 25 {
-                pc += 1
+            if tag == "p" && non_link >= 25u32 {
+                pc = sat_add_u16(pc, 1u16)
             } else if tag == "blockquote" {
-                bqc += 1
-                if pc == 0 && non_link >= 25 {
-                    pc += 1
+                bqc = sat_add_u16(bqc, 1u16)
+                if pc == 0u16 && non_link >= 25u32 {
+                    pc = 1u16
                 }
             } else if tag == "pre" {
-                codec += 1
-                if pc == 0 && non_link >= 20 {
-                    pc += 1
+                codec = sat_add_u16(codec, 1u16)
+                if pc == 0u16 && non_link >= 20u32 {
+                    pc = 1u16
                 }
             } else if tag == "code" {
-                codec += 1
+                codec = sat_add_u16(codec, 1u16)
             }
             if tag == "h1" {
-                h1c += 1
-                hc += 1
+                h1c = sat_add_u16(h1c, 1u16)
+                hc = sat_add_u16(hc, 1u16)
             } else if tag == "h2" || tag == "h3" || tag == "h4" {
-                hc += 1
+                hc = sat_add_u16(hc, 1u16)
             }
         }
 
         // Save structural stats before pruning decision so parent propagation works cleanly
-        total_chars[i2] = tc
-        link_chars[i2] = lc
-        link_count[i2] = lcnt
-        tag_count[i2] = tags
-        p_count[i2] = pc
-        heading_count[i2] = hc
-        h1_count[i2] = h1c
-        table_count[i2] = tblc
-        code_count[i2] = codec
-        bq_count[i2] = bqc
-        btn_count[i2] = btnc
-        punct_count[i2] = punc
-        has_time_tag[i2] = child_has_time || tag == "time"
+        stats[i2] = NodeStats {
+            total_chars: tc,
+            link_chars: lc,
+            tag_count: tags,
+            punct_count: punc,
+            link_count: lcnt,
+            p_count: pc,
+            heading_count: hc,
+            h1_count: h1c,
+            table_count: tblc,
+            code_count: codec,
+            bq_count: bqc,
+            btn_count: btnc,
+        }
+        let out_f2: u16 = if child_has_time || tag == "time" {
+            f2 | F_HAS_TIME
+        } else {
+            f2
+        }
+
+        let tc64: u64 = tc.to_u64()
+        let lc64: u64 = lc.to_u64()
 
         // Structural / density boilerplate pruning (class-name & language agnostic)
         let is_pres_table: bool = tag == "table" && is_layout_role(nd)
         let protect_semantic: bool = is_article_body_attr(nd)
-            || (has_article_or_main[i2] && tag != "header")
+            || ((f2 & F_ART_OR_MAIN) != 0u16 && tag != "header")
         let should_prune: bool = false
         if !protect_semantic && is_container_tag(tag) {
             if tag == "table" {
                 // Prune navbox/link-layout tables; protect data & API reference tables
                 if is_pres_table {
-                    if h1c == 0 && codec == 0 && tblc == 0 && pc == 0
-                        && lcnt >= 2 && tc > 0 && lc * 100 >= tc * 55
+                    if h1c == 0u16 && codec == 0u16 && tblc == 0u16 && pc == 0u16
+                        && lcnt >= 2u16 && tc > 0u32 && lc64 * 100 >= tc64 * 55
                     {
                         should_prune = true
                     }
-                } else if h1c == 0 && codec == 0 && tblc == 0 && pc == 0 && lcnt >= 3
-                    && tc > 0 && lc * 100 >= tc * 65
-                    && (non_link < 200 || lc * 100 >= tc * 75)
+                } else if h1c == 0u16 && codec == 0u16 && tblc == 0u16 && pc == 0u16 && lcnt >= 3u16
+                    && tc > 0u32 && lc64 * 100 >= tc64 * 65
+                    && (non_link < 200u32 || lc64 * 100 >= tc64 * 75)
                 {
                     should_prune = true
                 }
-            } else if codec == 0 && tblc == 0 {
+            } else if codec == 0u16 && tblc == 0u16 {
                 let protect_main_cards: bool = false
-                if in_main[i2] && hc >= 2 {
+                if (f2 & F_IN_MAIN) != 0u16 && hc >= 2u16 {
                     protect_main_cards = node_boilerplate_attr_level(nd) == 0
                 }
                 // Rule A: Sticky navbar / header with tiny brand <h1><a>Logo</a></h1> + many links
-                if !protect_main_cards && pc == 0 && lcnt >= 3 && tc > 0 && lc * 100 >= tc * 75 {
+                if !protect_main_cards && pc == 0u16 && lcnt >= 3u16 && tc > 0u32 && lc64 * 100 >= tc64 * 75 {
                     should_prune = true
                 }
                 // Rule B: High link-density lists, navs, sidebars, upsells, navboxes (>= 55%)
-                if !should_prune && !protect_main_cards && h1c == 0 && lcnt >= 2 && tc > 0 && lc * 100 >= tc * 55 {
+                if !should_prune && !protect_main_cards && h1c == 0u16 && lcnt >= 2u16 && tc > 0u32 && lc64 * 100 >= tc64 * 55 {
                     should_prune = true
-                    if (tag == "ul" || tag == "ol") && lc * 100 >= tc * 60 {
-                        has_dense_list[i2] = true
+                    if (tag == "ul" || tag == "ol") && lc64 * 100 >= tc64 * 60 {
+                        out_f2 = out_f2 | F_DENSE_LIST
                     }
                 }
                 // Rule B2: Link-farm card column with short labels (e.g. "Recommended" + 3 cards + "2 min")
-                if !should_prune && !protect_main_cards && h1c == 0 && pc <= 1 && lcnt >= 3
-                    && non_link < 160 && tc > 0 && lc * 100 >= tc * 40
+                if !should_prune && !protect_main_cards && h1c == 0u16 && pc <= 1u16 && lcnt >= 3u16
+                    && non_link < 160u32 && tc > 0u32 && lc64 * 100 >= tc64 * 40
                 {
                     should_prune = true
                 }
                 // Rule B1 (DR #1 Mechanism B1): Repeated-link-card / low sibling-entropy sieve
-                if !should_prune && !protect_main_cards && h1c == 0 && pc <= 1 && lcnt >= 4
-                    && tc > 0 && lc * 100 >= tc * 50
+                if !should_prune && !protect_main_cards && h1c == 0u16 && pc <= 1u16 && lcnt >= 4u16
+                    && tc > 0u32 && lc64 * 100 >= tc64 * 50
                     && (tag == "div" || tag == "ul" || tag == "ol" || tag == "section")
-                    && has_repeated_link_cards(dom, keep, link_count, i2)
+                    && has_repeated_link_cards(dom, keep, stats, i2)
                 {
                     should_prune = true
                     if tag == "ul" || tag == "ol" {
-                        has_dense_list[i2] = true
+                        out_f2 = out_f2 | F_DENSE_LIST
                     }
                 }
                 // Rule B3: Standalone single-link CTA button wrapper (e.g. <div><a>Read more</a></div>)
-                if !should_prune && h1c == 0 && hc == 0 && pc == 0 && lcnt == 1
-                    && tc > 0 && tc <= 48 && lc * 100 >= tc * 85
+                if !should_prune && h1c == 0u16 && hc == 0u16 && pc == 0u16 && lcnt == 1u16
+                    && tc > 0u32 && tc <= 48u32 && lc64 * 100 >= tc64 * 85
                 {
                     should_prune = true
-                    was_cta_link_box[i2] = true
+                    out_f2 = out_f2 | F_CTA_LINK_BOX
                 }
                 // Rule C: Sidebar / related-articles + short promo card wrapping a dense list
-                if !should_prune && h1c == 0 && child_dense_list && non_link < 260 && pc <= 1 {
+                if !should_prune && h1c == 0u16 && child_dense_list && non_link < 260u32 && pc <= 1u16 {
                     should_prune = true
                 }
                 // Rule D: Short boilerplate/ad/cookie/action/reply-CTA boxes (< 260 chars, no h1/code/table)
-                if !should_prune && h1c == 0 && pc <= 1 && (tag == "div" || tag == "section" || tag == "header") {
-                    let attr_lv: u64 = if bqc > 0 && (tag == "div" || tag == "section") {
+                if !should_prune && h1c == 0u16 && pc <= 1u16 && (tag == "div" || tag == "section" || tag == "header") {
+                    let attr_lv: u64 = if bqc > 0u16 && (tag == "div" || tag == "section") {
                         0
                     } else {
                         node_boilerplate_attr_level(nd)
                     }
-                    if attr_lv >= 2 && tc < 600 {
+                    if attr_lv >= 2 && tc < 600u32 {
                         should_prune = true
-                    } else if attr_lv == 1 && tc < 420 && (direct_btnc >= 1 || lcnt >= 1 || pc == 0 || punc <= 3) {
+                    } else if attr_lv == 1 && tc < 420u32 && (direct_btnc >= 1u16 || lcnt >= 1u16 || pc == 0u16 || punc <= 3u32) {
                         should_prune = true
-                    } else if tc < 240 {
-                        if direct_btnc >= 2 {
+                    } else if tc < 240u32 {
+                        if direct_btnc >= 2u16 {
                             // Cookie banners (Accept/Reject), modals (Confirm/Cancel), button rows
                             should_prune = true
-                        } else if direct_btnc >= 1 && pc == 0 {
+                        } else if direct_btnc >= 1u16 && pc == 0u16 {
                             // Action bars, toolbars, pagination button rows; protect ecommerce price boxes
-                            let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, total_chars, i2, 240))
-                            let btn_txt: str = ascii_lower(collect_direct_btn_text_bounded(dom, raw_skip, is_btn, i2, 120))
+                            let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, i2, 240))
+                            let btn_txt: str = ascii_lower(collect_direct_btn_text_bounded(dom, flags, i2, 120))
                             let keep_price: bool = has_price_token(low_txt)
                                 && !has_disclosure_boilerplate_text(low_txt)
                                 && !has_combo_boilerplate_text(low_txt)
@@ -1886,35 +2083,35 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                             if !keep_price {
                                 should_prune = true
                             }
-                        } else if direct_btnc >= 1 {
-                            let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, total_chars, i2, 240))
-                            let btn_txt: str = ascii_lower(collect_direct_btn_text_bounded(dom, raw_skip, is_btn, i2, 120))
+                        } else if direct_btnc >= 1u16 {
+                            let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, i2, 240))
+                            let btn_txt: str = ascii_lower(collect_direct_btn_text_bounded(dom, flags, i2, 120))
                             if has_btn_boilerplate_text(low_txt, btn_txt) {
                                 should_prune = true
                             }
-                        } else if direct_cta_a && tc < 220 && hc == 0 {
+                        } else if direct_cta_a && tc < 220u32 && hc == 0u16 {
                             // Inline promo/ad/reply-CTA: <p>...</p><a href=...>Learn More</a>
                             should_prune = true
-                        } else if lcnt >= 1 && tc > 0 && tc < 240 {
-                            if !(pc >= 1 && punc >= 2 && tc >= 120)
-                                && !(pc >= 1 && punc >= 1 && non_link >= 70 && lc * 100 < tc * 15)
+                        } else if lcnt >= 1u16 && tc > 0u32 && tc < 240u32 {
+                            if !(pc >= 1u16 && punc >= 2u32 && tc >= 120u32)
+                                && !(pc >= 1u16 && punc >= 1u32 && non_link >= 70u32 && lc64 * 100 < tc64 * 15)
                             {
-                                let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, total_chars, i2, 240))
-                                if has_link_boilerplate_text(low_txt) || (hc == 0 && tc < 220 && has_disclosure_boilerplate_text(low_txt)) {
+                                let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, i2, 240))
+                                if has_link_boilerplate_text(low_txt) || (hc == 0u16 && tc < 220u32 && has_disclosure_boilerplate_text(low_txt)) {
                                     should_prune = true
                                 }
                             }
-                        } else if pc == 0 && hc == 0 && punc == 0 && tc > 0 && tc < 80 {
+                        } else if pc == 0u16 && hc == 0u16 && punc == 0u32 && tc > 0u32 && tc < 80u32 {
                             // Pure-text UI action bar (e.g. "Share Link Flag Post")
-                            let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, total_chars, i2, 100))
+                            let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, i2, 100))
                             if has_ui_bar_text(low_txt) || has_disclosure_boilerplate_text(low_txt) {
                                 should_prune = true
                             }
-                        } else if tc > 0 && tc < 240 {
+                        } else if tc > 0u32 && tc < 240u32 {
                             // Standalone legal/cookie/ad/consent box (including nested multi-button banners)
-                            let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, total_chars, i2, 240))
+                            let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, i2, 240))
                             if has_strong_boilerplate_text(low_txt)
-                                || (hc == 0 && tc < 220 && has_disclosure_boilerplate_text(low_txt))
+                                || (hc == 0u16 && tc < 220u32 && has_disclosure_boilerplate_text(low_txt))
                                 || (has_pruned_multi_btn && has_combo_boilerplate_text(low_txt))
                             {
                                 should_prune = true
@@ -1922,7 +2119,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                         }
                     }
                     // Structural inline-callout outlier rule inside flat article prose flows
-                    if !should_prune && hc == 0 && tag == "div" && tc > 0 && tc < 180
+                    if !should_prune && hc == 0u16 && tag == "div" && tc > 0u32 && tc < 180u32
                         && is_single_p_wrapper(dom, keep, i2)
                         && has_callout_utility_class(nd)
                         && i2 > 0 && is_article_flow_parent(dom, keep, nd.parent)
@@ -1935,12 +2132,12 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
 
         // Unbounded GDPR / IAB CMP consent modal + heavy multi-paragraph boilerplate sections
         // (fused single-pass attribute scan; skips empty tc == 0 wrapper/spacer nodes)
-        if !protect_semantic && !should_prune && tc > 0
+        if !protect_semantic && !should_prune && tc > 0u32
             && (tag == "div" || tag == "section" || tag == "ul" || tag == "ol" || tag == "dl" || tag == "header")
-            && h1c == 0 && tblc == 0 && codec == 0
+            && h1c == 0u16 && tblc == 0u16 && codec == 0u16
         {
-            let check_heavy: bool = tc * 100 < raw_body_chars * 65
-            let comments_only: bool = bqc > 0 && (tag == "div" || tag == "section")
+            let check_heavy: bool = tc64 * 100 < raw_body_chars * 65
+            let comments_only: bool = bqc > 0u16 && (tag == "div" || tag == "section")
             if tag == "header" {
                 if check_heavy && node_is_heavy_boilerplate_match(nd, comments_only) {
                     should_prune = true
@@ -1949,8 +2146,8 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                 let m: u8 = node_match_cmp_or_heavy(nd, check_heavy, comments_only)
                 if m == 2u8 {
                     should_prune = true
-                    if !in_header[i2] {
-                        cmp_pruned_chars += tc
+                    if (f2 & F_IN_HEADER) == 0u16 {
+                        cmp_pruned_chars += tc64
                     }
                 } else if m == 1u8 {
                     should_prune = true
@@ -1961,8 +2158,8 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         // Short metadata/dateline/photo-credit/tags boxes
         if !protect_semantic && !should_prune
             && (tag == "div" || tag == "section" || tag == "span" || tag == "p" || tag == "header")
-            && h1c == 0 && pc == 0 && tblc == 0 && codec == 0 && bqc == 0
-            && tc > 0 && tc < 180
+            && h1c == 0u16 && pc == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
+            && tc > 0u32 && tc < 180u32
             && node_is_meta_credit(nd)
         {
             should_prune = true
@@ -1970,10 +2167,10 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
 
         // Pure multi-link tag/category/nav <p> (e.g. "Tags: <a>a</a>, <a>b</a>, <a>c</a>")
         if !protect_semantic && !should_prune && tag == "p"
-            && h1c == 0 && tblc == 0 && codec == 0 && bqc == 0
-            && lcnt >= 3 && tc > 0 && lc * 100 >= tc * 75 && non_link < 40
+            && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
+            && lcnt >= 3u16 && tc > 0u32 && lc64 * 100 >= tc64 * 75 && non_link < 40u32
         {
-            let p_protect_main_cards: bool = in_main[i2] && hc >= 2 && node_boilerplate_attr_level(nd) == 0
+            let p_protect_main_cards: bool = (f2 & F_IN_MAIN) != 0u16 && hc >= 2u16 && node_boilerplate_attr_level(nd) == 0
             if !p_protect_main_cards {
                 should_prune = true
             }
@@ -1982,17 +2179,17 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         // Standalone timestamp/dateline wrappers containing <time>
         if !protect_semantic && !should_prune
             && (tag == "div" || tag == "span" || tag == "header" || tag == "p")
-            && h1c == 0 && pc == 0 && tblc == 0 && codec == 0 && bqc == 0
-            && tc > 0 && tc < 100 && has_time_tag[i2] && non_link < 70
-            && !(in_main[i2] && hc >= 1)
+            && h1c == 0u16 && pc == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
+            && tc > 0u32 && tc < 100u32 && (out_f2 & F_HAS_TIME) != 0u16 && non_link < 70u32
+            && !((f2 & F_IN_MAIN) != 0u16 && hc >= 1u16)
         {
             should_prune = true
         }
 
         // General real-world web chrome (Wikipedia [edit], GitHub reactions/actions, breadcrumbs, etc.)
         if !protect_semantic && !should_prune && (is_container_tag(tag) || tag == "span" || tag == "p")
-            && h1c == 0 && tblc == 0 && codec == 0 && pc <= 1 && tc < 220
-            && !(bqc > 0 && (tag == "div" || tag == "section"))
+            && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && pc <= 1u16 && tc < 220u32
+            && !(bqc > 0u16 && (tag == "div" || tag == "section"))
             && has_chrome_class_token(nd)
         {
             should_prune = true
@@ -2001,19 +2198,33 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         if should_prune {
             keep[i2] = false
             // Propagate dense list from pure wrapper containers
-            if child_dense_list && pc == 0 && hc == 0 {
-                has_dense_list[i2] = true
+            if child_dense_list && pc == 0u16 && hc == 0u16 {
+                out_f2 = out_f2 | F_DENSE_LIST
             }
         } else {
             if tag == "table" && !is_pres_table {
-                table_count[i2] = tblc + 1
+                stats[i2] = NodeStats {
+                    total_chars: tc,
+                    link_chars: lc,
+                    tag_count: tags,
+                    punct_count: punc,
+                    link_count: lcnt,
+                    p_count: pc,
+                    heading_count: hc,
+                    h1_count: h1c,
+                    table_count: sat_add_u16(tblc, 1u16),
+                    code_count: codec,
+                    bq_count: bqc,
+                    btn_count: btnc,
+                }
             }
             if child_dense_list && (tag == "div" || tag == "section" || tag == "header")
-                && h1c == 0 && pc <= 1 && non_link < 260
+                && h1c == 0u16 && pc <= 1u16 && non_link < 260u32
             {
-                has_dense_list[i2] = true
+                out_f2 = out_f2 | F_DENSE_LIST
             }
         }
+        flags[i2] = out_f2
     }
 
     // Pass 2b: Propagate keep=false top-down to all descendants of newly pruned nodes
@@ -2043,23 +2254,26 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                 body_idx = i3
                 has_body = true
             }
-            let tc: u64 = total_chars[i3]
+            let st3: NodeStats = stats[i3]
+            let tc: u64 = st3.total_chars.to_u64()
             if tc > fallback_chars {
                 fallback_chars = tc
                 fallback_idx = i3
             }
-            if tc >= 40 || table_count[i3] > 0 || code_count[i3] > 0 {
+            if tc >= 40 || st3.table_count > 0u16 || st3.code_count > 0u16 {
+                let lc3: u64 = st3.link_chars.to_u64()
+                let tags3: u64 = st3.tag_count.to_u64()
                 let raw_sc: f64 = node_prose_score(
                     tc,
-                    link_chars[i3],
-                    p_count[i3],
-                    h1_count[i3],
-                    heading_count[i3],
-                    table_count[i3],
-                    code_count[i3],
-                    punct_count[i3],
+                    lc3,
+                    st3.p_count.to_u64(),
+                    st3.h1_count.to_u64(),
+                    st3.heading_count.to_u64(),
+                    st3.table_count.to_u64(),
+                    st3.code_count.to_u64(),
+                    st3.punct_count.to_u64(),
                 )
-                let dens: f64 = node_text_density(tc, link_chars[i3], tag_count[i3])
+                let dens: f64 = node_text_density(tc, lc3, tags3)
                 let sem: f64 = node_semantic_multiplier(nd)
                 if sem > 1.65 && i3 > 0 {
                     // Prevent one section of a clean multi-section article wrapper from
@@ -2068,13 +2282,18 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     let hops: u64 = 0
                     while hops < 4 && anc_cur < i3 {
                         let anc_nd: HtmlNode = dom.nodes[anc_cur]
+                        let anc_st: NodeStats = stats[anc_cur]
                         if anc_nd.kind == .Element && keep[anc_cur]
                             && anc_nd.tag != "body"
                             && (is_main_candidate_tag(anc_nd.tag) || is_article_body_attr(anc_nd))
-                            && tag_count[anc_cur] > tag_count[i3]
-                            && tc * 100 < total_chars[anc_cur] * 70
+                            && anc_st.tag_count > st3.tag_count
+                            && tc * 100 < anc_st.total_chars.to_u64() * 70
                         {
-                            let anc_dens: f64 = node_text_density(total_chars[anc_cur], link_chars[anc_cur], tag_count[anc_cur])
+                            let anc_dens: f64 = node_text_density(
+                                anc_st.total_chars.to_u64(),
+                                anc_st.link_chars.to_u64(),
+                                anc_st.tag_count.to_u64(),
+                            )
                             if anc_dens >= dens * 0.72 {
                                 let anc_is_article_wrap: bool = node_semantic_multiplier(anc_nd) >= 1.65
                                 if !anc_is_article_wrap {
@@ -2082,12 +2301,14 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                                     let ai_c: u64 = 0
                                     while ai_c < anc_nd.children.len() && anc_prose_children < 2 {
                                         let c: u64 = anc_nd.children[ai_c]
-                                        if c < n && c > anc_cur && keep[c]
-                                            && p_count[c] >= 2
-                                            && total_chars[c] > link_chars[c]
-                                            && (total_chars[c] - link_chars[c]) >= 250
-                                        {
-                                            anc_prose_children += 1
+                                        if c < n && c > anc_cur && keep[c] {
+                                            let c_st: NodeStats = stats[c]
+                                            if c_st.p_count >= 2u16
+                                                && c_st.total_chars > c_st.link_chars
+                                                && (c_st.total_chars - c_st.link_chars) >= 250u32
+                                            {
+                                                anc_prose_children += 1
+                                            }
                                         }
                                         ai_c += 1
                                     }
@@ -2118,7 +2339,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     better = true
                 } else if sc == best_score && best_score > 0.0 {
                     // Prefer tighter container on exact tie
-                    if tag_count[i3] < tag_count[best_idx] {
+                    if st3.tag_count < stats[best_idx].tag_count {
                         better = true
                     }
                 }
@@ -2149,14 +2370,16 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             let cnd: HtmlNode = dom.nodes[cur]
             let next_idx: u64 = cur
             let next_score: f64 = -1.0
-            let cur_h1: u64 = h1_count[cur]
-            let cur_tags: u64 = tag_count[cur]
-            let cur_tc: u64 = total_chars[cur]
-            let cur_non_link: u64 = if cur_tc > link_chars[cur] { cur_tc - link_chars[cur] } else { 0 }
-            let cur_p: u64 = p_count[cur]
-            let cur_tbl: u64 = table_count[cur]
-            let cur_code: u64 = code_count[cur]
-            let cur_dens: f64 = node_text_density(cur_tc, link_chars[cur], cur_tags)
+            let cur_st: NodeStats = stats[cur]
+            let cur_h1: u64 = cur_st.h1_count.to_u64()
+            let cur_tags: u64 = cur_st.tag_count.to_u64()
+            let cur_tc: u64 = cur_st.total_chars.to_u64()
+            let cur_lc: u64 = cur_st.link_chars.to_u64()
+            let cur_non_link: u64 = if cur_tc > cur_lc { cur_tc - cur_lc } else { 0 }
+            let cur_p: u64 = cur_st.p_count.to_u64()
+            let cur_tbl: u64 = cur_st.table_count.to_u64()
+            let cur_code: u64 = cur_st.code_count.to_u64()
+            let cur_dens: f64 = node_text_density(cur_tc, cur_lc, cur_tags)
             let allow_hd_descent: bool = node_semantic_multiplier(cnd) <= 1.0
             let threshold: f64 = cur_score * 0.92
             let hd_threshold: f64 = cur_score * 0.55
@@ -2167,30 +2390,35 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                 if ch < n && ch > cur && keep[ch] {
                     let ch_nd: HtmlNode = dom.nodes[ch]
                     if ch_nd.kind == .Element && (is_layout_descent_child(cnd.tag, ch_nd) || is_article_body_attr(ch_nd)) {
-                        let ch_h1: u64 = h1_count[ch]
-                        let ch_tags: u64 = tag_count[ch]
-                        let ch_tc: u64 = total_chars[ch]
-                        let ch_non_link: u64 = if ch_tc > link_chars[ch] { ch_tc - link_chars[ch] } else { 0 }
+                        let ch_st: NodeStats = stats[ch]
+                        let ch_h1: u64 = ch_st.h1_count.to_u64()
+                        let ch_tags: u64 = ch_st.tag_count.to_u64()
+                        let ch_tc: u64 = ch_st.total_chars.to_u64()
+                        let ch_lc: u64 = ch_st.link_chars.to_u64()
+                        let ch_p: u64 = ch_st.p_count.to_u64()
+                        let ch_tbl: u64 = ch_st.table_count.to_u64()
+                        let ch_code: u64 = ch_st.code_count.to_u64()
+                        let ch_non_link: u64 = if ch_tc > ch_lc { ch_tc - ch_lc } else { 0 }
                         let tighter: bool = ch_tags < cur_tags || ch_tc < cur_tc
                         if tighter {
                             let keeps_h1: bool = ch_h1 > 0 || cur_h1 == 0
-                            let keeps_body: bool = p_count[ch] >= 2
-                                && p_count[ch] * 100 >= cur_p * 85
+                            let keeps_body: bool = ch_p >= 2
+                                && ch_p * 100 >= cur_p * 85
                                 && ch_non_link * 100 >= cur_non_link * 80
-                                && table_count[ch] == cur_tbl
-                                && code_count[ch] == cur_code
+                                && ch_tbl == cur_tbl
+                                && ch_code == cur_code
                             let ch_sc: f64 = node_prose_score(
                                 ch_tc,
-                                link_chars[ch],
-                                p_count[ch],
+                                ch_lc,
+                                ch_p,
                                 ch_h1,
-                                heading_count[ch],
-                                table_count[ch],
-                                code_count[ch],
-                                punct_count[ch],
+                                ch_st.heading_count.to_u64(),
+                                ch_tbl,
+                                ch_code,
+                                ch_st.punct_count.to_u64(),
                             )
-                            let ch_dens: f64 = node_text_density(ch_tc, link_chars[ch], ch_tags)
-                            let same_rich: bool = table_count[ch] == cur_tbl && code_count[ch] == cur_code
+                            let ch_dens: f64 = node_text_density(ch_tc, ch_lc, ch_tags)
+                            let same_rich: bool = ch_tbl == cur_tbl && ch_code == cur_code
                             let tight_ok: bool = (keeps_h1 || keeps_body)
                                 && ch_sc >= threshold
                                 && (ch_h1 > 0 || ch_dens >= cur_dens)
@@ -2202,7 +2430,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                                 && ch_dens >= cur_dens * 1.6
                                 && ch_non_link >= 250
                                 && same_rich
-                                && (ch_h1 > 0 || p_count[ch] >= 2)
+                                && (ch_h1 > 0 || ch_p >= 2)
                             if tight_ok || article_body_ok || hd_ok {
                                 if ch_sc > next_score {
                                     next_score = ch_sc
@@ -2225,13 +2453,13 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
 
     // Pass 3b: Two-pointer [head -> ... <- tail] contiguous prose envelope trimmer
     let pass3b_pruned: bool = false
-    if p_count[cur] >= 3 && total_chars[cur] >= 300 && table_count[cur] == 0 {
+    if stats[cur].p_count >= 3u16 && stats[cur].total_chars >= 300u32 && stats[cur].table_count == 0u16 {
         let env_idx: u64 = cur
         let w_steps: u64 = 0
         while w_steps < 4 {
             w_steps += 1
             let env_nd: HtmlNode = dom.nodes[env_idx]
-            let env_tc: u64 = total_chars[env_idx]
+            let env_tc: u64 = stats[env_idx].total_chars.to_u64()
             let dom_ch: u64 = env_idx
             let ci_w: u64 = 0
             while ci_w < env_nd.children.len() {
@@ -2241,7 +2469,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     if ch_nd.kind == .Element
                         && (ch_nd.tag == "div" || ch_nd.tag == "section"
                             || ch_nd.tag == "article" || ch_nd.tag == "main")
-                        && total_chars[ch] * 100 >= env_tc * 85
+                        && stats[ch].total_chars.to_u64() * 100 >= env_tc * 85
                     {
                         dom_ch = ch
                         break
@@ -2261,7 +2489,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         while ci_s < env_node.children.len() {
             let ch: u64 = env_node.children[ci_s]
             if ch < n && ch > env_idx && keep[ch]
-                && dom.nodes[ch].kind == .Element && total_chars[ch] > 0
+                && dom.nodes[ch].kind == .Element && stats[ch].total_chars > 0u32
             {
                 surv.push(ch)
             }
@@ -2275,14 +2503,15 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         let hi: u64 = 0
         while hi < slen {
             let ch: u64 = surv[hi]
-            let ch_tc: u64 = total_chars[ch]
-            let ch_lc: u64 = link_chars[ch]
+            let ch_st: NodeStats = stats[ch]
+            let ch_tc: u64 = ch_st.total_chars.to_u64()
+            let ch_lc: u64 = ch_st.link_chars.to_u64()
             let ch_non_link: u64 = if ch_tc > ch_lc { ch_tc - ch_lc } else { 0 }
-            let is_prose: bool = (p_count[ch] >= 1 && ch_non_link >= 55 && ch_lc * 100 < ch_tc * 50)
-                || h1_count[ch] > 0
-                || bq_count[ch] > 0
-                || code_count[ch] > 0
-                || table_count[ch] > 0
+            let is_prose: bool = (ch_st.p_count >= 1u16 && ch_non_link >= 55 && ch_lc * 100 < ch_tc * 50)
+                || ch_st.h1_count > 0u16
+                || ch_st.bq_count > 0u16
+                || ch_st.code_count > 0u16
+                || ch_st.table_count > 0u16
             if is_prose {
                 break
             }
@@ -2290,12 +2519,12 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             let trim_lead: bool = false
             if ch_tc < 180 {
                 if node_is_meta_credit(ch_nd)
-                    || (link_count[ch] >= 1 && ch_lc * 100 >= ch_tc * 85)
+                    || (ch_st.link_count >= 1u16 && ch_lc * 100 >= ch_tc * 85)
                     || node_boilerplate_attr_level(ch_nd) >= 1
                 {
                     trim_lead = true
                 } else {
-                    let low_t: str = ascii_lower(collect_node_text_bounded(dom, keep, total_chars, ch, 200))
+                    let low_t: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, ch, 200))
                     if is_leading_meta_credit_text(low_t) {
                         trim_lead = true
                     }
@@ -2319,29 +2548,30 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             if !keep[ch] {
                 continue
             }
-            if h1_count[ch] > 0 || bq_count[ch] > 0 || code_count[ch] > 0 || table_count[ch] > 0 {
+            let ch_st: NodeStats = stats[ch]
+            if ch_st.h1_count > 0u16 || ch_st.bq_count > 0u16 || ch_st.code_count > 0u16 || ch_st.table_count > 0u16 {
                 break
             }
             let ch_nd: HtmlNode = dom.nodes[ch]
             let ch_tag: str = ch_nd.tag
-            let ch_tc: u64 = total_chars[ch]
-            let ch_lc: u64 = link_chars[ch]
-            let is_pure_link: bool = link_count[ch] >= 1 && ch_tc < 180 && ch_lc * 100 >= ch_tc * 80
+            let ch_tc: u64 = ch_st.total_chars.to_u64()
+            let ch_lc: u64 = ch_st.link_chars.to_u64()
+            let is_pure_link: bool = ch_st.link_count >= 1u16 && ch_tc < 180 && ch_lc * 100 >= ch_tc * 80
             let is_bp_attr: bool = ch_tc < 600
                 && (node_boilerplate_attr_level(ch_nd) >= 1 || node_is_meta_credit(ch_nd))
             // DR #1 Section 4.2: language-agnostic trailing dangling heading amputation
             let is_dangling_heading: bool = (ch_tag == "h2" || ch_tag == "h3" || ch_tag == "h4"
                 || ch_tag == "h5" || ch_tag == "h6")
-                && p_count[ch] == 0
+                && ch_st.p_count == 0u16
                 && ch_tc < 140
             let is_trailing_bp: bool = is_pure_link || is_bp_attr || is_dangling_heading
             if !is_trailing_bp && ch_tc < 280 {
-                let low_raw_t: str = ascii_lower(collect_node_text_bounded(dom, keep, total_chars, ch, 300))
+                let low_raw_t: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, ch, 300))
                 let low_t: str = low_raw_t.trim()
-                let is_tail_marker: bool = ch_tc < 140 && is_tail_cutoff_marker(low_t, p_count[ch])
+                let is_tail_marker: bool = ch_tc < 140 && is_tail_cutoff_marker(low_t, ch_st.p_count.to_u64())
                 let is_tail_blurb: bool = is_trailing_blurb_text(low_t)
                 let is_short_non_prose_heading: bool = pruned_tail_count >= 1
-                    && p_count[ch] == 0
+                    && ch_st.p_count == 0u16
                     && ch_tc < 80
                     && (ch_tag == "h2" || ch_tag == "h3" || ch_tag == "h4"
                         || ch_tag == "p" || ch_tag == "div" || ch_tag == "span")
@@ -2365,15 +2595,16 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             let ch: u64 = surv[mi]
             if keep[ch] {
                 let ch_nd: HtmlNode = dom.nodes[ch]
-                let ch_tc: u64 = total_chars[ch]
+                let ch_st: NodeStats = stats[ch]
+                let ch_tc: u64 = ch_st.total_chars.to_u64()
                 if (ch_nd.tag == "div" || ch_nd.tag == "section")
-                    && h1_count[ch] == 0
-                    && bq_count[ch] == 0
-                    && code_count[ch] == 0
-                    && table_count[ch] == 0
+                    && ch_st.h1_count == 0u16
+                    && ch_st.bq_count == 0u16
+                    && ch_st.code_count == 0u16
+                    && ch_st.table_count == 0u16
                     && ch_tc < 240
                 {
-                    let low_m: str = ascii_lower(collect_node_text_bounded(dom, keep, total_chars, ch, 260))
+                    let low_m: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, ch, 260))
                     if is_trailing_blurb_text(low_m) {
                         keep[ch] = false
                         pruned_any = true
@@ -2399,7 +2630,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
     let surviving_chars: u64 = if pass3b_pruned {
         count_surviving_chars(dom, keep, cur)
     } else {
-        total_chars[cur]
+        stats[cur].total_chars.to_u64()
     }
     let eff_raw_body_chars: u64 = if raw_body_chars > cmp_pruned_chars {
         raw_body_chars - cmp_pruned_chars
@@ -2407,7 +2638,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         0
     }
     if surviving_chars < 220 && eff_raw_body_chars >= 200 && eff_raw_body_chars > surviving_chars * 2 {
-        return run_link_hub_fallback(dom, pass1_keep, raw_skip, eff_raw_body_chars)
+        return run_link_hub_fallback(dom, flags, eff_raw_body_chars)
     }
 
     (cur, move keep)

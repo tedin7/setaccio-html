@@ -452,8 +452,7 @@ pub fn decode_html_entities(s: str) -> str {
     decode_html_entities_slice(s, 0, s.len())
 }
 
-priv fn find_close_raw_tag(html: str, start: u64, tag: str) -> u64 {
-    let n: u64 = html.len()
+priv fn find_close_raw_tag(html: str, start: u64, n: u64, tag: str) -> u64 {
     let i: u64 = start
     let tlen: u64 = tag.len()
     while i + tlen + 2 <= n {
@@ -510,6 +509,16 @@ priv fn auto_close_implicit(mut stack: Vec<u64>, nodes: [HtmlNode], new_tag: str
         return
     }
     if new_tag == "body" {
+        while stack.len() > 1 {
+            let cur_t: str = nodes[stack[stack.len() - 1]].tag
+            if cur_t == "head" || cur_t == "a" || cur_t == "p" || cur_t == "option"
+                || cur_t == "optgroup" || cur_t == "select" || cur_t == "font"
+                || cur_t == "b" || cur_t == "i" || cur_t == "span" {
+                let _ = stack.pop() catch { NotFound => 0 }
+            } else {
+                break
+            }
+        }
         // Pop any open <head> (and unclosed children inside it) up to <html> or stack bottom.
         let min_k: u64 = if stack.len() > 9 { stack.len() - 8 } else { 1 }
         let k: u64 = stack.len()
@@ -540,6 +549,17 @@ priv fn auto_close_implicit(mut stack: Vec<u64>, nodes: [HtmlNode], new_tag: str
         let _ = stack.pop() catch { NotFound => 0 }
     } else if new_tag == "li" && top_tag == "li" {
         let _ = stack.pop() catch { NotFound => 0 }
+    } else if new_tag == "option" && top_tag == "option" {
+        let _ = stack.pop() catch { NotFound => 0 }
+    } else if new_tag == "optgroup" && (top_tag == "option" || top_tag == "optgroup") {
+        while stack.len() > 1 {
+            let cur_t: str = nodes[stack[stack.len() - 1]].tag
+            if cur_t == "option" || cur_t == "optgroup" {
+                let _ = stack.pop() catch { NotFound => 0 }
+            } else {
+                break
+            }
+        }
     } else if (new_tag == "dt" || new_tag == "dd") && (top_tag == "dt" || top_tag == "dd") {
         let _ = stack.pop() catch { NotFound => 0 }
     } else if (new_tag == "td" || new_tag == "th") && (top_tag == "td" || top_tag == "th") {
@@ -556,10 +576,16 @@ priv fn auto_close_implicit(mut stack: Vec<u64>, nodes: [HtmlNode], new_tag: str
     }
 }
 
-/// Error-tolerant single-pass HTML5/quirks arena DOM parser (zero crashes on malformed markup).
-pub fn parse_html_dom(html: str) -> HtmlDom {
-    let est: u64 = html.len() / 48 + 64
-    let init_cap: u64 = if est > 32768 { 32768 } else { est }
+/// Error-tolerant single-pass HTML5/quirks arena DOM parser with optional byte and node caps (0 = unbounded).
+pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> HtmlDom {
+    let n: u64 = if max_input_bytes > 0 && html.len() > max_input_bytes {
+        html.floor_char_boundary(max_input_bytes)
+    } else {
+        html.len()
+    }
+    let est: u64 = n / 48 + 64
+    let base_cap: u64 = if est > 32768 { 32768 } else { est }
+    let init_cap: u64 = if max_nodes > 0 && max_nodes < base_cap { max_nodes } else { base_cap }
     let nodes: Vec<HtmlNode> = Vec.with_capacity(init_cap)
     nodes.push(HtmlNode {
         kind: .Document,
@@ -578,9 +604,11 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
     let max_close_scan: u64 = 48
     let max_attrs: u64 = 64
 
-    let n: u64 = html.len()
     let i: u64 = 0
     while i < n {
+        if max_nodes > 0 && nodes.len() >= max_nodes {
+            break
+        }
         if html.byte(i) == '<' {
             // Comment <!-- ... --> (byte checks avoid UTF-8 slice boundary panics)
             if i + 4 <= n && html.byte(i + 1) == '!' && html.byte(i + 2) == '-' && html.byte(i + 3) == '-' {
@@ -635,8 +663,14 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
                 let match_pos: Option<u64> = .None
                 while k > min_k {
                     k -= 1
-                    if nodes[stack[k]].tag == close_tag {
+                    let st_tag: str = nodes[stack[k]].tag
+                    if st_tag == close_tag {
                         match_pos = .Some(k)
+                        break
+                    }
+                    if close_tag == "a" && (st_tag == "body" || st_tag == "html" || st_tag == "main"
+                        || st_tag == "article" || st_tag == "section" || st_tag == "table"
+                        || st_tag == "div" || st_tag == "td" || st_tag == "tr") {
                         break
                     }
                 }
@@ -727,8 +761,8 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
                 nodes[parent_idx].children.push(new_idx)
 
                 if is_raw_text_tag(tag) && !self_closing {
-                    let close_pos: u64 = find_close_raw_tag(html, i, tag)
-                    if close_pos > i && (tag == "title" || tag == "textarea") {
+                    let close_pos: u64 = find_close_raw_tag(html, i, n, tag)
+                    if close_pos > i && (tag == "title" || tag == "textarea") && (max_nodes == 0 || nodes.len() < max_nodes) {
                         let raw_txt: str = if tag == "title" {
                             decode_html_entities_slice(html, i, close_pos)
                         } else {
@@ -766,23 +800,30 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
         while i < n && !is_tag_start_at(html, i, n) {
             i += 1
         }
-        let decoded: str = decode_html_entities_slice(html, txt_st, i)
-        if stack.len() > 1 && nodes[stack[stack.len() - 1]].tag == "head" && !is_whitespace_only_slice(html, txt_st, i) {
-            let _ = stack.pop() catch { NotFound => 0 }
+        if max_nodes == 0 || nodes.len() < max_nodes {
+            let decoded: str = decode_html_entities_slice(html, txt_st, i)
+            if stack.len() > 1 && nodes[stack[stack.len() - 1]].tag == "head" && !is_whitespace_only_slice(html, txt_st, i) {
+                let _ = stack.pop() catch { NotFound => 0 }
+            }
+            let parent_idx: u64 = stack[stack.len() - 1]
+            let t_idx: u64 = nodes.len()
+            nodes.push(HtmlNode {
+                kind: .Text,
+                tag: "#text",
+                text: move decoded,
+                attrs: [],
+                parent: parent_idx,
+                children: [],
+                depth: stack.len(),
+            })
+            nodes[parent_idx].children.push(t_idx)
         }
-        let parent_idx: u64 = stack[stack.len() - 1]
-        let t_idx: u64 = nodes.len()
-        nodes.push(HtmlNode {
-            kind: .Text,
-            tag: "#text",
-            text: move decoded,
-            attrs: [],
-            parent: parent_idx,
-            children: [],
-            depth: stack.len(),
-        })
-        nodes[parent_idx].children.push(t_idx)
     }
 
     HtmlDom { nodes: move nodes }
+}
+
+/// Error-tolerant single-pass HTML5/quirks arena DOM parser (zero crashes on malformed markup).
+pub fn parse_html_dom(html: str) -> HtmlDom {
+    parse_html_dom_with(html, 0, 0)
 }

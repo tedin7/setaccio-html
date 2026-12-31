@@ -35,6 +35,34 @@ pub struct HtmlResult {
     pub meta: HtmlMeta
 }
 
+@derive(Copy, Eq, Show)
+pub struct ExtractOptions {
+    pub include_h1: bool
+    pub include_figures: bool
+    pub max_input_bytes: u64
+    pub max_nodes: u64
+}
+
+/// Default options for `extract_plain_text_with` (body prose without `<h1>` or `<figure>` captions; unlimited input/nodes).
+pub fn default_extract_options() -> ExtractOptions {
+    ExtractOptions {
+        include_h1: false,
+        include_figures: false,
+        max_input_bytes: 0,
+        max_nodes: 0,
+    }
+}
+
+/// Default options for `extract_html_with` (Markdown including `<h1>` and `<figure>` captions; unlimited input/nodes).
+pub fn extract_options_for_markdown() -> ExtractOptions {
+    ExtractOptions {
+        include_h1: true,
+        include_figures: true,
+        max_input_bytes: 0,
+        max_nodes: 0,
+    }
+}
+
 pub fn is_ascii_alpha(b: u8) -> bool {
     (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }

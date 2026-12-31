@@ -490,3 +490,119 @@ test "auto-closes omitted </head> before <body> or body elements" {
     let p_no_body: str = extract_plain_text(no_body)
     assert p_no_body.contains("Article text survives omitted head close and omitted body tag.")
 }
+
+test "unclosed option tags inside select do not swallow following article body" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<form><span>Go to:</span><select>")
+    let i: u64 = 0
+    while i < 60 {
+        buf.push_str("<option value=\"x\">Opt")
+        i += 1
+    }
+    buf.push_str("</select></form><div id=\"article\"><h1>Real Story</h1><p>Long prose paragraph one about deterministic parsing and HTML5 implicit closes.</p><p>Second prose paragraph ensuring clean survival.</p></div>")
+    let html: str = bytes_to_str_safe(buf)
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert plain.contains("Long prose paragraph one")
+    assert plain.contains("Second prose paragraph")
+    assert res.markdown.contains("Long prose paragraph one")
+    assert res.markdown.contains("Second prose paragraph")
+}
+
+test "stray anchor before body and body class loading do not cause empty output" {
+    let html: str = "<html><head><title>T</title></head><a href=\"x\"><body class=\"loading\"></a><h1>Heading</h1><p>First real body paragraph with plenty of prose mass for scoring.</p><p>Second body paragraph confirming zero collapse.</p></body></html>"
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert plain.contains("First real body paragraph")
+    assert plain.contains("Second body paragraph")
+    assert res.markdown.contains("First real body paragraph")
+    assert res.markdown.contains("Second body paragraph")
+}
+
+test "prunes giant GDPR CMP vendor modal even when larger than article" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><body><article><p>First real article paragraph describing deterministic HTML extraction and predictable memory ceilings across large documents.</p><p>Second real article paragraph ensuring substantive prose remains clearly identifiable after pruning modal overlays.</p></article><div class=\"mol-ads-cmp--tab-body\" id=\"advertising\"><h3>Ways we use your data</h3>")
+    let i: u64 = 0
+    while i < 80 {
+        buf.push_str("<p>Vendor Corp Advertising Partner LLC privacy settings</p>")
+        i += 1
+    }
+    buf.push_str("</div></body></html>")
+    let html: str = bytes_to_str_safe(buf)
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert plain.contains("First real article paragraph")
+    assert plain.contains("Second real article paragraph")
+    assert !plain.contains("Vendor Corp")
+    assert !plain.contains("Ways we use your data")
+    assert res.markdown.contains("First real article paragraph")
+    assert res.markdown.contains("Second real article paragraph")
+    assert !res.markdown.contains("Vendor Corp")
+    assert !res.markdown.contains("Ways we use your data")
+}
+
+test "nested HTML4 layout table with colspan does not duplicate prose in markdown" {
+    let html: str = "<table><tr><td colspan=\"12\" rowspan=\"6\"><table><tr><td><h1>Real Title</h1><p>Unique marker paragraph ALPHA_991 with plenty of explanatory prose text.</p><p>Second paragraph BETA_992 explaining the layout table fix cleanly.</p></td></tr></table></td></tr></table>"
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("ALPHA_991")
+    assert res.tables.len() == 0
+    assert res.markdown.len() < 400
+}
+
+test "extract_plain_text_with supports include_h1 and max_input_bytes max_nodes DoS caps" {
+    let h1_html: str = "<html><body><article><h1>Distinct Heading Alpha</h1><p>First body prose paragraph with sufficient content for clean extraction.</p><p>Second body prose paragraph ensuring normal article selection.</p></article></body></html>"
+    let plain_default: str = extract_plain_text_with(h1_html, default_extract_options())
+    let plain_with_h1: str = extract_plain_text_with(h1_html, ExtractOptions {
+        include_h1: true,
+        include_figures: false,
+        max_input_bytes: 0,
+        max_nodes: 0,
+    })
+    assert !plain_default.contains("Distinct Heading Alpha")
+    assert plain_default.contains("First body prose paragraph")
+    assert plain_with_h1.contains("Distinct Heading Alpha")
+    assert plain_with_h1.contains("First body prose paragraph")
+
+    // Build >2KB input with >100 nodes where byte 512 falls inside 3-byte UTF-8 char "日" (bytes 510..513)
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><body><article>")
+    let i: u64 = 0
+    while i < 28 {
+        buf.push_str("<p>hello text</p>")
+        i += 1
+    }
+    buf.push_str("<p>alpha beta日本語</p>")
+    let j: u64 = 0
+    while j < 40 {
+        buf.push_str("<p>Trailing paragraph content for DoS cap verification.</p>")
+        j += 1
+    }
+    buf.push_str("</article></body></html>")
+    let big_html: str = bytes_to_str_safe(buf)
+    assert big_html.len() > 1024
+    assert big_html.byte(512) >= 0x80u8 && big_html.byte(512) < 0xC0u8
+
+    let dom: HtmlDom = parse_html_dom_with(big_html, 1024, 25)
+    assert dom.nodes.len() > 0
+    assert dom.nodes.len() <= 25
+
+    let capped_plain: str = extract_plain_text_with(big_html, ExtractOptions {
+        include_h1: true,
+        include_figures: false,
+        max_input_bytes: 512,
+        max_nodes: 30,
+    })
+    assert capped_plain.len() <= 512
+}
+
+test "comment form allowed html tags helper is pruned" {
+    let html: str = "<html><body><article><h1>Parser Architecture Notes</h1><p>First real article paragraph explaining deterministic tokenization and bounded arena allocation.</p><p>Second real article paragraph confirming the article body survives comment helper pruning.</p></article><div class=\"comment-help\">You may use these HTML tags: &lt;ul&gt; &lt;ol&gt; &lt;li&gt; &lt;blockquote&gt;</div></body></html>"
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert plain.contains("First real article paragraph")
+    assert plain.contains("Second real article paragraph")
+    assert !plain.contains("You may use these HTML tags")
+    assert res.markdown.contains("First real article paragraph")
+    assert res.markdown.contains("Second real article paragraph")
+    assert !res.markdown.contains("You may use these HTML tags")
+}

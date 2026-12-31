@@ -20,6 +20,12 @@ priv struct HeaderScan {
     found: bool
 }
 
+@derive(Copy)
+priv struct CellScan {
+    has_nested_table: bool
+    has_block_prose: bool
+}
+
 priv fn collapse_ws(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())
     let prev_ws: bool = true
@@ -609,6 +615,44 @@ priv fn col_has_digit(
     false
 }
 
+priv fn scan_cell_structure(dom: HtmlDom, keep: [bool], cell_idx: u64, want_prose: bool) -> CellScan {
+    let has_block_prose: bool = false
+    let root: HtmlNode = dom.nodes[cell_idx]
+    let stack: Vec<u64> = []
+    let k: u64 = root.children.len()
+    while k > 0 && stack.len() < 512 {
+        k -= 1
+        stack.push(root.children[k])
+    }
+    let visited: u64 = 0
+    while stack.len() > 0 && visited < 512 {
+        let cur: u64 = stack.pop() catch { NotFound => break }
+        if !keep[cur] {
+            continue
+        }
+        visited += 1
+        let nd: HtmlNode = dom.nodes[cur]
+        if nd.kind != .Element {
+            continue
+        }
+        let tag: str = nd.tag
+        if tag == "table" {
+            return CellScan { has_nested_table: true, has_block_prose: has_block_prose }
+        }
+        if want_prose
+            && (tag == "p" || tag == "h1" || tag == "h2" || tag == "h3" || tag == "blockquote" || tag == "pre")
+        {
+            has_block_prose = true
+        }
+        let ci: u64 = nd.children.len()
+        while ci > 0 && stack.len() < 512 {
+            ci -= 1
+            stack.push(nd.children[ci])
+        }
+    }
+    CellScan { has_nested_table: false, has_block_prose: has_block_prose }
+}
+
 /// HTML5 2D occupancy-grid table extractor supporting colspan/rowspan and layout-table filtering.
 priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<HtmlTable> {
     let tnode: HtmlNode = dom.nodes[table_idx]
@@ -630,6 +674,7 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
     let is_hdr: Vec<bool> = []
     let total_nonempty_cells: u64 = 0
     let pure_link_cells: u64 = 0
+    let max_cell_len: u64 = 0
 
     let stack: Vec<TableWalkItem> = []
     stack.push(TableWalkItem { idx: table_idx, in_thead: false })
@@ -640,9 +685,9 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
             continue
         }
         let nd: HtmlNode = dom.nodes[cur]
-        // Do not descend into nested <table> elements so outer tables never steal inner rows
+        // Reject outer layout tables containing any surviving nested <table> so caller recurses cleanly
         if nd.kind == .Element && nd.tag == "table" && cur != table_idx {
-            continue
+            return .None
         }
         if nd.kind == .Element && nd.tag == "caption" && caption.is_empty() {
             caption = extract_node_text(dom, keep, cur)
@@ -689,7 +734,18 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
             while ki < cell_idxs.len() {
                 let cidx: u64 = cell_idxs[ki]
                 let cnode: HtmlNode = dom.nodes[cidx]
+                let is_td: bool = cnode.tag == "td"
+                let scan: CellScan = scan_cell_structure(dom, keep, cidx, is_td)
+                if scan.has_nested_table {
+                    return .None
+                }
                 let cell_text: str = extract_node_text(dom, keep, cidx)
+                if cell_text.len() > max_cell_len {
+                    max_cell_len = cell_text.len()
+                }
+                if is_td && cell_text.len() > 450 && scan.has_block_prose {
+                    return .None
+                }
                 if !cell_text.is_empty() {
                     total_nonempty_cells += 1
                     if is_pure_link_cell(dom, keep, cidx) {
@@ -754,6 +810,7 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
                     grid_rows += 1
                 }
 
+                let repeat_span_hdr: bool = row_is_hdr && cell_text.len() <= 48
                 let rr: u64 = r
                 while rr < target_rows {
                     let cc: u64 = c
@@ -761,7 +818,9 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
                         let slot: u64 = rr * cap_cols + cc
                         if !flat_occ[slot] {
                             flat_occ[slot] = true
-                            flat_cells[slot] = cell_text.clone()
+                            if (rr == r && cc == c) || repeat_span_hdr {
+                                flat_cells[slot] = cell_text.clone()
+                            }
                         }
                         cc += 1
                     }
@@ -790,6 +849,10 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
     }
 
     if real_rows < 2 || max_cols < 2 {
+        return .None
+    }
+    // Skip prose-wrapper layout tables (large cell in a tiny grid)
+    if max_cell_len > 800 && real_rows <= 3 && max_cols <= 3 {
         return .None
     }
     // Skip navigation-link layout tables (>= 80% pure <a> cells)
@@ -1368,6 +1431,8 @@ priv fn emit_markdown_node(
     keep: [bool],
     idx: u64,
     in_code: bool,
+    include_h1: bool,
+    include_figures: bool,
     mut out: std.bytes.Bytes,
     mut headings: Vec<str>,
     mut links: Vec<HtmlLink>,
@@ -1389,6 +1454,12 @@ priv fn emit_markdown_node(
         return
     }
     let tag: str = nd.tag
+    if !include_h1 && tag == "h1" {
+        return
+    }
+    if !include_figures && tag == "figcaption" {
+        return
+    }
     if tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" {
         let txt: str = extract_node_text(dom, keep, idx)
         if !txt.is_empty() {
@@ -1487,7 +1558,7 @@ priv fn emit_markdown_node(
         let before_len: u64 = out.len()
         let ti: u64 = 0
         while ti < nd.children.len() {
-            emit_markdown_node(dom, keep, nd.children[ti], in_code, mut out, mut headings, mut links, mut tables)
+            emit_markdown_node(dom, keep, nd.children[ti], in_code, include_h1, include_figures, mut out, mut headings, mut links, mut tables)
             ti += 1
         }
         if out.len() > before_len {
@@ -1511,14 +1582,14 @@ priv fn emit_markdown_node(
     let next_in_code: bool = in_code || tag == "code"
     let i: u64 = 0
     while i < nd.children.len() {
-        emit_markdown_node(dom, keep, nd.children[i], next_in_code, mut out, mut headings, mut links, mut tables)
+        emit_markdown_node(dom, keep, nd.children[i], next_in_code, include_h1, include_figures, mut out, mut headings, mut links, mut tables)
         i += 1
     }
 }
 
-/// Extract clean main-body plain text from raw HTML without Markdown syntax or metadata structs.
-pub fn extract_plain_text(raw_html: str) -> str {
-    let dom: HtmlDom = parse_html_dom(raw_html)
+/// Extract clean main-body plain text from raw HTML with explicit extraction options.
+pub fn extract_plain_text_with(raw_html: str, opts: ExtractOptions) -> str {
+    let dom: HtmlDom = parse_html_dom_with(raw_html, opts.max_input_bytes, opts.max_nodes)
     let sel = select_main_content(dom)
     let root_idx: u64 = sel.0
     let keep: Vec<bool> = sel.1
@@ -1529,8 +1600,10 @@ pub fn extract_plain_text(raw_html: str) -> str {
         started: false,
         at_line_start: true,
     }
+    let skip_h1: bool = !opts.include_h1
+    let skip_figure: bool = !opts.include_figures
     let buf = std.bytes.Bytes.with_capacity(raw_html.len() / 4 + 256)
-    let _ = emit_plain_text_node(dom, keep, root_idx, true, true, false, init, mut buf)
+    let _ = emit_plain_text_node(dom, keep, root_idx, skip_h1, skip_figure, false, init, mut buf)
     let raw_text: str = bytes_to_str_safe(buf)
     let clean: str = raw_text.trim()
     if !clean.is_empty() {
@@ -1538,25 +1611,36 @@ pub fn extract_plain_text(raw_html: str) -> str {
     }
 
     // Fallback 1: if skipping <h1> produced empty text (e.g. heading-only page), include <h1>
-    let buf2 = std.bytes.Bytes.with_capacity(128)
-    let _ = emit_plain_text_node(dom, keep, root_idx, false, true, false, init, mut buf2)
-    let raw_text2: str = bytes_to_str_safe(buf2)
-    let clean2: str = raw_text2.trim()
-    if !clean2.is_empty() {
-        return clean2
+    if skip_h1 {
+        let buf2 = std.bytes.Bytes.with_capacity(128)
+        let _ = emit_plain_text_node(dom, keep, root_idx, false, skip_figure, false, init, mut buf2)
+        let raw_text2: str = bytes_to_str_safe(buf2)
+        let clean2: str = raw_text2.trim()
+        if !clean2.is_empty() {
+            return clean2
+        }
     }
 
     // Fallback 2: if page only had <figure>/<figcaption> text, include figures and captions rather than returning empty
-    let buf3 = std.bytes.Bytes.with_capacity(128)
-    let _ = emit_plain_text_node(dom, keep, root_idx, false, false, false, init, mut buf3)
-    let raw_text3: str = bytes_to_str_safe(buf3)
-    raw_text3.trim()
+    if skip_figure {
+        let buf3 = std.bytes.Bytes.with_capacity(128)
+        let _ = emit_plain_text_node(dom, keep, root_idx, false, false, false, init, mut buf3)
+        let raw_text3: str = bytes_to_str_safe(buf3)
+        return raw_text3.trim()
+    }
+
+    ""
 }
 
-/// Extract clean Markdown, tables, headings, links, and metadata from raw HTML.
-pub fn extract_html(raw_html: str) -> HtmlResult {
+/// Extract clean main-body plain text from raw HTML without Markdown syntax or metadata structs.
+pub fn extract_plain_text(raw_html: str) -> str {
+    extract_plain_text_with(raw_html, default_extract_options())
+}
+
+/// Extract clean Markdown, tables, headings, links, and metadata from raw HTML with explicit extraction options.
+pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
     let t0: u64 = std.perf.now_ns()
-    let dom: HtmlDom = parse_html_dom(raw_html)
+    let dom: HtmlDom = parse_html_dom_with(raw_html, opts.max_input_bytes, opts.max_nodes)
 
     // Extract title, description, author, published, and price in a single O(N) DOM pass
     let title: str = ""
@@ -1665,7 +1749,7 @@ pub fn extract_html(raw_html: str) -> HtmlResult {
     let links: Vec<HtmlLink> = []
     let tables: Vec<HtmlTable> = []
 
-    emit_markdown_node(dom, keep, root_idx, false, mut md_buf, mut headings, mut links, mut tables)
+    emit_markdown_node(dom, keep, root_idx, false, opts.include_h1, opts.include_figures, mut md_buf, mut headings, mut links, mut tables)
 
     let md_raw: str = bytes_to_str_safe(md_buf)
     let md_clean: str = normalize_markdown(md_raw)
@@ -1688,4 +1772,9 @@ pub fn extract_html(raw_html: str) -> HtmlResult {
             price: move price,
         },
     }
+}
+
+/// Extract clean Markdown, tables, headings, links, and metadata from raw HTML.
+pub fn extract_html(raw_html: str) -> HtmlResult {
+    extract_html_with(raw_html, extract_options_for_markdown())
 }

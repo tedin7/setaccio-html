@@ -358,3 +358,68 @@ test "torture: malformed tags and UTF-8 boundaries next to delimiters" {
     assert plain.contains("Caffè")
     assert plain.contains("中文测试<3🎉")
 }
+
+test "preserves embedded blockquote inside social-media-embed container" {
+    let html: str = "<html><body><article><h1>Benchmarking Release Notes</h1><p>Independent engineers reproduced our linear-time extraction timings across heterogeneous web documents.</p><div class=\"social-media-embed\"><blockquote><p>Benchmarks confirm deterministic sub-millisecond parsing across ten thousand synthetic pages without heap spikes.</p> — <a href=\"https://example.org/posts/42\">View original post</a></blockquote></div><p>Closing paragraph confirms surrounding article prose remains completely intact after extraction.</p></article></body></html>"
+    let res: HtmlResult = extract_html(html)
+    let plain: str = extract_plain_text(html)
+    assert res.markdown.contains("Benchmarking Release Notes")
+    assert res.markdown.contains("> Benchmarks confirm deterministic sub-millisecond parsing")
+    assert res.markdown.contains("surrounding article prose remains completely intact")
+    assert plain.contains("Benchmarks confirm deterministic sub-millisecond parsing")
+    assert plain.contains("surrounding article prose remains completely intact")
+}
+
+test "preserves prose paragraphs mentioning privacy or subscribe with inline links" {
+    let html: str = "<html><body><article><h1>Protocol Design Notes</h1><p>This specification details deterministic framing rules for high-throughput event pipelines.</p><div><p>Auditors reviewing <a href=\"https://example.org/standards\">privacy standards</a> require verifiable retention bounds and immutable logs at every service boundary.</p></div><div><p>Downstream workers may <a href=\"https://example.org/streams\">subscribe</a> to compacted change feeds over a single persistent stream without polling overhead.</p></div><div class=\"cookie-banner\"><p>We use cookies and update our <a href=\"https://example.org/cookies\">privacy policy</a>.</p><button>Accept</button></div><p>Final paragraph ensures main article scoring remains solidly above surrounding chrome.</p></article></body></html>"
+    let res: HtmlResult = extract_html(html)
+    let plain: str = extract_plain_text(html)
+    assert res.markdown.contains("privacy standards")
+    assert res.markdown.contains("verifiable retention bounds")
+    assert res.markdown.contains("compacted change feeds")
+    assert res.markdown.contains("without polling overhead")
+    assert plain.contains("privacy standards")
+    assert plain.contains("verifiable retention bounds")
+    assert plain.contains("compacted change feeds")
+    assert plain.contains("without polling overhead")
+    assert !res.markdown.contains("We use cookies")
+    assert !plain.contains("We use cookies")
+}
+
+test "trims trailing related-stories and newsletter tail inside nested entry-content" {
+    let html: str = "<html><body><article><div class=\"entry-content\"><h1>Deterministic Storage Engine</h1><p>First substantive paragraph covering append-only write-ahead logs, checksum verification, and predictable recovery times across crashes.</p><p>Second substantive paragraph explaining page-cache behavior and zero-copy snapshot indexing under sustained concurrent load.</p><p>Third substantive paragraph verifying deterministic compaction order across repeated replay benchmarks and hardware revisions.</p><h3>Related Stories</h3><div class=\"related-stories\"><a href=\"https://example.org/r1\">Previous Storage Benchmark</a> <a href=\"https://example.org/r2\">Index Layout Comparison</a></div><div class=\"newsletter-box\"><p>Subscribe to our newsletter for weekly systems engineering dispatches and release notes.</p></div></div></article></body></html>"
+    let res: HtmlResult = extract_html(html)
+    let plain: str = extract_plain_text(html)
+    assert res.markdown.contains("Deterministic Storage Engine")
+    assert res.markdown.contains("append-only write-ahead logs")
+    assert res.markdown.contains("zero-copy snapshot indexing")
+    assert res.markdown.contains("deterministic compaction order")
+    assert plain.contains("append-only write-ahead logs")
+    assert plain.contains("zero-copy snapshot indexing")
+    assert plain.contains("deterministic compaction order")
+    assert !res.markdown.contains("Related Stories")
+    assert !res.markdown.contains("Previous Storage Benchmark")
+    assert !res.markdown.contains("Subscribe to our newsletter")
+    assert !plain.contains("Related Stories")
+    assert !plain.contains("Previous Storage Benchmark")
+    assert !plain.contains("Subscribe to our newsletter")
+}
+
+test "selects main-article-content over bloated sidebar and ticker wrapper" {
+    let html: str = "<html><body><div class=\"page-wrapper\"><div class=\"ticker-bar\"><span>IDX_ALPHA 4120.5 +1.2%</span> <span>IDX_BETA 1890.3 -0.4%</span> <span>IDX_GAMMA 930.1 +0.8%</span> <span>IDX_DELTA 512.7 -1.1%</span> <span>IDX_EPSILON 2245.0 +0.3%</span> <span>IDX_ZETA 684.9 +2.0%</span> <span>IDX_ETA 1310.4 -0.6%</span> <span>IDX_THETA 775.2 +0.5%</span> <span>IDX_IOTA 3480.8 +1.5%</span> <span>IDX_KAPPA 419.6 -0.2%</span> <span>IDX_LAMBDA 1590.0 +0.9%</span> <span>IDX_MU 2780.3 -0.7%</span> <span>IDX_NU 845.1 +1.1%</span> <span>IDX_XI 610.4 -0.3%</span></div><div class=\"sidebar-rail\"><h3>Market Briefs</h3><p>SIDEBAR_NOISE_ONE Quarterly earnings season opens across regional exchanges with steady manufacturing orders and stable energy inventories.</p><p>SIDEBAR_NOISE_TWO Fixed-income desks monitor sovereign yield curves ahead of policy announcements and scheduled bond auctions.</p><p>SIDEBAR_NOISE_THREE Currency traders weigh trade balance revisions while commodity benchmarks drift lower in light overnight volume.</p><p>SIDEBAR_NOISE_FOUR Regional freight indices point to modest recovery across coastal ports following seasonal maintenance shutdowns.</p></div><div class=\"main-article-content\"><h1>Compiler Arena Allocation Study</h1><p>First substantive paragraph measuring linear-time DOM traversal and bounded memory pools across diverse HTML corpora.</p><p>Second substantive paragraph comparing single-pass score aggregation against recursive tree rewriting in latency-sensitive pipelines.</p><p>Third substantive paragraph confirming zero heap fragmentation and bit-exact deterministic output across repeated extraction runs.</p></div></div></body></html>"
+    let res: HtmlResult = extract_html(html)
+    let plain: str = extract_plain_text(html)
+    assert res.markdown.contains("Compiler Arena Allocation Study")
+    assert res.markdown.contains("linear-time DOM traversal")
+    assert res.markdown.contains("single-pass score aggregation")
+    assert res.markdown.contains("zero heap fragmentation")
+    assert plain.contains("linear-time DOM traversal")
+    assert plain.contains("single-pass score aggregation")
+    assert plain.contains("zero heap fragmentation")
+    assert !res.markdown.contains("IDX_ALPHA")
+    assert !res.markdown.contains("SIDEBAR_NOISE_ONE")
+    assert !res.markdown.contains("SIDEBAR_NOISE_TWO")
+    assert !plain.contains("IDX_ALPHA")
+    assert !plain.contains("SIDEBAR_NOISE_ONE")
+    assert !plain.contains("SIDEBAR_NOISE_TWO")
+}

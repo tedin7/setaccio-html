@@ -26,6 +26,9 @@ pub struct HtmlNode {
 pub struct HtmlDom {
     pub nodes: Vec<HtmlNode>
     pub attrs_pool: Vec<HtmlAttr>
+    pub truncated: bool
+    pub truncation_reason: TruncationReason
+    pub bytes_scanned: u64
 }
 
 /// Return the tag name for an Element node, "#text" for Text, or "#document" for Document.
@@ -92,6 +95,67 @@ priv fn is_void_tag(tag: str) -> bool {
 
 priv fn is_raw_text_tag(tag: str) -> bool {
     tag == "script" || tag == "style" || tag == "textarea" || tag == "title" || tag == "noscript" || tag == "xmp"
+}
+
+priv fn is_kept_attr_name(name: str) -> bool {
+    if name.is_empty() {
+        return false
+    }
+    let b0: u8 = name.byte(0)
+    if b0 == 'a' {
+        name == "aria-hidden" || name == "aria-modal" || name == "aria-label" || name == "aria-checked"
+    } else if b0 == 'c' {
+        name == "class" || name == "content" || name == "colspan"
+    } else if b0 == 'd' {
+        name == "datetime" || name == "data-testid" || name == "data-ad"
+            || name == "data-ad-slot" || name == "data-ad-client" || name == "data-sponsored"
+    } else if b0 == 'h' {
+        name == "href" || name == "hidden"
+    } else if b0 == 'i' {
+        name == "id" || name == "itemprop"
+    } else if b0 == 'n' {
+        name == "name"
+    } else if b0 == 'p' {
+        name == "property"
+    } else if b0 == 'r' {
+        name == "role" || name == "rowspan"
+    } else if b0 == 's' {
+        name == "style"
+    } else if b0 == 't' {
+        name == "type"
+    } else {
+        false
+    }
+}
+
+priv fn is_block_ws_elide_parent(tag: str) -> bool {
+    if tag.is_empty() {
+        return false
+    }
+    let b0: u8 = tag.byte(0)
+    if b0 == '#' {
+        tag == "#document"
+    } else if b0 == 'h' {
+        tag == "html" || tag == "head"
+    } else if b0 == 'o' {
+        tag == "ol" || tag == "optgroup"
+    } else if b0 == 's' {
+        tag == "select"
+    } else if b0 == 't' {
+        tag == "table" || tag == "thead" || tag == "tbody" || tag == "tfoot"
+    } else if b0 == 'u' {
+        tag == "ul"
+    } else {
+        false
+    }
+}
+
+priv fn closes_select_tag(tag: str) -> bool {
+    tag == "select" || tag == "input" || tag == "textarea"
+        || tag == "article" || tag == "main" || tag == "section"
+        || tag == "p" || tag == "h1" || tag == "h2" || tag == "h3"
+        || tag == "h4" || tag == "h5" || tag == "h6"
+        || tag == "table" || tag == "footer" || tag == "nav" || tag == "aside"
 }
 
 priv fn is_ws_byte(b: u8) -> bool {
@@ -582,6 +646,15 @@ priv fn auto_close_implicit(mut stack: Vec<u64>, nodes: [HtmlNode], new_tag: str
         let _ = stack.pop() catch { NotFound => 0 }
     } else if top_tag == "p" && closes_p_tag(new_tag) {
         let _ = stack.pop() catch { NotFound => 0 }
+    } else if (top_tag == "select" || top_tag == "option" || top_tag == "optgroup") && closes_select_tag(new_tag) {
+        while stack.len() > 1 {
+            let cur_t: str = nodes[stack[stack.len() - 1]].text
+            if cur_t == "option" || cur_t == "optgroup" || cur_t == "select" {
+                let _ = stack.pop() catch { NotFound => 0 }
+            } else {
+                break
+            }
+        }
     } else if new_tag == "li" && top_tag == "li" {
         let _ = stack.pop() catch { NotFound => 0 }
     } else if new_tag == "option" && top_tag == "option" {
@@ -613,11 +686,14 @@ priv fn auto_close_implicit(mut stack: Vec<u64>, nodes: [HtmlNode], new_tag: str
 
 /// Error-tolerant single-pass HTML5/quirks arena DOM parser with optional byte and node caps (0 = unbounded).
 pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> HtmlDom {
-    let n: u64 = if max_input_bytes > 0 && html.len() > max_input_bytes {
+    let input_over_cap: bool = max_input_bytes > 0 && html.len() > max_input_bytes
+    let n: u64 = if input_over_cap {
         html.floor_char_boundary(max_input_bytes)
     } else {
         html.len()
     }
+    let truncated: bool = input_over_cap
+    let trunc_reason: TruncationReason = if input_over_cap { .MaxInputBytes } else { .None }
     let est: u64 = n / 32 + 64
     let base_cap: u64 = if est > 2097152 { 2097152 } else { est }
     let init_cap: u64 = if max_nodes > 0 && max_nodes < base_cap { max_nodes } else { base_cap }
@@ -642,12 +718,28 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
     let max_depth: u64 = 512
     let max_close_scan: u64 = 48
     let max_attrs: u16 = 64u16
+    let max_attr_value_bytes: u64 = 16384
+    let max_tokens: u64 = if max_nodes > 0 {
+        let t: u64 = max_nodes * 8
+        if t < 2000000 { 2000000 } else { t }
+    } else {
+        0
+    }
+    let tokens: u64 = 0
 
     let i: u64 = 0
     while i < n {
         if max_nodes > 0 && nodes.len() >= max_nodes {
+            truncated = true
+            trunc_reason = .MaxNodes
             break
         }
+        if max_tokens > 0 && tokens >= max_tokens {
+            truncated = true
+            trunc_reason = .MaxTokens
+            break
+        }
+        tokens += 1
         if html.byte(i) == '<' {
             // Comment <!-- ... --> (byte checks avoid UTF-8 slice boundary panics)
             if i + 4 <= n && html.byte(i + 1) == '!' && html.byte(i + 2) == '-' && html.byte(i + 3) == '-' {
@@ -751,11 +843,14 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
                         j += 1
                     }
                     let a_en: u64 = j
-                    let aname: str = if keep_attr && a_en > a_st {
+                    let a_len: u64 = a_en - a_st
+                    let aname: str = if keep_attr && a_len >= 2 && a_len <= 14 {
                         slice_to_lower_ascii(html, a_st, a_en)
                     } else {
                         ""
                     }
+                    let want_attr: bool = keep_attr && !aname.is_empty() && is_kept_attr_name(aname)
+                    let val_too_large: bool = false
                     while j < n && is_ws_byte(html.byte(j)) { j += 1 }
                     let aval: str = ""
                     if j < n && html.byte(j) == '=' {
@@ -766,19 +861,27 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
                             j += 1
                             let v_st: u64 = j
                             while j < n && html.byte(j) != qch { j += 1 }
-                            if keep_attr && a_en > a_st {
-                                aval = decode_html_entities_slice(html, v_st, j)
+                            if want_attr {
+                                if j - v_st <= max_attr_value_bytes {
+                                    aval = decode_html_entities_slice(html, v_st, j)
+                                } else {
+                                    val_too_large = true
+                                }
                             }
                             if j < n { j += 1 }
                         } else {
                             let v_st: u64 = j
                             while j < n && !is_ws_byte(html.byte(j)) && html.byte(j) != '>' { j += 1 }
-                            if keep_attr && a_en > a_st {
-                                aval = decode_html_entities_slice(html, v_st, j)
+                            if want_attr {
+                                if j - v_st <= max_attr_value_bytes {
+                                    aval = decode_html_entities_slice(html, v_st, j)
+                                } else {
+                                    val_too_large = true
+                                }
                             }
                         }
                     }
-                    if keep_attr && !aname.is_empty() {
+                    if want_attr && !val_too_large {
                         attrs_pool.push(HtmlAttr { name: move aname, value: move aval })
                         a_count += 1u16
                     } else if j == a_st && j < n {
@@ -807,7 +910,12 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
 
                 if is_raw_text_tag(tag) && !self_closing {
                     let close_pos: u64 = find_close_raw_tag(html, i, n, tag)
-                    if close_pos > i && (tag == "title" || tag == "textarea") && (max_nodes == 0 || nodes.len() < max_nodes) {
+                    if close_pos > i && (tag == "title" || tag == "textarea") {
+                        if max_nodes > 0 && nodes.len() >= max_nodes {
+                            truncated = true
+                            trunc_reason = .MaxNodes
+                            break
+                        }
                         let raw_txt: str = if tag == "title" {
                             decode_html_entities_slice(html, i, close_pos)
                         } else {
@@ -848,10 +956,17 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
             i += 1
         }
         if max_nodes == 0 || nodes.len() < max_nodes {
-            let decoded: str = decode_html_entities_slice(html, txt_st, i)
-            if stack.len() > 1 && nodes[stack[stack.len() - 1]].text == "head" && !is_whitespace_only_slice(html, txt_st, i) {
+            let ws_only: bool = is_whitespace_only_slice(html, txt_st, i)
+            if ws_only {
+                let ws_parent_idx: u64 = stack[stack.len() - 1]
+                if nodes[ws_parent_idx].kind == .Document || is_block_ws_elide_parent(nodes[ws_parent_idx].text) {
+                    continue
+                }
+            }
+            if stack.len() > 1 && nodes[stack[stack.len() - 1]].text == "head" && !ws_only {
                 let _ = stack.pop() catch { NotFound => 0 }
             }
+            let decoded: str = decode_html_entities_slice(html, txt_st, i)
             let parent_idx: u64 = stack[stack.len() - 1]
             let t_idx_u32: u32 = nodes.len().to_u32()
             let t_depth: u16 = stack.len().to_u16()
@@ -870,7 +985,13 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
         }
     }
 
-    HtmlDom { nodes: move nodes, attrs_pool: move attrs_pool }
+    HtmlDom {
+        nodes: move nodes,
+        attrs_pool: move attrs_pool,
+        truncated: truncated,
+        truncation_reason: trunc_reason,
+        bytes_scanned: i,
+    }
 }
 
 /// Error-tolerant single-pass HTML5/quirks arena DOM parser (zero crashes on malformed markup).

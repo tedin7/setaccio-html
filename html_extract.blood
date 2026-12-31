@@ -1609,9 +1609,14 @@ priv fn emit_markdown_node(
     }
 }
 
-/// Extract clean main-body plain text from raw HTML with explicit extraction options.
-pub fn extract_plain_text_with(raw_html: str, opts: ExtractOptions) -> str {
+/// Extract clean main-body plain text from raw HTML with truncation and size metadata.
+pub fn extract_plain_text_detailed(raw_html: str, opts: ExtractOptions) -> PlainTextResult {
     let dom: HtmlDom = parse_html_dom_with(raw_html, opts.max_input_bytes, opts.max_nodes)
+    let truncated: bool = dom.truncated
+    let trunc_str: str = truncation_reason_str(dom.truncation_reason)
+    let bytes_scanned: u64 = dom.bytes_scanned
+    let nodes_allocated: u64 = dom.nodes.len()
+
     let sel = select_main_content(dom)
     let root_idx: u64 = sel.0
     let keep: Vec<bool> = sel.1
@@ -1627,31 +1632,36 @@ pub fn extract_plain_text_with(raw_html: str, opts: ExtractOptions) -> str {
     let buf = std.bytes.Bytes.with_capacity(raw_html.len() / 4 + 256)
     let _ = emit_plain_text_node(dom, keep, root_idx, skip_h1, skip_figure, false, init, mut buf)
     let raw_text: str = bytes_to_str_safe(buf)
-    let clean: str = raw_text.trim()
-    if !clean.is_empty() {
-        return clean
-    }
+    let text: str = raw_text.trim()
 
     // Fallback 1: if skipping <h1> produced empty text (e.g. heading-only page), include <h1>
-    if skip_h1 {
+    if text.is_empty() && skip_h1 {
         let buf2 = std.bytes.Bytes.with_capacity(128)
         let _ = emit_plain_text_node(dom, keep, root_idx, false, skip_figure, false, init, mut buf2)
         let raw_text2: str = bytes_to_str_safe(buf2)
-        let clean2: str = raw_text2.trim()
-        if !clean2.is_empty() {
-            return clean2
-        }
+        text = raw_text2.trim()
     }
 
     // Fallback 2: if page only had <figure>/<figcaption> text, include figures and captions rather than returning empty
-    if skip_figure {
+    if text.is_empty() && skip_figure {
         let buf3 = std.bytes.Bytes.with_capacity(128)
         let _ = emit_plain_text_node(dom, keep, root_idx, false, false, false, init, mut buf3)
         let raw_text3: str = bytes_to_str_safe(buf3)
-        return raw_text3.trim()
+        text = raw_text3.trim()
     }
 
-    ""
+    PlainTextResult {
+        text: move text,
+        truncated: truncated,
+        truncation_reason: move trunc_str,
+        bytes_scanned: bytes_scanned,
+        nodes_allocated: nodes_allocated,
+    }
+}
+
+/// Extract clean main-body plain text from raw HTML with explicit extraction options.
+pub fn extract_plain_text_with(raw_html: str, opts: ExtractOptions) -> str {
+    extract_plain_text_detailed(raw_html, opts).text
 }
 
 /// Extract clean main-body plain text from raw HTML without Markdown syntax or metadata structs.

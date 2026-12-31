@@ -35,6 +35,32 @@ pub struct HtmlResult {
     pub meta: HtmlMeta
 }
 
+@derive(std.Json)
+pub struct PlainTextResult {
+    pub text: str
+    pub truncated: bool
+    pub truncation_reason: str
+    pub bytes_scanned: u64
+    pub nodes_allocated: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum TruncationReason {
+    None
+    MaxInputBytes
+    MaxNodes
+    MaxTokens
+}
+
+pub fn truncation_reason_str(r: TruncationReason) -> str {
+    match r {
+        .None => "none",
+        .MaxInputBytes => "max_input_bytes",
+        .MaxNodes => "max_nodes",
+        .MaxTokens => "max_tokens",
+    }
+}
+
 @derive(Copy, Eq, Show)
 pub struct ExtractOptions {
     pub include_h1: bool

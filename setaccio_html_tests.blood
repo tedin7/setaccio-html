@@ -606,3 +606,94 @@ test "comment form allowed html tags helper is pruned" {
     assert res.markdown.contains("Second real article paragraph")
     assert !res.markdown.contains("You may use these HTML tags")
 }
+
+test "extract_plain_text_detailed reports TruncationReason for max_input_bytes and max_nodes" {
+    let short_html: str = "<html><body><article><p>Short clean article paragraph with enough prose mass for extraction.</p></article></body></html>"
+    let normal: PlainTextResult = extract_plain_text_detailed(short_html, default_extract_options())
+    assert !normal.truncated
+    assert normal.truncation_reason == "none"
+    assert normal.nodes_allocated > 0
+    assert normal.bytes_scanned == short_html.len()
+
+    let over_buf = std.bytes.Bytes.new()
+    over_buf.push_str("<html><body><article>")
+    let i: u64 = 0
+    while i < 8 {
+        over_buf.push_str("<p>Oversized payload paragraph for deterministic input byte cap testing.</p>")
+        i += 1
+    }
+    over_buf.push_str("</article></body></html>")
+    let over_html: str = bytes_to_str_safe(over_buf)
+    assert over_html.len() > 120
+    let over: PlainTextResult = extract_plain_text_detailed(over_html, ExtractOptions {
+        include_h1: false,
+        include_figures: false,
+        max_input_bytes: 120,
+        max_nodes: 0,
+    })
+    assert over.truncated
+    assert over.truncation_reason == "max_input_bytes"
+    assert over.bytes_scanned <= 120
+
+    let many_buf = std.bytes.Bytes.new()
+    many_buf.push_str("<html><body><article>")
+    let j: u64 = 0
+    while j < 20 {
+        many_buf.push_str("<p>Multi-paragraph document node budget check item.</p>")
+        j += 1
+    }
+    many_buf.push_str("</article></body></html>")
+    let many_html: str = bytes_to_str_safe(many_buf)
+    let capped_nodes: PlainTextResult = extract_plain_text_detailed(many_html, ExtractOptions {
+        include_h1: false,
+        include_figures: false,
+        max_input_bytes: 0,
+        max_nodes: 12,
+    })
+    assert capped_nodes.truncated
+    assert capped_nodes.truncation_reason == "max_nodes"
+    assert capped_nodes.nodes_allocated <= 12
+}
+
+test "legacy unclosed select breaks out cleanly on following article block" {
+    let html: str = "<form><select><option>One<option>Two<article><h1>Breaking Story</h1><p>First full prose paragraph after an unclosed select tag with zero closing select tag anywhere.</p><p>Second full prose paragraph confirming breakout recovery.</p></article></form>"
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert plain.contains("First full prose paragraph")
+    assert plain.contains("Second full prose paragraph")
+    assert res.markdown.contains("First full prose paragraph")
+    assert res.markdown.contains("Second full prose paragraph")
+}
+
+test "obfuscated class-free templated CMP modal is damped by 512B Bloom shingle novelty" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<div class=\"x9a1f2\"><p>First genuine news paragraph about orbital mechanics and satellite rendezvous trajectories across low Earth orbit.</p><p>Second genuine news paragraph detailing autonomous guidance algorithms and telemetry validation tests.</p></div><div class=\"z8c7e1\">")
+    let i: u64 = 1
+    while i <= 60 {
+        buf.push_str("<p>Partner Vendor ")
+        buf.push_u64(i)
+        buf.push_str(" processes your personal device identifiers for personalized advertising and measurement purposes.</p>")
+        i += 1
+    }
+    buf.push_str("</div>")
+    let html: str = bytes_to_str_safe(buf)
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("orbital mechanics")
+    assert !plain.contains("personal device identifiers")
+}
+
+test "script-normalized SNEU scores compact CJK and Arabic prose without under-extraction" {
+    let zh_html: str = "<html><body><nav><a href=\"/a\">Home 首页</a> <a href=\"/b\">World 国际</a> <a href=\"/c\">Tech 科技</a> <a href=\"/d\">Sports 体育</a> <a href=\"/e\">Finance 财经</a> <a href=\"/f\">Opinion 观点</a> <a href=\"/g\">About 关于我们</a></nav><article><p>本文介绍了确定性解析器、有界内存分配和跨脚本评分机制。系统在高速流式处理中保持零崩溃、低延迟和高准确率。</p></article></body></html>"
+    let zh_plain: str = extract_plain_text(zh_html)
+    assert zh_plain.contains("确定性解析器")
+    assert zh_plain.contains("低延迟和高准确率")
+    assert !zh_plain.contains("关于我们")
+    assert !zh_plain.contains("Sports")
+
+    let ar_html: str = "<html><body><nav><a href=\"/a\">Home الرئيسية</a> <a href=\"/b\">World العالم</a> <a href=\"/c\">Tech تقنية</a> <a href=\"/d\">Sports رياضة</a> <a href=\"/e\">Culture ثقافة</a> <a href=\"/f\">About من نحن</a></nav><article><p>كيف يعالج المحلل اللغوي المستندات الطويلة بسرعة وأمان، دون استهلاك ذاكرة مفرط؟ يعتمد النظام على تخصيص خطي محدود، وقواعد استعادة دقيقة للملفات التالفة.</p></article></body></html>"
+    let ar_plain: str = extract_plain_text(ar_html)
+    assert ar_plain.contains("المحلل اللغوي")
+    assert ar_plain.contains("تخصيص خطي محدود")
+    assert !ar_plain.contains("من نحن")
+    assert !ar_plain.contains("Sports")
+}

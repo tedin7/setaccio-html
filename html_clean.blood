@@ -62,7 +62,7 @@ priv fn is_pruned_element_inner(node: HtmlNode, allow_aside: bool, allow_form: b
         || (!allow_form && t == "form")
         || t == "input" || t == "select" || t == "option" || t == "textarea"
         || t == "dialog" || t == "canvas" || t == "menu" || t == "optgroup"
-        || t == "datalist"
+        || t == "datalist" || t == "xmp"
     {
         return true
     }
@@ -107,6 +107,7 @@ pub fn is_pruned_element(node: HtmlNode) -> bool {
 priv fn is_raw_skip_tag(tag: str) -> bool {
     tag == "script" || tag == "style" || tag == "noscript" || tag == "svg"
         || tag == "iframe" || tag == "template" || tag == "head" || tag == "canvas"
+        || tag == "xmp"
 }
 
 /// Check whether a tag is a structural container eligible for density/boilerplate pruning.
@@ -2197,12 +2198,18 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                 break
             }
             let ch_nd: HtmlNode = dom.nodes[ch]
+            let ch_tag: str = ch_nd.tag
             let ch_tc: u64 = total_chars[ch]
             let ch_lc: u64 = link_chars[ch]
             let is_pure_link: bool = link_count[ch] >= 1 && ch_tc < 180 && ch_lc * 100 >= ch_tc * 80
             let is_bp_attr: bool = ch_tc < 600
                 && (node_boilerplate_attr_level(ch_nd) >= 1 || node_is_meta_credit(ch_nd))
-            let is_trailing_bp: bool = is_pure_link || is_bp_attr
+            // DR #1 Section 4.2: language-agnostic trailing dangling heading amputation
+            let is_dangling_heading: bool = (ch_tag == "h2" || ch_tag == "h3" || ch_tag == "h4"
+                || ch_tag == "h5" || ch_tag == "h6")
+                && p_count[ch] == 0
+                && ch_tc < 140
+            let is_trailing_bp: bool = is_pure_link || is_bp_attr || is_dangling_heading
             if !is_trailing_bp && ch_tc < 280 {
                 let low_raw_t: str = ascii_lower(collect_node_text_bounded(dom, keep, total_chars, ch, 300))
                 let low_t: str = low_raw_t.trim()
@@ -2211,8 +2218,8 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                 let is_short_non_prose_heading: bool = pruned_tail_count >= 1
                     && p_count[ch] == 0
                     && ch_tc < 80
-                    && (ch_nd.tag == "h2" || ch_nd.tag == "h3" || ch_nd.tag == "h4"
-                        || ch_nd.tag == "p" || ch_nd.tag == "div" || ch_nd.tag == "span")
+                    && (ch_tag == "h2" || ch_tag == "h3" || ch_tag == "h4"
+                        || ch_tag == "p" || ch_tag == "div" || ch_tag == "span")
                     && is_tail_cutoff_marker(low_t, 0)
                 if is_tail_marker || is_tail_blurb || is_short_non_prose_heading {
                     is_trailing_bp = true

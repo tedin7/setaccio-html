@@ -458,3 +458,35 @@ test "prunes multi-link tag-list paragraph inside article" {
     assert !plain.contains("Parsers")
     assert !plain.contains("Benchmarks")
 }
+
+test "decodes WHATWG Windows-1252 numeric entities and strips soft hyphens" {
+    let decoded: str = decode_html_entities("don&#146;t &#151; &#128;50 hy&#173;phen")
+    assert decoded.contains("don’t")
+    assert decoded.contains("—")
+    assert decoded.contains("€50")
+    assert decoded.contains("hyphen")
+
+    let xmp_html: str = "<html><body><xmp><script>leak_xmp</script></xmp><article><p>Prose after xmp survives cleanly.</p></article></body></html>"
+    let plain: str = extract_plain_text(xmp_html)
+    assert plain.contains("Prose after xmp survives cleanly.")
+    assert !plain.contains("leak_xmp")
+}
+
+test "amputates trailing dangling heading regardless of language" {
+    let html: str = "<html><body><article><p>First substantive paragraph with verified systems measurements, reproducible latency profiles, cache hit ratios, memory footprints, and strict runtime bounds across every benchmarked workload.</p><p>Second substantive paragraph confirming deterministic arena behavior cleanly under sustained allocation pressure, verifying zero fragmentation drift and predictable teardown semantics.</p><p>Third substantive paragraph completing the technical report in full with clear regression thresholds, invariant checks, and reproducible verification notes for reviewers.</p><h3>Weiterführende Links</h3></article></body></html>"
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("First substantive paragraph with verified systems measurements, reproducible latency profiles, cache hit ratios, memory footprints, and strict runtime bounds across every benchmarked workload.")
+    assert plain.contains("Second substantive paragraph confirming deterministic arena behavior cleanly under sustained allocation pressure, verifying zero fragmentation drift and predictable teardown semantics.")
+    assert plain.contains("Third substantive paragraph completing the technical report in full with clear regression thresholds, invariant checks, and reproducible verification notes for reviewers.")
+    assert !plain.contains("Weiterführende Links")
+}
+
+test "auto-closes omitted </head> before <body> or body elements" {
+    let with_body: str = "<html><head><title>Legacy Page</title><meta name=\"x\" content=\"y\"><body><article><p>Body paragraph survives missing closing head tag.</p></article></body></html>"
+    let p_with_body: str = extract_plain_text(with_body)
+    assert p_with_body.contains("Body paragraph survives missing closing head tag.")
+
+    let no_body: str = "<html><head><title>No Body Tag</title><table><tr><td><p>Article text survives omitted head close and omitted body tag.</p></td></tr></table></html>"
+    let p_no_body: str = extract_plain_text(no_body)
+    assert p_no_body.contains("Article text survives omitted head close and omitted body tag.")
+}

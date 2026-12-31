@@ -71,24 +71,59 @@ priv fn is_tag_start_at(html: str, pos: u64, n: u64) -> bool {
     is_ascii_alpha(next) || next == '/' || next == '!' || next == '?'
 }
 
+priv fn remap_win1252_cp(cp: u64) -> u64 {
+    if cp == 0x80 { 0x20AC }
+    else if cp == 0x82 { 0x201A }
+    else if cp == 0x83 { 0x0192 }
+    else if cp == 0x84 { 0x201E }
+    else if cp == 0x85 { 0x2026 }
+    else if cp == 0x86 { 0x2020 }
+    else if cp == 0x87 { 0x2021 }
+    else if cp == 0x88 { 0x02C6 }
+    else if cp == 0x89 { 0x2030 }
+    else if cp == 0x8A { 0x0160 }
+    else if cp == 0x8B { 0x2039 }
+    else if cp == 0x8C { 0x0152 }
+    else if cp == 0x8E { 0x017D }
+    else if cp == 0x91 { 0x2018 }
+    else if cp == 0x92 { 0x2019 }
+    else if cp == 0x93 { 0x201C }
+    else if cp == 0x94 { 0x201D }
+    else if cp == 0x95 { 0x2022 }
+    else if cp == 0x96 { 0x2013 }
+    else if cp == 0x97 { 0x2014 }
+    else if cp == 0x98 { 0x02DC }
+    else if cp == 0x99 { 0x2122 }
+    else if cp == 0x9A { 0x0161 }
+    else if cp == 0x9B { 0x203A }
+    else if cp == 0x9C { 0x0153 }
+    else if cp == 0x9E { 0x017E }
+    else if cp == 0x9F { 0x0178 }
+    else { cp }
+}
+
 priv fn push_utf8_codepoint(mut out: std.bytes.Bytes, cp: u64) {
-    if cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) || (cp < 0x20 && cp != 0x09 && cp != 0x0A && cp != 0x0D) {
+    let mapped: u64 = if cp >= 0x80 && cp <= 0x9F { remap_win1252_cp(cp) } else { cp }
+    if mapped == 0 || mapped > 0x10FFFF || (mapped >= 0xD800 && mapped <= 0xDFFF)
+        || (mapped < 0x20 && mapped != 0x09 && mapped != 0x0A && mapped != 0x0D)
+        || (mapped >= 0x80 && mapped <= 0x9F)
+        || mapped == 0x00AD || mapped == 0x200B || mapped == 0xFEFF {
         return
     }
-    if cp < 0x80 {
-        out.push_byte(cp.to_u8())
-    } else if cp < 0x800 {
-        out.push_byte((0xC0 | (cp >> 6)).to_u8())
-        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
-    } else if cp < 0x10000 {
-        out.push_byte((0xE0 | (cp >> 12)).to_u8())
-        out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
-        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    if mapped < 0x80 {
+        out.push_byte(mapped.to_u8())
+    } else if mapped < 0x800 {
+        out.push_byte((0xC0 | (mapped >> 6)).to_u8())
+        out.push_byte((0x80 | (mapped & 0x3F)).to_u8())
+    } else if mapped < 0x10000 {
+        out.push_byte((0xE0 | (mapped >> 12)).to_u8())
+        out.push_byte((0x80 | ((mapped >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (mapped & 0x3F)).to_u8())
     } else {
-        out.push_byte((0xF0 | (cp >> 18)).to_u8())
-        out.push_byte((0x80 | ((cp >> 12) & 0x3F)).to_u8())
-        out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
-        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+        out.push_byte((0xF0 | (mapped >> 18)).to_u8())
+        out.push_byte((0x80 | ((mapped >> 12) & 0x3F)).to_u8())
+        out.push_byte((0x80 | ((mapped >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (mapped & 0x3F)).to_u8())
     }
 }
 
@@ -444,15 +479,68 @@ priv fn find_close_raw_tag(html: str, start: u64, tag: str) -> u64 {
     n
 }
 
+priv fn closes_p_tag(tag: str) -> bool {
+    tag == "p" || tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6"
+        || tag == "ul" || tag == "ol" || tag == "dl" || tag == "div" || tag == "table"
+        || tag == "section" || tag == "article" || tag == "aside" || tag == "nav"
+        || tag == "header" || tag == "footer" || tag == "main" || tag == "figure" || tag == "figcaption"
+        || tag == "blockquote" || tag == "form" || tag == "pre" || tag == "hr"
+        || tag == "address" || tag == "fieldset" || tag == "details" || tag == "summary"
+}
+
+priv fn is_head_child_tag(tag: str) -> bool {
+    tag == "title" || tag == "meta" || tag == "link" || tag == "style"
+        || tag == "script" || tag == "noscript" || tag == "base"
+        || tag == "template" || tag == "object"
+}
+
+priv fn is_whitespace_only_slice(html: str, st: u64, en: u64) -> bool {
+    let i: u64 = st
+    while i < en {
+        if !is_ws_byte(html.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
 priv fn auto_close_implicit(mut stack: Vec<u64>, nodes: [HtmlNode], new_tag: str) {
     if stack.len() <= 1 {
         return
     }
+    if new_tag == "body" {
+        // Pop any open <head> (and unclosed children inside it) up to <html> or stack bottom.
+        let min_k: u64 = if stack.len() > 9 { stack.len() - 8 } else { 1 }
+        let k: u64 = stack.len()
+        let head_pos: Option<u64> = .None
+        while k > min_k {
+            k -= 1
+            let t: str = nodes[stack[k]].tag
+            if t == "head" {
+                head_pos = .Some(k)
+                break
+            }
+            if t == "html" {
+                break
+            }
+        }
+        if head_pos is .Some(hp) {
+            while stack.len() > hp {
+                let _ = stack.pop() catch { NotFound => 0 }
+            }
+        }
+        return
+    }
     let top_idx: u64 = stack[stack.len() - 1]
     let top_tag: str = nodes[top_idx].tag
-    if new_tag == "p" && top_tag == "p" {
+    if top_tag == "head" && !is_head_child_tag(new_tag) {
+        let _ = stack.pop() catch { NotFound => 0 }
+    } else if top_tag == "p" && closes_p_tag(new_tag) {
         let _ = stack.pop() catch { NotFound => 0 }
     } else if new_tag == "li" && top_tag == "li" {
+        let _ = stack.pop() catch { NotFound => 0 }
+    } else if (new_tag == "dt" || new_tag == "dd") && (top_tag == "dt" || top_tag == "dd") {
         let _ = stack.pop() catch { NotFound => 0 }
     } else if (new_tag == "td" || new_tag == "th") && (top_tag == "td" || top_tag == "th") {
         let _ = stack.pop() catch { NotFound => 0 }
@@ -465,8 +553,6 @@ priv fn auto_close_implicit(mut stack: Vec<u64>, nodes: [HtmlNode], new_tag: str
                 break
             }
         }
-    } else if (new_tag == "h1" || new_tag == "h2" || new_tag == "h3" || new_tag == "h4" || new_tag == "ul" || new_tag == "ol" || new_tag == "div" || new_tag == "table") && top_tag == "p" {
-        let _ = stack.pop() catch { NotFound => 0 }
     }
 }
 
@@ -642,7 +728,7 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
 
                 if is_raw_text_tag(tag) && !self_closing {
                     let close_pos: u64 = find_close_raw_tag(html, i, tag)
-                    if close_pos > i {
+                    if close_pos > i && (tag == "title" || tag == "textarea") {
                         let raw_txt: str = if tag == "title" {
                             decode_html_entities_slice(html, i, close_pos)
                         } else {
@@ -681,6 +767,9 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
             i += 1
         }
         let decoded: str = decode_html_entities_slice(html, txt_st, i)
+        if stack.len() > 1 && nodes[stack[stack.len() - 1]].tag == "head" && !is_whitespace_only_slice(html, txt_st, i) {
+            let _ = stack.pop() catch { NotFound => 0 }
+        }
         let parent_idx: u64 = stack[stack.len() - 1]
         let t_idx: u64 = nodes.len()
         nodes.push(HtmlNode {

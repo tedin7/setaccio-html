@@ -85,6 +85,103 @@ priv fn slice_contains_ci(s: str, start: u64, end: u64, pat: str) -> bool {
     false
 }
 
+/// Check whether `s` contains `<noscript` (ASCII case-insensitive) in O(N).
+priv fn contains_noscript_ci(s: str) -> bool {
+    let n: u64 = s.len()
+    if n < 9 {
+        return false
+    }
+    let last: u64 = n - 9
+    let p: u64 = 0
+    while p <= last {
+        if s.byte(p) == '<' && slice_starts_with_ci(s, p, n, "<noscript") {
+            return true
+        }
+        p += 1
+    }
+    false
+}
+
+priv fn is_tag_delim(b: u8) -> bool {
+    is_ascii_ws(b) || b == '>' || b == '/'
+}
+
+priv fn match_danger_tag_len(s: str, pos: u64) -> u64 {
+    let n: u64 = s.len()
+    if pos + 2 >= n || s.byte(pos) != '<' {
+        return 0
+    }
+    let name_start: u64 = if s.byte(pos + 1) == '/' { pos + 2 } else { pos + 1 }
+    if slice_starts_with_ci(s, name_start, n, "iframe") {
+        let after: u64 = name_start + 6
+        if after < n && is_tag_delim(s.byte(after)) {
+            return after - pos
+        }
+    } else if slice_starts_with_ci(s, name_start, n, "script") {
+        let after: u64 = name_start + 6
+        if after < n && is_tag_delim(s.byte(after)) {
+            return after - pos
+        }
+    } else if slice_starts_with_ci(s, name_start, n, "noscript") {
+        let after: u64 = name_start + 8
+        if after < n && is_tag_delim(s.byte(after)) {
+            return after - pos
+        }
+    } else if slice_starts_with_ci(s, name_start, n, "style") {
+        let after: u64 = name_start + 5
+        if after < n && is_tag_delim(s.byte(after)) {
+            return after - pos
+        }
+    }
+    0
+}
+
+/// Strip literal embedded `<iframe`, `<script`, `<noscript`, `<style` tags (and closing tags) from non-code text in O(N).
+priv fn strip_embedded_danger_tags(s: str) -> str {
+    if !s.contains("<") {
+        return s.clone()
+    }
+    let n: u64 = s.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let changed: bool = false
+    let i: u64 = 0
+    while i < n {
+        let b: u8 = s.byte(i)
+        let tag_len: u64 = if b == '<' { match_danger_tag_len(s, i) } else { 0 }
+        if tag_len > 0 {
+            changed = true
+            i += tag_len
+            while i < n && s.byte(i) != '>' {
+                i += 1
+            }
+            if i < n && s.byte(i) == '>' {
+                i += 1
+            }
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    if !changed {
+        return s.clone()
+    }
+    bytes_to_str_safe(out)
+}
+
+priv fn push_slice_nbsp_as_space(s: str, st_idx: u64, en_idx: u64, mut out: std.bytes.Bytes) {
+    let i: u64 = st_idx
+    while i < en_idx {
+        let b: u8 = s.byte(i)
+        if b == 0xC2u8 && i + 1 < en_idx && s.byte(i + 1) == 0xA0u8 {
+            out.push_byte(' ')
+            i += 2
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+}
+
 /// Detect leaked raw HTML tracking/script tags serialized as text nodes (e.g. escaped <img> pixels).
 priv fn is_leaked_html_tag_text(s: str) -> bool {
     let n: u64 = s.len()
@@ -183,12 +280,26 @@ priv fn emit_plain_text_collapsed(s: str, st: PlainState, mut out: std.bytes.Byt
 priv fn emit_plain_code_text(s: str, st: PlainState, mut out: std.bytes.Bytes) -> PlainState {
     let n: u64 = s.len()
     let st_idx: u64 = 0
-    while st_idx < n && is_ascii_ws(s.byte(st_idx)) {
-        st_idx += 1
+    while st_idx < n {
+        let b: u8 = s.byte(st_idx)
+        if is_ascii_ws(b) {
+            st_idx += 1
+        } else if b == 0xC2u8 && st_idx + 1 < n && s.byte(st_idx + 1) == 0xA0u8 {
+            st_idx += 2
+        } else {
+            break
+        }
     }
     let en_idx: u64 = n
-    while en_idx > st_idx && is_ascii_ws(s.byte(en_idx - 1)) {
-        en_idx -= 1
+    while en_idx > st_idx {
+        let b: u8 = s.byte(en_idx - 1)
+        if is_ascii_ws(b) {
+            en_idx -= 1
+        } else if b == 0xA0u8 && en_idx >= st_idx + 2 && s.byte(en_idx - 2) == 0xC2u8 {
+            en_idx -= 2
+        } else {
+            break
+        }
     }
     if en_idx == st_idx {
         if st.started && !st.at_line_start && n > 0 {
@@ -209,15 +320,7 @@ priv fn emit_plain_code_text(s: str, st: PlainState, mut out: std.bytes.Bytes) -
     if pending_space && !is_no_space_before_punct(first_b) {
         out.push_byte(' ')
     }
-    if st_idx == 0 && en_idx == n {
-        out.push_str(s)
-    } else {
-        let i: u64 = st_idx
-        while i < en_idx {
-            out.push_byte(s.byte(i))
-            i += 1
-        }
-    }
+    push_slice_nbsp_as_space(s, st_idx, en_idx, mut out)
     let last_b: u8 = s.byte(en_idx - 1)
     PlainState {
         nl_run: 0,
@@ -232,7 +335,7 @@ priv fn collect_plain_text(
     keep: [bool],
     idx: u64,
     br_as_nl: bool,
-    in_code: bool,
+    in_pre: bool,
     mut out: std.bytes.Bytes,
 ) {
     if !keep[idx] {
@@ -240,7 +343,12 @@ priv fn collect_plain_text(
     }
     let nd: HtmlNode = dom.nodes[idx]
     if nd.kind == .Text {
-        if !in_code && is_leaked_html_tag_text(nd.text) {
+        if !in_pre {
+            if is_leaked_html_tag_text(nd.text) {
+                return
+            }
+            let clean: str = strip_embedded_danger_tags(nd.text)
+            out.push_str(clean)
             return
         }
         out.push_str(nd.text)
@@ -254,10 +362,10 @@ priv fn collect_plain_text(
         }
         return
     }
-    let next_in_code: bool = in_code || (nd.kind == .Element && (nd.text == "code" || nd.text == "pre"))
+    let next_in_pre: bool = in_pre || (nd.kind == .Element && nd.text == "pre")
     let ch: u64 = nd.first_child.to_u64()
     while ch != 0 {
-        collect_plain_text(dom, keep, ch, br_as_nl, next_in_code, mut out)
+        collect_plain_text(dom, keep, ch, br_as_nl, next_in_pre, mut out)
         ch = dom.nodes[ch].next_sibling.to_u64()
     }
 }
@@ -1339,13 +1447,17 @@ priv fn emit_plain_text_node(
     }
     let nd: HtmlNode = dom.nodes[idx]
     if nd.kind == .Text {
-        if !in_code && is_leaked_html_tag_text(nd.text) {
+        if is_leaked_html_tag_text(nd.text) {
             return st
         }
-        if in_code {
-            return emit_plain_code_text(nd.text, st, mut out)
+        let clean: str = strip_embedded_danger_tags(nd.text)
+        if clean.is_empty() {
+            return st
         }
-        return emit_plain_text_collapsed(nd.text, st, mut out)
+        if !in_code {
+            return emit_plain_text_collapsed(clean, st, mut out)
+        }
+        return emit_plain_code_text(clean, st, mut out)
     }
     let tag: str = if nd.kind == .Element { nd.text } else { "" }
     if tag == "figure" {
@@ -1397,7 +1509,7 @@ priv fn emit_plain_text_node(
         if !code.trim().is_empty() {
             let s1: PlainState = emit_plain_nl(st, mut out)
             let _ = emit_plain_nl(s1, mut out)
-            out.push_str(code)
+            push_slice_nbsp_as_space(code, 0, code.len(), mut out)
             let s3: PlainState = PlainState {
                 nl_run: 0,
                 pending_space: false,
@@ -1452,7 +1564,7 @@ priv fn emit_markdown_node(
     dom: HtmlDom,
     keep: [bool],
     idx: u64,
-    in_code: bool,
+    in_pre: bool,
     include_h1: bool,
     include_figures: bool,
     mut out: std.bytes.Bytes,
@@ -1465,7 +1577,16 @@ priv fn emit_markdown_node(
     }
     let nd: HtmlNode = dom.nodes[idx]
     if nd.kind == .Text {
-        if !in_code && is_leaked_html_tag_text(nd.text) {
+        if !in_pre {
+            if is_leaked_html_tag_text(nd.text) {
+                return
+            }
+            let clean: str = strip_embedded_danger_tags(nd.text)
+            let t: str = collapse_ws(clean)
+            if !t.is_empty() {
+                out.push_str(t)
+                out.push_str(" ")
+            }
             return
         }
         let t: str = collapse_ws(nd.text)
@@ -1580,7 +1701,7 @@ priv fn emit_markdown_node(
         let before_len: u64 = out.len()
         let ch: u64 = nd.first_child.to_u64()
         while ch != 0 {
-            emit_markdown_node(dom, keep, ch, in_code, include_h1, include_figures, mut out, mut headings, mut links, mut tables)
+            emit_markdown_node(dom, keep, ch, in_pre, include_h1, include_figures, mut out, mut headings, mut links, mut tables)
             ch = dom.nodes[ch].next_sibling.to_u64()
         }
         if out.len() > before_len {
@@ -1601,10 +1722,10 @@ priv fn emit_markdown_node(
         return
     }
 
-    let next_in_code: bool = in_code || tag == "code"
+    let next_in_pre: bool = in_pre || tag == "pre"
     let ch: u64 = nd.first_child.to_u64()
     while ch != 0 {
-        emit_markdown_node(dom, keep, ch, next_in_code, include_h1, include_figures, mut out, mut headings, mut links, mut tables)
+        emit_markdown_node(dom, keep, ch, next_in_pre, include_h1, include_figures, mut out, mut headings, mut links, mut tables)
         ch = dom.nodes[ch].next_sibling.to_u64()
     }
 }
@@ -1650,6 +1771,62 @@ pub fn extract_plain_text_detailed(raw_html: str, opts: ExtractOptions) -> Plain
         text = raw_text3.trim()
     }
 
+    // Fallback 3: two-tier safe <noscript> SSR fallback for JS-shell / SSR crawler pages
+    if text.len() < 80 && !truncated && raw_html.len() >= 200 && contains_noscript_ci(raw_html) {
+        let ns_html: str = extract_safe_noscript_html(raw_html, opts.max_input_bytes)
+        if !ns_html.is_empty() {
+            let ns_dom: HtmlDom = parse_html_dom_with(ns_html, opts.max_input_bytes, opts.max_nodes)
+            let ns_bytes: u64 = bytes_scanned + ns_dom.bytes_scanned
+            let ns_nodes: u64 = nodes_allocated + ns_dom.nodes.len()
+            let ns_trunc: bool = truncated || ns_dom.truncated
+            let ns_trunc_str: str = if ns_dom.truncated {
+                truncation_reason_str(ns_dom.truncation_reason)
+            } else {
+                trunc_str.clone()
+            }
+            let ns_sel = select_main_content(ns_dom)
+            let ns_root_idx: u64 = ns_sel.0
+            let ns_keep: Vec<bool> = ns_sel.1
+
+            let ns_buf = std.bytes.Bytes.with_capacity(ns_html.len() / 2 + 128)
+            let _ = emit_plain_text_node(ns_dom, ns_keep, ns_root_idx, skip_h1, skip_figure, false, init, mut ns_buf)
+            let ns_raw: str = bytes_to_str_safe(ns_buf)
+            let ns_text: str = ns_raw.trim()
+            if ns_text.is_empty() && skip_h1 {
+                let ns_buf2 = std.bytes.Bytes.with_capacity(128)
+                let _ = emit_plain_text_node(ns_dom, ns_keep, ns_root_idx, false, skip_figure, false, init, mut ns_buf2)
+                let ns_raw2: str = bytes_to_str_safe(ns_buf2)
+                ns_text = ns_raw2.trim()
+            }
+            if ns_text.is_empty() && skip_figure {
+                let ns_buf3 = std.bytes.Bytes.with_capacity(128)
+                let _ = emit_plain_text_node(ns_dom, ns_keep, ns_root_idx, false, false, false, init, mut ns_buf3)
+                let ns_raw3: str = bytes_to_str_safe(ns_buf3)
+                ns_text = ns_raw3.trim()
+            }
+            if ns_text.len() > text.len() {
+                return PlainTextResult {
+                    text: move ns_text,
+                    truncated: ns_trunc,
+                    truncation_reason: move ns_trunc_str,
+                    bytes_scanned: ns_bytes,
+                    nodes_allocated: ns_nodes,
+                }
+            }
+        }
+    }
+
+    // Fallback 4: rescue photo-gallery / <figure>-dominated articles where prose lives in <figcaption>
+    if !opts.include_figures && text.len() < 400 {
+        let fig_buf = std.bytes.Bytes.with_capacity(raw_html.len() / 4 + 256)
+        let _ = emit_plain_text_node(dom, keep, root_idx, skip_h1, false, false, init, mut fig_buf)
+        let fig_raw: str = bytes_to_str_safe(fig_buf)
+        let fig_text: str = fig_raw.trim()
+        if fig_text.len() >= 900 && fig_text.len() >= text.len() * 2 + 400 {
+            text = move fig_text
+        }
+    }
+
     PlainTextResult {
         text: move text,
         truncated: truncated,
@@ -1673,6 +1850,7 @@ pub fn extract_plain_text(raw_html: str) -> str {
 pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
     let t0: u64 = std.perf.now_ns()
     let dom: HtmlDom = parse_html_dom_with(raw_html, opts.max_input_bytes, opts.max_nodes)
+    let dom_truncated: bool = dom.truncated
 
     // Extract title, description, author, published, and price in a single O(N) DOM pass
     let title: str = ""
@@ -1786,6 +1964,34 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
 
     let md_raw: str = bytes_to_str_safe(md_buf)
     let md_clean: str = normalize_markdown(md_raw)
+
+    // Two-tier safe <noscript> SSR fallback for JS-shell / SSR crawler pages
+    if md_clean.len() < 80 && !dom_truncated && raw_html.len() >= 200 && contains_noscript_ci(raw_html) {
+        let ns_html: str = extract_safe_noscript_html(raw_html, opts.max_input_bytes)
+        if !ns_html.is_empty() {
+            let ns_dom: HtmlDom = parse_html_dom_with(ns_html, opts.max_input_bytes, opts.max_nodes)
+            let ns_sel = select_main_content(ns_dom)
+            let ns_root_idx: u64 = ns_sel.0
+            let ns_keep: Vec<bool> = ns_sel.1
+
+            let ns_buf = std.bytes.Bytes.with_capacity(ns_html.len() / 2 + 128)
+            let ns_headings: Vec<str> = []
+            let ns_links: Vec<HtmlLink> = []
+            let ns_tables: Vec<HtmlTable> = []
+
+            emit_markdown_node(ns_dom, ns_keep, ns_root_idx, false, opts.include_h1, opts.include_figures, mut ns_buf, mut ns_headings, mut ns_links, mut ns_tables)
+
+            let ns_md_raw: str = bytes_to_str_safe(ns_buf)
+            let ns_md_clean: str = normalize_markdown(ns_md_raw)
+            if ns_md_clean.len() > md_clean.len() {
+                md_clean = move ns_md_clean
+                headings = move ns_headings
+                links = move ns_links
+                tables = move ns_tables
+            }
+        }
+    }
+
     let elapsed_us: u64 = (std.perf.now_ns() - t0) / 1000
 
     HtmlResult {

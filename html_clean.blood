@@ -49,6 +49,47 @@ priv fn eq_strip_ws_lower(s: str, target_lower: str) -> bool {
     j == tn
 }
 
+/// True when an element is a React 18/19 streaming SSR Suspense payload container (`<div hidden id="S:N">`).
+priv fn is_react_ssr_suspense_div(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.kind != .Element || nd.text != "div" {
+        return false
+    }
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        if dom.attrs_pool[ai].name == "id" {
+            let av: str = dom.attrs_pool[ai].value
+            let n: u64 = av.len()
+            let st: u64 = 0
+            while st < n && is_ascii_ws(av.byte(st)) {
+                st += 1
+            }
+            let en: u64 = n
+            while en > st && is_ascii_ws(av.byte(en - 1)) {
+                en -= 1
+            }
+            if en - st < 3 {
+                return false
+            }
+            let b0: u8 = av.byte(st)
+            if (b0 != 'S' && b0 != 's') || av.byte(st + 1) != ':' {
+                return false
+            }
+            let j: u64 = st + 2
+            while j < en {
+                if !is_ascii_digit(av.byte(j)) {
+                    return false
+                }
+                j += 1
+            }
+            return true
+        }
+        ai += 1
+    }
+    false
+}
+
 /// Internal prune check; `allow_aside` preserves `<aside>` wrappers that hold `<article>`/`<main>`,
 /// and `allow_form` preserves page-level ASP.NET WebForms `<form>` wrappers.
 priv fn is_pruned_element_inner(dom: HtmlDom, nd: HtmlNode, allow_aside: bool, allow_form: bool) -> bool {
@@ -76,9 +117,18 @@ priv fn is_pruned_element_inner(dom: HtmlDom, nd: HtmlNode, allow_aside: bool, a
         let an: str = dom.attrs_pool[ai].name
         let av: str = dom.attrs_pool[ai].value
         if an == "hidden" {
-            return true
-        } else if an == "aria-hidden" || an == "aria-modal" {
+            if t != "main" && !is_react_ssr_suspense_div(dom, nd) {
+                return true
+            }
+        } else if an == "aria-modal" {
             if eq_strip_ws_lower(av, "true") {
+                return true
+            }
+        } else if an == "aria-hidden" {
+            if eq_strip_ws_lower(av, "true")
+                && t != "p" && t != "article" && t != "main"
+                && t != "div" && t != "section"
+            {
                 return true
             }
         } else if an == "role" {
@@ -446,18 +496,23 @@ priv fn node_boilerplate_attr_level(dom: HtmlDom, nd: HtmlNode) -> u64 {
         if an == "data-ad" || an == "data-ad-slot"
             || an == "data-ad-client" || an == "data-sponsored"
         {
-            return 2
+            best = 2
+            break
         }
         if best < 2 && (an == "class" || an == "id" || an == "aria-label" || an == "data-testid") {
             let lv: u64 = str_boilerplate_level(dom.attrs_pool[ai].value)
             if lv >= 2 {
-                return 2
+                best = 2
+                break
             }
             if lv > best {
                 best = lv
             }
         }
         ai += 1
+    }
+    if best > 0 && (is_article_body_attr(dom, nd) || has_positive_article_attr(dom, nd)) {
+        return 0
     }
     best
 }
@@ -723,6 +778,9 @@ priv const F_PASS1_KEEP: u16 = 64u16
 priv const F_DENSE_LIST: u16 = 128u16
 priv const F_CTA_LINK_BOX: u16 = 256u16
 priv const F_HAS_TIME: u16 = 512u16
+priv const F_ARIA_HIDDEN: u16 = 1024u16
+priv const F_HIDDEN_MAIN: u16 = 2048u16
+priv const F_IN_ARTICLE: u16 = 4096u16
 
 priv fn empty_node_stats() -> NodeStats {
     NodeStats {
@@ -1124,6 +1182,15 @@ priv fn has_strong_boilerplate_text(low: str) -> bool {
         || low.contains("skip to content") || low.contains("skip to main")
         || low.contains("related articles") || low.contains("recommended reading")
         || low.contains("you may also like") || low.contains("trending now")
+        || low.contains("você pode gostar") || low.contains("voce pode gostar")
+        || low.contains("leia também") || low.contains("leia tambem")
+        || low.contains("veja também") || low.contains("veja tambem")
+        || low.contains("te puede interesar") || low.contains("también te puede interesar")
+        || low.contains("das könnte sie auch interessieren")
+        || low.contains("potrebbe interessarti") || low.contains("leggi anche")
+        || low.contains("vous aimerez aussi") || low.contains("à lire aussi")
+        || low.contains("читайте также") || low.contains("похожие статьи")
+        || low.contains("相关阅读") || low.contains("相关文章")
 }
 
 /// Multilingual ad/sponsor/promo/legal/reply-CTA disclosure phrases for short non-heading boxes.
@@ -1294,6 +1361,44 @@ priv fn node_text_density(total_c: u64, link_c: u64, tags: u64) -> f64 {
     non_link / denom
 }
 
+priv fn str_is_strong_article_body_cue(raw: str) -> bool {
+    if raw.is_empty() {
+        return false
+    }
+    let low: str = normalize_attr_lower(raw)
+    low.contains("article body") || low.contains("articlebody")
+        || low.contains("entry content") || low.contains("entrycontent")
+        || low.contains("post content") || low.contains("postcontent")
+        || low.contains("post body") || low.contains("postbody")
+        || low.contains("story body") || low.contains("storybody")
+        || low.contains("story content") || low.contains("storycontent")
+        || low.contains("body copy") || low.contains("bodycopy")
+        || low.contains("article content") || low.contains("article text")
+        || low.contains("main article content") || low.contains("article main content")
+        || low.contains("article body content") || low.contains("story body content")
+}
+
+/// True when an element carries a strong unambiguous article-body `class`/`id` cue
+/// (e.g. `id="article-body"`, `class="bodyCopy"`).
+priv fn has_positive_article_attr(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.kind != .Element {
+        return false
+    }
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" {
+            if str_is_strong_article_body_cue(dom.attrs_pool[ai].value) {
+                return true
+            }
+        }
+        ai += 1
+    }
+    false
+}
+
 /// True when an element carries semantic `itemprop="articleBody"` or `itemprop="mainEntityOfPage"`.
 priv fn is_article_body_attr(dom: HtmlDom, nd: HtmlNode) -> bool {
     if nd.kind != .Element {
@@ -1305,7 +1410,9 @@ priv fn is_article_body_attr(dom: HtmlDom, nd: HtmlNode) -> bool {
     while ai < a_en && ai < dom.attrs_pool.len() {
         if dom.attrs_pool[ai].name == "itemprop" {
             let ilow: str = strip_ws_lower(dom.attrs_pool[ai].value)
-            return ilow == "articlebody" || ilow == "mainentityofpage"
+            if ilow == "articlebody" || ilow == "mainentityofpage" {
+                return true
+            }
         }
         ai += 1
     }
@@ -1321,6 +1428,7 @@ priv fn str_has_article_body_cue(raw: str) -> bool {
         || low.contains("post content") || low.contains("post body")
         || low.contains("postbody") || low.contains("articlebody")
         || low.contains("story body") || low.contains("story content")
+        || low.contains("bodycopy") || low.contains("body copy")
         || low.contains("article content") || low.contains("article text")
         || low.contains("single contents") || low.contains("detail body")
         || low.contains("snippet body") || low.contains("article story")
@@ -1723,7 +1831,7 @@ priv fn run_link_hub_fallback(
     let hub_keep: Vec<bool> = Vec.filled(n, false)
     let ci0: u64 = 0
     while ci0 < n {
-        if (flags[ci0] & F_PASS1_KEEP) != 0u16 {
+        if (flags[ci0] & F_PASS1_KEEP) != 0u16 && (flags[ci0] & F_HIDDEN_MAIN) == 0u16 {
             hub_keep[ci0] = true
         }
         ci0 += 1
@@ -1902,6 +2010,174 @@ priv fn run_link_hub_fallback(
     (hub_root, move hub_keep)
 }
 
+priv fn is_table_chrome_token(tok: str) -> bool {
+    tok == "toc" || tok == "navbox" || tok == "mbox"
+        || tok == "ambox" || tok == "tmbox" || tok == "ombox" || tok == "cmbox"
+}
+
+/// True when a non-layout, non-boilerplate `<table>` has genuine tabular structure
+/// (`<thead>`, >= 2 `<th>`, or >= 5 `<tr>` within a bounded 512-element scan).
+priv fn is_structured_data_table(dom: HtmlDom, tbl_idx: u64) -> bool {
+    let n: u64 = dom.nodes.len()
+    if tbl_idx >= n {
+        return false
+    }
+    let tnd: HtmlNode = dom.nodes[tbl_idx]
+    if tnd.kind != .Element || is_layout_role(dom, tnd) || node_boilerplate_attr_level(dom, tnd) > 0 {
+        return false
+    }
+    let a_st: u64 = tnd.attr_start.to_u64()
+    let a_en: u64 = a_st + tnd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "id" || an == "class" {
+            let low: str = ascii_lower(dom.attrs_pool[ai].value)
+            let ln: u64 = low.len()
+            let li: u64 = 0
+            while li < ln {
+                while li < ln && is_attr_delim(low.byte(li)) {
+                    li += 1
+                }
+                let st: u64 = li
+                while li < ln && !is_attr_delim(low.byte(li)) {
+                    li += 1
+                }
+                if li > st && is_table_chrome_token(low[st..li]) {
+                    return false
+                }
+            }
+        }
+        ai += 1
+    }
+    let stack: Vec<u64> = []
+    let th_count: u64 = 0
+    let tr_count: u64 = 0
+    let visited: u64 = 0
+    stack.push(tbl_idx)
+    while stack.len() > 0 && visited < 512 {
+        let cur: u64 = stack.pop() catch { NotFound => break }
+        if cur >= n {
+            continue
+        }
+        let cnd: HtmlNode = dom.nodes[cur]
+        if cnd.kind != .Element {
+            continue
+        }
+        let ctag: str = cnd.text
+        if cur != tbl_idx && (ctag == "table" || is_raw_skip_tag(ctag)) {
+            continue
+        }
+        visited += 1
+        if ctag == "thead" {
+            return true
+        } else if ctag == "th" {
+            th_count += 1
+            if th_count >= 2 {
+                return true
+            }
+        } else if ctag == "tr" {
+            tr_count += 1
+            if tr_count >= 5 {
+                return true
+            }
+        }
+        let ch: u64 = cnd.first_child.to_u64()
+        let ch_scanned: u64 = 0
+        while ch != 0 && ch < n && ch_scanned < 2048 {
+            ch_scanned += 1
+            if dom.nodes[ch].kind == .Element {
+                stack.push(ch)
+            }
+            ch = dom.nodes[ch].next_sibling.to_u64()
+        }
+    }
+    false
+}
+
+/// True when the first surviving element child of a container is a short heading/label
+/// carrying a related-posts class/id or an explicit multilingual related-articles label.
+priv fn starts_with_related_heading(
+    dom: HtmlDom,
+    keep: [bool],
+    stats: [NodeStats],
+    idx: u64,
+) -> bool {
+    let n: u64 = dom.nodes.len()
+    let nc: u64 = stats.len()
+    if idx >= n {
+        return false
+    }
+    let first_ch: u64 = 0
+    let ch: u64 = dom.nodes[idx].first_child.to_u64()
+    while ch != 0 && ch < n {
+        if keep[ch] {
+            let cnd: HtmlNode = dom.nodes[ch]
+            if cnd.kind == .Text {
+                if !is_whitespace_only(cnd.text) {
+                    return false
+                }
+            } else if cnd.kind == .Element {
+                first_ch = ch
+                break
+            }
+        }
+        ch = dom.nodes[ch].next_sibling.to_u64()
+    }
+    if first_ch == 0 || first_ch >= nc {
+        return false
+    }
+    let hnd: HtmlNode = dom.nodes[first_ch]
+    let htag: str = hnd.text
+    if htag != "h2" && htag != "h3" && htag != "h4" && htag != "h5"
+        && htag != "p" && htag != "div" && htag != "span"
+    {
+        return false
+    }
+    let htc: u32 = stats[first_ch].total_chars
+    if htc == 0u32 || htc > 70u32 {
+        return false
+    }
+    let a_st: u64 = hnd.attr_start.to_u64()
+    let a_en: u64 = a_st + hnd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" {
+            let alow: str = ascii_lower(dom.attrs_pool[ai].value)
+            if alow.contains("relatedpost")
+                || alow.contains("related-post")
+                || alow.contains("related_post")
+            {
+                return true
+            }
+        }
+        ai += 1
+    }
+    let raw_t: str = collect_node_text_bounded(dom, keep, stats, first_ch, 70)
+    let trimmed: str = raw_t.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    let pref: str = ascii_lower(trimmed)
+    pref.contains("you may also like")
+        || pref.contains("você pode gostar")
+        || pref.contains("voce pode gostar")
+        || pref.contains("related articles")
+        || pref.contains("related posts")
+        || pref.contains("related stories")
+        || pref.contains("recommended reading")
+        || pref.contains("recommended for you")
+        || pref.contains("articoli correlati")
+        || pref.contains("potrebbe interessarti")
+        || pref.contains("te puede interesar")
+        || pref.contains("das könnte sie auch interessieren")
+        || pref.contains("vous aimerez aussi")
+        || pref.contains("читайте также")
+        || pref.contains("関連記事")
+        || pref.contains("相关文章")
+}
+
 /// Wave 1 O(N) DP boilerplate cleaner & main-content root selector.
 /// Zero class-name crutches: generalizes to obfuscated Tailwind/CSS-in-JS DOMs.
 pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
@@ -1977,7 +2253,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         let p: u64 = nd.parent.to_u64()
         let f1: u16 = flags[i1]
         if i1 > 0 && p < i1 {
-            f1 = f1 | (flags[p] & (F_RAW_SKIP | F_IN_HEADER | F_IN_MAIN))
+            f1 = f1 | (flags[p] & (F_RAW_SKIP | F_IN_HEADER | F_IN_MAIN | F_IN_ARTICLE | F_HIDDEN_MAIN))
             if !keep[p] {
                 keep[i1] = false
             }
@@ -1988,6 +2264,9 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             }
             if nd.text == "main" {
                 f1 = f1 | F_IN_MAIN
+            }
+            if nd.text == "article" {
+                f1 = f1 | F_IN_ARTICLE
             }
             if (f1 & F_RAW_SKIP) == 0u16 && is_raw_skip_tag(nd.text) {
                 f1 = f1 | F_RAW_SKIP
@@ -2020,15 +2299,38 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     ai += 1
                 }
             } else {
+                let check_aria_hidden: bool = keep[i1] && (nd.text == "div" || nd.text == "section")
+                let check_hidden_main: bool = keep[i1] && nd.text == "main"
+                let seen_role: bool = false
+                let seen_ah: bool = false
+                let seen_h: bool = false
                 let a_st: u64 = nd.attr_start.to_u64()
                 let a_en: u64 = a_st + nd.attr_len.to_u64()
                 let ai: u64 = a_st
                 while ai < a_en && ai < dom.attrs_pool.len() {
-                    if dom.attrs_pool[ai].name == "role" {
+                    let an: str = dom.attrs_pool[ai].name
+                    if !seen_role && an == "role" {
                         if eq_strip_ws_lower(dom.attrs_pool[ai].value, "button") {
                             f1 = f1 | F_IS_BTN
                         }
-                        break
+                        seen_role = true
+                        if (!check_aria_hidden || seen_ah) && (!check_hidden_main || seen_h) {
+                            break
+                        }
+                    } else if check_aria_hidden && !seen_ah && an == "aria-hidden" {
+                        if eq_strip_ws_lower(dom.attrs_pool[ai].value, "true") {
+                            f1 = f1 | F_ARIA_HIDDEN
+                        }
+                        seen_ah = true
+                        if seen_role {
+                            break
+                        }
+                    } else if check_hidden_main && !seen_h && an == "hidden" {
+                        f1 = f1 | F_HIDDEN_MAIN
+                        seen_h = true
+                        if seen_role {
+                            break
+                        }
                     }
                     ai += 1
                 }
@@ -2045,7 +2347,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         if keep[s1] {
             let fs1: u16 = flags[s1]
             flags[s1] = fs1 | F_PASS1_KEEP
-            if (fs1 & F_IN_HEADER) == 0u16 {
+            if (fs1 & (F_IN_HEADER | F_HIDDEN_MAIN)) == 0u16 {
                 let snd: HtmlNode = dom.nodes[s1]
                 if snd.kind == .Text {
                     raw_body_chars += count_non_ws_and_punct(snd.text).0
@@ -2304,6 +2606,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                 } else if h1c == 0u16 && codec == 0u16 && tblc == 0u16 && pc == 0u16 && lcnt >= 3u16
                     && tc > 0u32 && lc64 * 100 >= tc64 * 65
                     && (non_link < 200u32 || lc64 * 100 >= tc64 * 75)
+                    && !(tc >= 400u32 && is_structured_data_table(dom, i2))
                 {
                     should_prune = true
                 }
@@ -2504,6 +2807,51 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && pc <= 1u16 && tc < 220u32
             && !(bqc > 0u16 && (tag == "div" || tag == "section"))
             && has_chrome_class_token(dom, nd)
+        {
+            should_prune = true
+        }
+
+        // Safe <main hidden> empty-body rescue: prune unless page body is otherwise empty
+        if !should_prune && tag == "main" && (f2 & F_HIDDEN_MAIN) != 0u16 {
+            if raw_body_chars >= 150
+                || node_boilerplate_attr_level(dom, nd) != 0
+                || is_cmp_consent_modal(dom, nd)
+            {
+                should_prune = true
+            }
+        }
+
+        // Preserve aria-hidden="true" div/section when it carries genuine multi-paragraph prose
+        // or metered article tables/paragraphs inside <article>/<main>
+        if !protect_semantic && !should_prune && (f2 & F_ARIA_HIDDEN) != 0u16 {
+            let is_prose_tab: bool = pc >= 3u16
+                && non_link >= 600u32
+                && lc64 * 100 < tc64 * 25
+            let is_article_hidden: bool = (f2 & (F_IN_MAIN | F_IN_ARTICLE)) != 0u16
+                && (tblc > 0u16 || (pc >= 1u16 && non_link >= 180u32))
+                && lc64 * 100 < tc64 * 35
+            let keep_aria_prose: bool = (is_prose_tab || is_article_hidden)
+                && node_boilerplate_attr_level(dom, nd) == 0
+                && !is_cmp_consent_modal(dom, nd)
+            if !keep_aria_prose {
+                should_prune = true
+            }
+        }
+
+        // Multilingual related-content section pruning by leading heading label
+        if !protect_semantic && !should_prune
+            && (tag == "div" || tag == "section")
+            && h1c == 0u16 && tblc == 0u16 && codec == 0u16
+            && tc >= 60u32 && tc <= 4500u32 && tc64 * 100 < raw_body_chars * 85
+            && starts_with_related_heading(dom, keep, stats, i2)
+        {
+            should_prune = true
+        }
+        if !should_prune && tag == "article"
+            && h1c == 0u16 && tblc == 0u16 && codec == 0u16
+            && tc >= 60u32 && tc <= 4500u32 && tc64 * 100 < raw_body_chars * 85
+            && !is_article_body_attr(dom, nd)
+            && starts_with_related_heading(dom, keep, stats, i2)
         {
             should_prune = true
         }

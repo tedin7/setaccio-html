@@ -998,3 +998,224 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
 pub fn parse_html_dom(html: str) -> HtmlDom {
     parse_html_dom_with(html, 0, 0)
 }
+
+priv fn is_tag_delim_byte(b: u8) -> bool {
+    is_ws_byte(b) || b == '>' || b == '/'
+}
+
+priv fn matches_ascii_ci_at(s: str, pos: u64, n: u64, needle_lower: str) -> bool {
+    let m: u64 = needle_lower.len()
+    if pos >= n || m > n - pos {
+        return false
+    }
+    let k: u64 = 0
+    while k < m {
+        if to_lower_ascii(s.byte(pos + k)) != needle_lower.byte(k) {
+            return false
+        }
+        k += 1
+    }
+    true
+}
+
+priv fn slice_contains_ascii_ci(s: str, st: u64, en: u64, needle_lower: str) -> bool {
+    let m: u64 = needle_lower.len()
+    if m == 0 {
+        return true
+    }
+    if en <= st || en - st < m {
+        return false
+    }
+    let last: u64 = en - m
+    let nb0: u8 = needle_lower.byte(0)
+    let p: u64 = st
+    while p <= last {
+        if to_lower_ascii(s.byte(p)) == nb0 {
+            let k: u64 = 1
+            let ok: bool = true
+            while k < m {
+                if to_lower_ascii(s.byte(p + k)) != needle_lower.byte(k) {
+                    ok = false
+                    break
+                }
+                k += 1
+            }
+            if ok {
+                return true
+            }
+        }
+        p += 1
+    }
+    false
+}
+
+priv fn find_open_tag_gt(html: str, start: u64, n: u64) -> u64 {
+    let j: u64 = start
+    while j < n {
+        let b: u8 = html.byte(j)
+        if b == '>' {
+            return j
+        }
+        if b == '"' || b == '\'' {
+            let q: u8 = b
+            j += 1
+            while j < n && html.byte(j) != q {
+                j += 1
+            }
+            if j < n {
+                j += 1
+            }
+            continue
+        }
+        j += 1
+    }
+    n
+}
+
+priv fn is_self_closing_gt(html: str, start: u64, gt: u64) -> bool {
+    let k: u64 = gt
+    while k > start {
+        k -= 1
+        let b: u8 = html.byte(k)
+        if !is_ws_byte(b) {
+            return b == '/'
+        }
+    }
+    false
+}
+
+priv fn is_safe_noscript_inner(html: str, st: u64, en: u64) -> bool {
+    if en <= st || en - st < 180 {
+        return false
+    }
+    if slice_contains_ascii_ci(html, st, en, "requires javascript")
+        || slice_contains_ascii_ci(html, st, en, "enable javascript")
+        || slice_contains_ascii_ci(html, st, en, "turn on javascript")
+        || slice_contains_ascii_ci(html, st, en, "javascript is disabled")
+        || slice_contains_ascii_ci(html, st, en, "javascript must be enabled")
+        || slice_contains_ascii_ci(html, st, en, "please enable js")
+        || slice_contains_ascii_ci(html, st, en, "without javascript") {
+        return false
+    }
+    slice_contains_ascii_ci(html, st, en, "<p")
+        || slice_contains_ascii_ci(html, st, en, "<article")
+        || slice_contains_ascii_ci(html, st, en, "<main")
+        || slice_contains_ascii_ci(html, st, en, "role=\"main\"")
+        || slice_contains_ascii_ci(html, st, en, "role='main'")
+        || slice_contains_ascii_ci(html, st, en, "<h1")
+        || slice_contains_ascii_ci(html, st, en, "<h2")
+        || slice_contains_ascii_ci(html, st, en, "<section")
+        || slice_contains_ascii_ci(html, st, en, "<blockquote")
+        || slice_contains_ascii_ci(html, st, en, "<div id=\"main")
+}
+
+/// Extract safe SSR/semantic HTML from `<noscript>` blocks (rejecting tracking pixels and JS-warning banners).
+pub fn extract_safe_noscript_html(raw_html: str, max_input_bytes: u64) -> str {
+    let n: u64 = if max_input_bytes > 0 && max_input_bytes < raw_html.len() {
+        raw_html.floor_char_boundary(max_input_bytes)
+    } else {
+        raw_html.len()
+    }
+    // Minimum valid block: "<noscript>" (10) + 180 inner bytes + "</noscript>" (11).
+    if n < 201 {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(256)
+    let has_out: bool = false
+    let i: u64 = 0
+    while i < n {
+        let lt: u64 = raw_html.find_from("<", i) catch { NotFound => n }
+        if lt >= n {
+            break
+        }
+        if lt + 4 <= n && raw_html.byte(lt + 1) == '!' && raw_html.byte(lt + 2) == '-' && raw_html.byte(lt + 3) == '-' {
+            let end_c: u64 = if lt + 4 < n {
+                raw_html.find_from("-->", lt + 4) catch { NotFound => n }
+            } else {
+                n
+            }
+            if end_c < n && end_c + 3 <= n {
+                i = end_c + 3
+                continue
+            }
+            break
+        }
+        if lt + 8 <= n && matches_ascii_ci_at(raw_html, lt + 1, n, "script") && is_tag_delim_byte(raw_html.byte(lt + 7)) {
+            let gt_s: u64 = find_open_tag_gt(raw_html, lt + 7, n)
+            if gt_s >= n {
+                break
+            }
+            if is_self_closing_gt(raw_html, lt + 7, gt_s) {
+                i = gt_s + 1
+                continue
+            }
+            let close_s: u64 = find_close_raw_tag(raw_html, gt_s + 1, n, "script")
+            if close_s >= n {
+                break
+            }
+            let gt_se: u64 = raw_html.find_from(">", close_s) catch { NotFound => n }
+            if gt_se >= n {
+                break
+            }
+            i = gt_se + 1
+            continue
+        }
+        if lt + 7 <= n && matches_ascii_ci_at(raw_html, lt + 1, n, "style") && is_tag_delim_byte(raw_html.byte(lt + 6)) {
+            let gt_t: u64 = find_open_tag_gt(raw_html, lt + 6, n)
+            if gt_t >= n {
+                break
+            }
+            if is_self_closing_gt(raw_html, lt + 6, gt_t) {
+                i = gt_t + 1
+                continue
+            }
+            let close_t: u64 = find_close_raw_tag(raw_html, gt_t + 1, n, "style")
+            if close_t >= n {
+                break
+            }
+            let gt_te: u64 = raw_html.find_from(">", close_t) catch { NotFound => n }
+            if gt_te >= n {
+                break
+            }
+            i = gt_te + 1
+            continue
+        }
+        if lt + 10 <= n && matches_ascii_ci_at(raw_html, lt + 1, n, "noscript") && is_tag_delim_byte(raw_html.byte(lt + 9)) {
+            let gt_n: u64 = find_open_tag_gt(raw_html, lt + 9, n)
+            if gt_n >= n {
+                break
+            }
+            if is_self_closing_gt(raw_html, lt + 9, gt_n) {
+                i = gt_n + 1
+                continue
+            }
+            let inner_st: u64 = gt_n + 1
+            let close_n: u64 = find_close_raw_tag(raw_html, inner_st, n, "noscript")
+            if close_n >= n {
+                break
+            }
+            if is_safe_noscript_inner(raw_html, inner_st, close_n) {
+                if has_out {
+                    out.push_byte('\n')
+                }
+                let p: u64 = inner_st
+                while p < close_n {
+                    out.push_byte(raw_html.byte(p))
+                    p += 1
+                }
+                has_out = true
+            }
+            let gt_ne: u64 = raw_html.find_from(">", close_n) catch { NotFound => n }
+            if gt_ne >= n {
+                break
+            }
+            i = gt_ne + 1
+            continue
+        }
+        i = lt + 1
+    }
+    if !has_out {
+        return ""
+    }
+    bytes_to_str_safe(out)
+}

@@ -697,3 +697,163 @@ test "script-normalized SNEU scores compact CJK and Arabic prose without under-e
     assert !ar_plain.contains("من نحن")
     assert !ar_plain.contains("Sports")
 }
+
+test "v040_react_streaming_ssr_suspense" {
+    let html: str = "<html><body><div hidden><p>REGULAR_HIDDEN_TRAP should not appear in extracted content.</p></div><div role=\"dialog\" hidden><p>DIALOG_HIDDEN_TRAP should remain pruned cleanly.</p></div><div hidden id=\"S:2\"><article><h1>Streaming Article</h1><p>First real article paragraph delivered through a streaming server-rendered suspense boundary with enough prose for scoring.</p><p>Second real article paragraph confirming suspended content survives both extraction modes cleanly.</p></article></div></body></html>"
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert plain.contains("First real article paragraph delivered through a streaming")
+    assert plain.contains("Second real article paragraph confirming suspended content")
+    assert !plain.contains("REGULAR_HIDDEN_TRAP")
+    assert !plain.contains("DIALOG_HIDDEN_TRAP")
+    assert res.markdown.contains("First real article paragraph delivered through a streaming")
+    assert res.markdown.contains("Second real article paragraph confirming suspended content")
+    assert !res.markdown.contains("REGULAR_HIDDEN_TRAP")
+    assert !res.markdown.contains("DIALOG_HIDDEN_TRAP")
+}
+
+test "v040_discourse_safe_noscript_fallback" {
+    let valid_html: str = "<html><body><noscript><div id=\"main-outlet\" role=\"main\"><h1>Topic</h1><p>First substantial prose paragraph recovered safely from a semantic noscript main container when the visible body shell is empty.</p><p>Second substantial prose paragraph confirming full content recovery across both plain text and Markdown extraction modes.</p></div></noscript></body></html>"
+    let plain: str = extract_plain_text(valid_html)
+    let res: HtmlResult = extract_html(valid_html)
+    assert plain.contains("First substantial prose paragraph recovered safely")
+    assert plain.contains("Second substantial prose paragraph confirming full content recovery")
+    assert res.markdown.contains("Topic")
+    assert res.markdown.contains("First substantial prose paragraph recovered safely")
+    assert res.markdown.contains("Second substantial prose paragraph confirming full content recovery")
+
+    let pixel_html: str = "<html><body><noscript><img src=\"x\">PIXEL</noscript></body></html>"
+    let pixel_plain: str = extract_plain_text(pixel_html)
+    let pixel_res: HtmlResult = extract_html(pixel_html)
+    assert pixel_plain.len() == 0
+    assert pixel_res.markdown.len() == 0
+
+    let js_gate_html: str = "<html><body><noscript>This website requires JavaScript to function.</noscript></body></html>"
+    let js_gate_plain: str = extract_plain_text(js_gate_html)
+    let js_gate_res: HtmlResult = extract_html(js_gate_html)
+    assert js_gate_plain.len() == 0
+    assert js_gate_res.markdown.len() == 0
+}
+
+test "v040_aria_hidden_prose_and_tables" {
+    let html: str = "<html><body><article><div id=\"article-body\" class=\"bodyCopy paywall-locker\"><p>Intro paragraph introducing deterministic HTML parsing and predictable extraction invariants across modern layouts.</p><p aria-hidden=\"true\">Metered prose paragraph containing real article text that remains readable when aria-hidden wraps prose content.</p><div aria-hidden=\"true\"><table><thead><tr><th>Mode</th><th>Score</th></tr></thead><tbody><tr><td>A</td><td>100</td></tr></tbody></table></div><span aria-hidden=\"true\">ICON_DROP</span></div></article></body></html>"
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert plain.contains("Intro paragraph introducing deterministic HTML parsing")
+    assert plain.contains("Metered prose paragraph containing real article text")
+    assert plain.contains("Mode")
+    assert plain.contains("Score")
+    assert plain.contains("100")
+    assert !plain.contains("ICON_DROP")
+    assert res.markdown.contains("Intro paragraph introducing deterministic HTML parsing")
+    assert res.markdown.contains("Metered prose paragraph containing real article text")
+    assert res.markdown.contains("Mode")
+    assert res.markdown.contains("Score")
+    assert res.markdown.contains("100")
+    assert !res.markdown.contains("ICON_DROP")
+}
+
+test "v040_schema_org_multiple_p_articlebody" {
+    let html: str = "<html><body><article><p itemprop=\"articleBody\">First paragraph of schema-annotated article prose discussing deterministic tokenization and memory bounds.</p><p itemprop=\"articleBody\">Second paragraph of schema-annotated article prose ensuring no single-paragraph collapse occurs.</p><p itemprop=\"articleBody\">Third paragraph of schema-annotated article prose confirming every annotated sibling survives intact.</p></article></body></html>"
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert plain.contains("First paragraph of schema-annotated article prose")
+    assert plain.contains("Second paragraph of schema-annotated article prose")
+    assert plain.contains("Third paragraph of schema-annotated article prose")
+    assert res.markdown.contains("First paragraph of schema-annotated article prose")
+    assert res.markdown.contains("Second paragraph of schema-annotated article prose")
+    assert res.markdown.contains("Third paragraph of schema-annotated article prose")
+}
+
+test "v040_structured_data_table_vs_navbox" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><body><main><h1>Reference Index</h1><table class=\"wikitable\"><thead><tr><th>Year</th><th>Name</th></tr></thead><tbody>")
+    let i: u64 = 0
+    while i < 15 {
+        buf.push_str("<tr><td>")
+        buf.push_u64(2010 + i)
+        buf.push_str("</td><td><a href=\"/entry/")
+        buf.push_u64(i)
+        buf.push_str("\">Structured Reference Entry Number ")
+        buf.push_u64(i)
+        buf.push_str("</a></td></tr>")
+        i += 1
+    }
+    buf.push_str("</tbody></table><table class=\"navbox\"><tr><th>Navigation</th><td><a href=\"/n1\">NAVBOX_DROP_ONE</a> <a href=\"/n2\">NAVBOX_DROP_TWO</a></td></tr></table></main></body></html>")
+    let html: str = bytes_to_str_safe(buf)
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert plain.contains("Structured Reference Entry Number 1")
+    assert plain.contains("Structured Reference Entry Number 14")
+    assert !plain.contains("NAVBOX_DROP_ONE")
+    assert !plain.contains("NAVBOX_DROP_TWO")
+    assert res.markdown.contains("Structured Reference Entry Number 1")
+    assert res.markdown.contains("Structured Reference Entry Number 14")
+    assert !res.markdown.contains("NAVBOX_DROP_ONE")
+    assert !res.markdown.contains("NAVBOX_DROP_TWO")
+}
+
+test "v040_nbsp_and_split_node_iframe_sanitization" {
+    let html: str = "<html><body><article><p>Example: <code>let&nbsp;a\u{00a0}=&nbsp;1;</code></p><pre><code>x&nbsp;+\u{00a0}y</code></pre><ul><li>Embed <code><b>&lt;</b>iframe src=\"https://example.org/embed/1\" title=\"player\"&gt</code></li></ul><pre><code>&lt;script&gt;console.log(1)&lt;/script&gt;</code></pre></article></body></html>"
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert !plain.contains("\u{00a0}")
+    assert plain.contains("let a = 1;")
+    assert plain.contains("x + y")
+    assert !res.markdown.contains("\u{00a0}")
+    assert !res.markdown.contains("<iframe")
+    assert res.markdown.contains("```")
+    assert res.markdown.contains("<script>console.log(1)</script>")
+}
+
+test "v040_multilingual_related_article_and_allowed_html_p" {
+    let html: str = "<html><body><article><p>Este artigo apresenta uma análise técnica detalhada sobre analisadores determinísticos de HTML, alocação linear de memória e garantias de desempenho previsível em sistemas de produção modernos.</p><p>Os resultados confirmam baixa latência, ausência de picos de memória e saída idêntica em execuções repetidas com documentos variados.</p></article><article><h3 class=\"relatedpoststitle\">Você pode gostar...</h3><article><p>RELATED_CARD_ONE Outro texto relacionado sobre recomendações automáticas.</p><p>RELATED_CARD_TWO Mais uma sugestão de leitura adicional na seção lateral.</p></article></article><p><strong>Allowed HTML:</strong> &lt;ul&gt; &lt;ol&gt; &lt;li&gt;</p></body></html>"
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert plain.contains("analisadores determinísticos")
+    assert plain.contains("baixa latência")
+    assert !plain.contains("Você pode gostar")
+    assert !plain.contains("RELATED_CARD_ONE")
+    assert !plain.contains("RELATED_CARD_TWO")
+    assert !plain.contains("Allowed HTML:")
+    assert res.markdown.contains("analisadores determinísticos")
+    assert res.markdown.contains("baixa latência")
+    assert !res.markdown.contains("Você pode gostar")
+    assert !res.markdown.contains("RELATED_CARD_ONE")
+    assert !res.markdown.contains("RELATED_CARD_TWO")
+    assert !res.markdown.contains("Allowed HTML:")
+}
+
+test "v040_100kb_prefix_attrs_no_fail_open" {
+    let cls_buf = std.bytes.Bytes.new()
+    let k: u64 = 0
+    while k < 33 {
+        cls_buf.push_str("token-a ")
+        k += 1
+    }
+    let big_cls: str = bytes_to_str_safe(cls_buf)
+
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><body>")
+    let i: u64 = 0
+    while i < 400 {
+        buf.push_str("<span class=\"")
+        buf.push_str(big_cls)
+        buf.push_str("\"></span>")
+        i += 1
+    }
+    buf.push_str("<main><article><p>Real article paragraph one explains deterministic parsing with bounded memory pools and zero fail-open regressions under oversized attribute prefixes.</p><p>Real article paragraph two confirms both plain text and Markdown extraction preserve genuine prose cleanly.</p></article></main><div id=\"onetrust-consent-sdk\"><p>CMP_TRAP We and our 800 partners store and access information on a device for personalized advertising.</p></div><div style=\"display:none\"><p>HIDDEN_TRAP This hidden element must never leak into extracted output.</p></div></body></html>")
+    let html: str = bytes_to_str_safe(buf)
+    assert html.len() > 102400
+
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert plain.contains("Real article paragraph one")
+    assert plain.contains("Real article paragraph two")
+    assert !plain.contains("CMP_TRAP")
+    assert !plain.contains("HIDDEN_TRAP")
+    assert res.markdown.contains("Real article paragraph one")
+    assert res.markdown.contains("Real article paragraph two")
+    assert !res.markdown.contains("CMP_TRAP")
+    assert !res.markdown.contains("HIDDEN_TRAP")
+}

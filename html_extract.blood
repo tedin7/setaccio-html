@@ -387,7 +387,8 @@ priv fn extract_node_text(dom: HtmlDom, keep: [bool], idx: u64) -> str {
     let buf = std.bytes.Bytes.with_capacity(64)
     collect_plain_text(dom, keep, idx, false, false, mut buf)
     let raw: str = bytes_to_str_safe(buf)
-    collapse_ws(raw)
+    let clean: str = strip_embedded_danger_tags(raw)
+    collapse_ws(clean)
 }
 
 priv fn extract_node_text_unmasked(dom: HtmlDom, idx: u64) -> str {
@@ -417,7 +418,78 @@ priv fn extract_raw_pre_text(dom: HtmlDom, keep: [bool], idx: u64) -> str {
     let buf = std.bytes.Bytes.with_capacity(128)
     collect_plain_text(dom, keep, idx, true, true, mut buf)
     let raw: str = bytes_to_str_safe(buf)
-    trim_code_blank_edges(raw)
+    let trimmed: str = trim_code_blank_edges(raw)
+    let n: u64 = trimmed.len()
+    let has_special: bool = false
+    let k: u64 = 0
+    while k < n {
+        let b: u8 = trimmed.byte(k)
+        if b == 0xC2u8 || b == 0xEFu8 || b == 0xE2u8 {
+            has_special = true
+            break
+        }
+        k += 1
+    }
+    if !has_special {
+        return trimmed
+    }
+    let out = std.bytes.Bytes.with_capacity(n)
+    let j: u64 = 0
+    while j < k {
+        out.push_byte(trimmed.byte(j))
+        j += 1
+    }
+    let i: u64 = k
+    while i < n {
+        let b: u8 = trimmed.byte(i)
+        if b == 0xC2u8 && i + 1 < n && trimmed.byte(i + 1) == 0xA0u8 {
+            out.push_byte(' ')
+            i += 2
+        } else if b == 0xEFu8 && i + 2 < n && trimmed.byte(i + 1) == 0xBBu8 && trimmed.byte(i + 2) == 0xBFu8 {
+            i += 3
+        } else if b == 0xE2u8 && i + 2 < n && trimmed.byte(i + 1) == 0x80u8 && trimmed.byte(i + 2) == 0x8Bu8 {
+            i += 3
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    bytes_to_str_safe(out)
+}
+
+priv fn make_code_fence(code: str) -> str {
+    let n: u64 = code.len()
+    let max_run: u64 = 0
+    let cur_run: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if code.byte(i) == 0x60u8 {
+            cur_run += 1
+            if cur_run > max_run {
+                max_run = cur_run
+            }
+        } else {
+            cur_run = 0
+        }
+        i += 1
+    }
+    let fence_len: u64 = if max_run >= 15 {
+        16
+    } else if max_run >= 3 {
+        max_run + 1
+    } else {
+        3
+    }
+    if fence_len == 3 {
+        return "```"
+    }
+    let buf = std.bytes.Bytes.with_capacity(fence_len)
+    let j: u64 = 0
+    while j < fence_len {
+        buf.push_byte(0x60u8)
+        j += 1
+    }
+    bytes_to_str_safe(buf)
 }
 
 priv fn is_valid_code_lang_char(b: u8) -> bool {
@@ -789,6 +861,7 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
         }
     }
 
+    let max_grid_cells: u64 = 65536
     let caption: str = ""
     let cap_cols: u64 = 8
     let max_cols: u64 = 0
@@ -841,6 +914,9 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
 
             let r: u64 = real_rows
             let row_is_hdr: bool = item.in_thead || th_count == cell_idxs.len()
+            if (r + 1) * cap_cols > max_grid_cells {
+                break
+            }
 
             while grid_rows <= r {
                 let ei: u64 = 0
@@ -892,37 +968,58 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
 
                 let needed_cols: u64 = c + cs
                 if needed_cols > cap_cols {
-                    let new_cap: u64 = cap_cols
-                    while new_cap < needed_cols {
-                        new_cap = new_cap * 2
+                    let max_cols_for_budget: u64 = if grid_rows > 0 { max_grid_cells / grid_rows } else { 128 }
+                    if max_cols_for_budget > 128 {
+                        max_cols_for_budget = 128
                     }
-                    if new_cap > 128 {
-                        new_cap = 128
-                    }
-                    let new_cells: Vec<str> = make_str_vec(grid_rows * new_cap)
-                    let new_occ: Vec<bool> = Vec.filled(grid_rows * new_cap, false)
-                    let er: u64 = 0
-                    while er < grid_rows {
-                        let ec: u64 = 0
-                        while ec < cap_cols {
-                            if flat_occ[er * cap_cols + ec] {
-                                let old_val: str = flat_cells[er * cap_cols + ec]
-                                new_occ[er * new_cap + ec] = true
-                                new_cells[er * new_cap + ec] = old_val.clone()
-                            }
-                            ec += 1
+                    if cap_cols >= max_cols_for_budget {
+                        if c >= cap_cols {
+                            ki += 1
+                            continue
                         }
-                        er += 1
+                        needed_cols = cap_cols
+                        cs = cap_cols - c
+                    } else {
+                        let new_cap: u64 = cap_cols
+                        while new_cap < needed_cols && new_cap < max_cols_for_budget {
+                            new_cap = new_cap * 2
+                        }
+                        if new_cap > max_cols_for_budget {
+                            new_cap = max_cols_for_budget
+                        }
+                        let new_cells: Vec<str> = make_str_vec(grid_rows * new_cap)
+                        let new_occ: Vec<bool> = Vec.filled(grid_rows * new_cap, false)
+                        let er: u64 = 0
+                        while er < grid_rows {
+                            let ec: u64 = 0
+                            while ec < cap_cols {
+                                if flat_occ[er * cap_cols + ec] {
+                                    let old_val: str = flat_cells[er * cap_cols + ec]
+                                    new_occ[er * new_cap + ec] = true
+                                    new_cells[er * new_cap + ec] = old_val.clone()
+                                }
+                                ec += 1
+                            }
+                            er += 1
+                        }
+                        flat_cells = move new_cells
+                        flat_occ = move new_occ
+                        cap_cols = new_cap
+                        if needed_cols > cap_cols {
+                            needed_cols = cap_cols
+                            cs = cap_cols - c
+                        }
                     }
-                    flat_cells = move new_cells
-                    flat_occ = move new_occ
-                    cap_cols = new_cap
                 }
                 if needed_cols > max_cols {
                     max_cols = needed_cols
                 }
 
+                let max_rows_for_budget: u64 = max_grid_cells / cap_cols
                 let target_rows: u64 = r + rs
+                if target_rows > max_rows_for_budget {
+                    target_rows = max_rows_for_budget
+                }
                 while grid_rows < target_rows {
                     let ei: u64 = 0
                     while ei < cap_cols {
@@ -1639,7 +1736,7 @@ priv fn emit_markdown_node(
         let code: str = extract_raw_pre_text(dom, keep, idx)
         if !code.trim().is_empty() {
             let lang: str = detect_pre_code_lang(dom, keep, idx)
-            let fence: str = if code.contains("```") { "````" } else { "```" }
+            let fence: str = make_code_fence(code)
             out.push_str("\n\n")
             out.push_str(fence)
             if !lang.is_empty() {

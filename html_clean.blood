@@ -49,7 +49,45 @@ priv fn eq_strip_ws_lower(s: str, target_lower: str) -> bool {
     j == tn
 }
 
-/// True when an element is a React 18/19 streaming SSR Suspense payload container (`<div hidden id="S:N">`).
+/// True when an `id` value matches `{p}{marker}:{k}` (optional prefix `<= 32` bytes,
+/// case-insensitive marker letter, `:` separator, 1..6 ASCII digits).
+priv fn is_fizz_id_with_marker(av: str, marker_upper: u8, marker_lower: u8) -> bool {
+    let n: u64 = av.len()
+    let st: u64 = 0
+    while st < n && is_ascii_ws(av.byte(st)) {
+        st += 1
+    }
+    let en: u64 = n
+    while en > st && is_ascii_ws(av.byte(en - 1)) {
+        en -= 1
+    }
+    if en - st < 3 {
+        return false
+    }
+    let d_st: u64 = en
+    while d_st > st && is_ascii_digit(av.byte(d_st - 1)) {
+        d_st -= 1
+    }
+    let digits: u64 = en - d_st
+    if digits < 1 || digits > 6 {
+        return false
+    }
+    if d_st < st + 2 {
+        return false
+    }
+    let colon_idx: u64 = d_st - 1
+    let mark_idx: u64 = d_st - 2
+    if av.byte(colon_idx) != ':' {
+        return false
+    }
+    let mb: u8 = av.byte(mark_idx)
+    if mb != marker_upper && mb != marker_lower {
+        return false
+    }
+    mark_idx - st <= 32
+}
+
+/// True when an element is a React 18/19 streaming SSR Suspense payload container (`<div hidden id="{p}S:{k}">`).
 priv fn is_react_ssr_suspense_div(dom: HtmlDom, nd: HtmlNode) -> bool {
     if nd.kind != .Element || nd.text != "div" {
         return false
@@ -59,31 +97,24 @@ priv fn is_react_ssr_suspense_div(dom: HtmlDom, nd: HtmlNode) -> bool {
     let ai: u64 = a_st
     while ai < a_en && ai < dom.attrs_pool.len() {
         if dom.attrs_pool[ai].name == "id" {
-            let av: str = dom.attrs_pool[ai].value
-            let n: u64 = av.len()
-            let st: u64 = 0
-            while st < n && is_ascii_ws(av.byte(st)) {
-                st += 1
-            }
-            let en: u64 = n
-            while en > st && is_ascii_ws(av.byte(en - 1)) {
-                en -= 1
-            }
-            if en - st < 3 {
-                return false
-            }
-            let b0: u8 = av.byte(st)
-            if (b0 != 'S' && b0 != 's') || av.byte(st + 1) != ':' {
-                return false
-            }
-            let j: u64 = st + 2
-            while j < en {
-                if !is_ascii_digit(av.byte(j)) {
-                    return false
-                }
-                j += 1
-            }
-            return true
+            return is_fizz_id_with_marker(dom.attrs_pool[ai].value, 'S', 's')
+        }
+        ai += 1
+    }
+    false
+}
+
+/// True when an element is a React 18/19 streaming SSR Fizz boundary bookmark (`<template id="{p}B:{k}">`).
+priv fn is_react_fizz_bookmark_template(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.kind != .Element || nd.text != "template" {
+        return false
+    }
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        if dom.attrs_pool[ai].name == "id" {
+            return is_fizz_id_with_marker(dom.attrs_pool[ai].value, 'B', 'b')
         }
         ai += 1
     }
@@ -117,7 +148,9 @@ priv fn is_pruned_element_inner(dom: HtmlDom, nd: HtmlNode, allow_aside: bool, a
         let an: str = dom.attrs_pool[ai].name
         let av: str = dom.attrs_pool[ai].value
         if an == "hidden" {
-            if t != "main" && !is_react_ssr_suspense_div(dom, nd) {
+            if !eq_strip_ws_lower(av, "until-found")
+                && t != "main" && !is_react_ssr_suspense_div(dom, nd)
+            {
                 return true
             }
         } else if an == "aria-modal" {
@@ -781,6 +814,7 @@ priv const F_HAS_TIME: u16 = 512u16
 priv const F_ARIA_HIDDEN: u16 = 1024u16
 priv const F_HIDDEN_MAIN: u16 = 2048u16
 priv const F_IN_ARTICLE: u16 = 4096u16
+priv const F_FIZZ_SUSPENSE: u16 = 8192u16
 
 priv fn empty_node_stats() -> NodeStats {
     NodeStats {
@@ -1123,6 +1157,73 @@ priv fn is_whitespace_only(s: str) -> bool {
     true
 }
 
+/// Zero-alloc case-insensitive scan for `"html"` or `"<ul>"` in a text slice.
+priv fn ascii_contains_html_or_ul(s: str) -> bool {
+    let n: u64 = s.len()
+    if n < 4 {
+        return false
+    }
+    let i: u64 = 0
+    while i + 4 <= n {
+        let b0: u8 = to_lower_ascii(s.byte(i))
+        if b0 == 'h'
+            && to_lower_ascii(s.byte(i + 1)) == 't'
+            && to_lower_ascii(s.byte(i + 2)) == 'm'
+            && to_lower_ascii(s.byte(i + 3)) == 'l'
+        {
+            return true
+        }
+        if b0 == '<'
+            && to_lower_ascii(s.byte(i + 1)) == 'u'
+            && to_lower_ascii(s.byte(i + 2)) == 'l'
+            && s.byte(i + 3) == '>'
+        {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Zero-alloc pre-filter checking whether a `<p>` node has a direct text child
+/// or direct `strong`/`b`/`small`/`span` text child containing `"html"` or `"<ul>"`.
+priv fn p_may_be_allowed_html(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
+    let n: u64 = dom.nodes.len()
+    let ch: u64 = dom.nodes[idx].first_child.to_u64()
+    while ch != 0 && ch < n {
+        if ch > idx && keep[ch] {
+            let cnd: HtmlNode = dom.nodes[ch]
+            if cnd.kind == .Text {
+                if ascii_contains_html_or_ul(cnd.text) {
+                    return true
+                }
+            } else if cnd.kind == .Element
+                && (cnd.text == "strong" || cnd.text == "b" || cnd.text == "small" || cnd.text == "span")
+            {
+                let gc: u64 = cnd.first_child.to_u64()
+                while gc != 0 && gc < n {
+                    if gc > ch && keep[gc] && dom.nodes[gc].kind == .Text
+                        && ascii_contains_html_or_ul(dom.nodes[gc].text)
+                    {
+                        return true
+                    }
+                    gc = dom.nodes[gc].next_sibling.to_u64()
+                }
+            }
+        }
+        ch = dom.nodes[ch].next_sibling.to_u64()
+    }
+    false
+}
+
+/// True when lowercased `<p>` text matches a comment-form allowed-HTML hint line.
+priv fn is_allowed_html_comment_p(low: str) -> bool {
+    low.contains("allowed html:") || low.contains("allowed html tags")
+        || low.contains("you may use these html tags")
+        || low.contains("html tags allowed")
+        || low.contains("<ul> <ol> <li>")
+}
+
 /// True when a <div> wraps ONLY a single surviving <p> child (no headings/tables/code/lists/blockquote).
 priv fn is_single_p_wrapper(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
     let n: u64 = dom.nodes.len()
@@ -1401,7 +1502,7 @@ priv fn has_positive_article_attr(dom: HtmlDom, nd: HtmlNode) -> bool {
 
 /// True when an element carries semantic `itemprop="articleBody"` or `itemprop="mainEntityOfPage"`.
 priv fn is_article_body_attr(dom: HtmlDom, nd: HtmlNode) -> bool {
-    if nd.kind != .Element {
+    if nd.kind != .Element || nd.text == "p" {
         return false
     }
     let a_st: u64 = nd.attr_start.to_u64()
@@ -2016,7 +2117,7 @@ priv fn is_table_chrome_token(tok: str) -> bool {
 }
 
 /// True when a non-layout, non-boilerplate `<table>` has genuine tabular structure
-/// (`<thead>`, >= 2 `<th>`, or >= 5 `<tr>` within a bounded 512-element scan).
+/// (`<thead>` or >= 2 `<th>` within a bounded 512-element scan).
 priv fn is_structured_data_table(dom: HtmlDom, tbl_idx: u64) -> bool {
     let n: u64 = dom.nodes.len()
     if tbl_idx >= n {
@@ -2052,7 +2153,6 @@ priv fn is_structured_data_table(dom: HtmlDom, tbl_idx: u64) -> bool {
     }
     let stack: Vec<u64> = []
     let th_count: u64 = 0
-    let tr_count: u64 = 0
     let visited: u64 = 0
     stack.push(tbl_idx)
     while stack.len() > 0 && visited < 512 {
@@ -2074,11 +2174,6 @@ priv fn is_structured_data_table(dom: HtmlDom, tbl_idx: u64) -> bool {
         } else if ctag == "th" {
             th_count += 1
             if th_count >= 2 {
-                return true
-            }
-        } else if ctag == "tr" {
-            tr_count += 1
-            if tr_count >= 5 {
                 return true
             }
         }
@@ -2247,13 +2342,14 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
     }
 
     // Pass 1: Top-down hard pruning + button & raw-skip detection (O(N), non-recursive)
+    let has_any_fizz_template: bool = false
     let i1: u64 = 0
     while i1 < n {
         let nd: HtmlNode = dom.nodes[i1]
         let p: u64 = nd.parent.to_u64()
         let f1: u16 = flags[i1]
         if i1 > 0 && p < i1 {
-            f1 = f1 | (flags[p] & (F_RAW_SKIP | F_IN_HEADER | F_IN_MAIN | F_IN_ARTICLE | F_HIDDEN_MAIN))
+            f1 = f1 | (flags[p] & (F_RAW_SKIP | F_IN_HEADER | F_IN_MAIN | F_IN_ARTICLE | F_HIDDEN_MAIN | F_FIZZ_SUSPENSE))
             if !keep[p] {
                 keep[i1] = false
             }
@@ -2267,6 +2363,11 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             }
             if nd.text == "article" {
                 f1 = f1 | F_IN_ARTICLE
+            }
+            if !has_any_fizz_template && (f1 & F_RAW_SKIP) == 0u16
+                && nd.text == "template" && is_react_fizz_bookmark_template(dom, nd)
+            {
+                has_any_fizz_template = true
             }
             if (f1 & F_RAW_SKIP) == 0u16 && is_raw_skip_tag(nd.text) {
                 f1 = f1 | F_RAW_SKIP
@@ -2301,9 +2402,13 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             } else {
                 let check_aria_hidden: bool = keep[i1] && (nd.text == "div" || nd.text == "section")
                 let check_hidden_main: bool = keep[i1] && nd.text == "main"
+                let check_fizz_div: bool = keep[i1] && nd.text == "div"
                 let seen_role: bool = false
                 let seen_ah: bool = false
                 let seen_h: bool = false
+                let has_real_hidden: bool = false
+                let seen_id: bool = false
+                let is_fizz_id: bool = false
                 let a_st: u64 = nd.attr_start.to_u64()
                 let a_en: u64 = a_st + nd.attr_len.to_u64()
                 let ai: u64 = a_st
@@ -2314,7 +2419,9 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                             f1 = f1 | F_IS_BTN
                         }
                         seen_role = true
-                        if (!check_aria_hidden || seen_ah) && (!check_hidden_main || seen_h) {
+                        if (!check_aria_hidden || seen_ah) && (!check_hidden_main || seen_h)
+                            && (!check_fizz_div || (seen_h && seen_id))
+                        {
                             break
                         }
                     } else if check_aria_hidden && !seen_ah && an == "aria-hidden" {
@@ -2322,17 +2429,31 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                             f1 = f1 | F_ARIA_HIDDEN
                         }
                         seen_ah = true
-                        if seen_role {
+                        if seen_role && (!check_fizz_div || (seen_h && seen_id)) {
                             break
                         }
-                    } else if check_hidden_main && !seen_h && an == "hidden" {
-                        f1 = f1 | F_HIDDEN_MAIN
+                    } else if (check_hidden_main || check_fizz_div) && !seen_h && an == "hidden" {
+                        if !eq_strip_ws_lower(dom.attrs_pool[ai].value, "until-found") {
+                            has_real_hidden = true
+                            if check_hidden_main {
+                                f1 = f1 | F_HIDDEN_MAIN
+                            }
+                        }
                         seen_h = true
-                        if seen_role {
+                        if seen_role && (!check_aria_hidden || seen_ah) && (!check_fizz_div || seen_id) {
+                            break
+                        }
+                    } else if check_fizz_div && !seen_id && an == "id" {
+                        is_fizz_id = is_fizz_id_with_marker(dom.attrs_pool[ai].value, 'S', 's')
+                        seen_id = true
+                        if seen_role && seen_ah && seen_h {
                             break
                         }
                     }
                     ai += 1
+                }
+                if check_fizz_div && has_real_hidden && is_fizz_id {
+                    f1 = f1 | F_FIZZ_SUSPENSE
                 }
             }
         }
@@ -2347,7 +2468,9 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         if keep[s1] {
             let fs1: u16 = flags[s1]
             flags[s1] = fs1 | F_PASS1_KEEP
-            if (fs1 & (F_IN_HEADER | F_HIDDEN_MAIN)) == 0u16 {
+            if (fs1 & (F_IN_HEADER | F_HIDDEN_MAIN)) == 0u16
+                && (has_any_fizz_template || (fs1 & F_FIZZ_SUSPENSE) == 0u16)
+            {
                 let snd: HtmlNode = dom.nodes[s1]
                 if snd.kind == .Text {
                     raw_body_chars += count_non_ws_and_punct(snd.text).0
@@ -2609,6 +2732,12 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     && !(tc >= 400u32 && is_structured_data_table(dom, i2))
                 {
                     should_prune = true
+                } else if h1c == 0u16 && codec == 0u16 && tblc == 0u16 && pc == 0u16
+                    && tc > 0u32 && tc < 600u32
+                    && node_boilerplate_attr_level(dom, nd) >= 2
+                    && !is_structured_data_table(dom, i2)
+                {
+                    should_prune = true
                 }
             } else if codec == 0u16 && tblc == 0u16 {
                 let protect_main_cards: bool = false
@@ -2792,6 +2921,18 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             }
         }
 
+        // Comment-form allowed-HTML hint <p> (e.g. "Allowed HTML: <a> <blockquote> ...")
+        if !protect_semantic && !should_prune && tag == "p"
+            && tc > 0u32 && tc < 280u32
+            && h1c == 0u16 && tblc == 0u16 && codec == 0u16
+            && p_may_be_allowed_html(dom, keep, i2)
+        {
+            let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, i2, 280))
+            if is_allowed_html_comment_p(low_txt) {
+                should_prune = true
+            }
+        }
+
         // Standalone timestamp/dateline wrappers containing <time>
         if !protect_semantic && !should_prune
             && (tag == "div" || tag == "span" || tag == "header" || tag == "p")
@@ -2819,6 +2960,14 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             {
                 should_prune = true
             }
+        }
+
+        // Orphaned post-hydration React Fizz Suspense payload (<div hidden id="{p}S:{k}">):
+        // prune only when no `<template id="{p}B:{k}">` bookmark exists and visible body >= 200 chars.
+        if !should_prune && tag == "div" && (f2 & F_FIZZ_SUSPENSE) != 0u16
+            && !has_any_fizz_template && raw_body_chars >= 200
+        {
+            should_prune = true
         }
 
         // Preserve aria-hidden="true" div/section when it carries genuine multi-paragraph prose
@@ -3083,6 +3232,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                                 && (ch_h1 > 0 || ch_dens >= cur_dens)
                             let article_body_ok: bool = is_article_body_attr(dom, ch_nd)
                                 && ch_non_link >= 200
+                                && ch_non_link * 100 >= cur_non_link * 60
                                 && same_rich
                             let hd_ok: bool = allow_hd_descent
                                 && ch_sc >= hd_threshold

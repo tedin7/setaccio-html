@@ -298,23 +298,67 @@ priv fn decode_named_entity_cp(ent: str) -> Option<u64> {
     }
 }
 
-/// Decode common named & numeric HTML character entities deterministically.
-pub fn decode_html_entities(s: str) -> str {
-    if !s.contains("&") {
-        return s.clone()
+priv fn slice_to_lower_ascii(html: str, st: u64, en: u64) -> str {
+    if st >= en {
+        return ""
     }
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    let n: u64 = s.len()
-    let i: u64 = 0
-    while i < n {
-        if s.byte(i) == '&' {
+    let k: u64 = st
+    let has_upper: bool = false
+    while k < en {
+        let b: u8 = html.byte(k)
+        if b >= 'A' && b <= 'Z' {
+            has_upper = true
+            break
+        }
+        k += 1
+    }
+    if !has_upper {
+        return html[st..en].clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(en - st)
+    let i: u64 = st
+    while i < k {
+        out.push_byte(html.byte(i))
+        i += 1
+    }
+    while i < en {
+        out.push_byte(to_lower_ascii(html.byte(i)))
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => html[st..en].clone() }
+}
+
+priv fn decode_html_entities_slice(html: str, st: u64, en: u64) -> str {
+    if st >= en {
+        return ""
+    }
+    let k: u64 = st
+    let has_amp: bool = false
+    while k < en {
+        if html.byte(k) == '&' {
+            has_amp = true
+            break
+        }
+        k += 1
+    }
+    if !has_amp {
+        return html[st..en].clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(en - st)
+    let i: u64 = st
+    while i < k {
+        out.push_byte(html.byte(i))
+        i += 1
+    }
+    while i < en {
+        if html.byte(i) == '&' {
             let semi: u64 = i + 1
-            let limit: u64 = if i + 12 < n { i + 12 } else { n }
-            while semi < limit && s.byte(semi) != ';' && s.byte(semi) != '&' && !is_ws_byte(s.byte(semi)) {
+            let limit: u64 = if i + 12 < en { i + 12 } else { en }
+            while semi < limit && html.byte(semi) != ';' && html.byte(semi) != '&' && !is_ws_byte(html.byte(semi)) {
                 semi += 1
             }
-            if semi < n && s.byte(semi) == ';' && semi > i + 1 {
-                let ent: str = s[i + 1..semi]
+            if semi < en && html.byte(semi) == ';' && semi > i + 1 {
+                let ent: str = html[i + 1..semi]
                 let handled: bool = true
                 if ent.byte(0) == '#' {
                     if ent == "#39" {
@@ -354,10 +398,15 @@ pub fn decode_html_entities(s: str) -> str {
                 }
             }
         }
-        out.push_byte(s.byte(i))
+        out.push_byte(html.byte(i))
         i += 1
     }
-    out.to_str() catch { std.Malformed { .. } => s.clone() }
+    out.to_str() catch { std.Malformed { .. } => html[st..en].clone() }
+}
+
+/// Decode common named & numeric HTML character entities deterministically.
+pub fn decode_html_entities(s: str) -> str {
+    decode_html_entities_slice(s, 0, s.len())
 }
 
 priv fn find_close_raw_tag(html: str, start: u64, tag: str) -> u64 {
@@ -415,7 +464,9 @@ priv fn auto_close_implicit(mut stack: Vec<u64>, nodes: [HtmlNode], new_tag: str
 
 /// Error-tolerant single-pass HTML5/quirks arena DOM parser (zero crashes on malformed markup).
 pub fn parse_html_dom(html: str) -> HtmlDom {
-    let nodes: Vec<HtmlNode> = Vec.with_capacity(256)
+    let est: u64 = html.len() / 48 + 64
+    let init_cap: u64 = if est > 32768 { 32768 } else { est }
+    let nodes: Vec<HtmlNode> = Vec.with_capacity(init_cap)
     nodes.push(HtmlNode {
         kind: .Document,
         tag: "#document",
@@ -426,7 +477,7 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
         depth: 0,
     })
 
-    let stack: Vec<u64> = []
+    let stack: Vec<u64> = Vec.with_capacity(32)
     stack.push(0)
 
     let max_depth: u64 = 512
@@ -476,7 +527,7 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
                 while j < n && is_ws_byte(html.byte(j)) { j += 1 }
                 let t_st: u64 = j
                 while j < n && (is_ident_char(html.byte(j)) || html.byte(j) == '-') { j += 1 }
-                let close_tag: str = ascii_lower(html[t_st..j].clone())
+                let close_tag: str = slice_to_lower_ascii(html, t_st, j)
                 let gt: u64 = if j < n {
                     html.find_from(">", j) catch { NotFound => n }
                 } else {
@@ -508,7 +559,7 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
                 while j < n && (is_ident_char(html.byte(j)) || html.byte(j) == '-' || html.byte(j) == ':') {
                     j += 1
                 }
-                let tag: str = ascii_lower(html[t_st..j].clone())
+                let tag: str = slice_to_lower_ascii(html, t_st, j)
                 let attrs: Vec<HtmlAttr> = []
                 let self_closing: bool = false
 
@@ -528,7 +579,7 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
                     while j < n && !is_ws_byte(html.byte(j)) && html.byte(j) != '=' && html.byte(j) != '>' && html.byte(j) != '/' {
                         j += 1
                     }
-                    let aname: str = ascii_lower(html[a_st..j].clone())
+                    let aname: str = slice_to_lower_ascii(html, a_st, j)
                     while j < n && is_ws_byte(html.byte(j)) { j += 1 }
                     let aval: str = ""
                     if j < n && html.byte(j) == '=' {
@@ -539,12 +590,12 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
                             j += 1
                             let v_st: u64 = j
                             while j < n && html.byte(j) != qch { j += 1 }
-                            aval = decode_html_entities(html[v_st..j].clone())
+                            aval = decode_html_entities_slice(html, v_st, j)
                             if j < n { j += 1 }
                         } else {
                             let v_st: u64 = j
                             while j < n && !is_ws_byte(html.byte(j)) && html.byte(j) != '>' { j += 1 }
-                            aval = decode_html_entities(html[v_st..j].clone())
+                            aval = decode_html_entities_slice(html, v_st, j)
                         }
                     }
                     if !aname.is_empty() {
@@ -574,7 +625,7 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
                     let close_pos: u64 = find_close_raw_tag(html, i, tag)
                     if close_pos > i {
                         let raw_txt: str = if tag == "title" {
-                            decode_html_entities(html[i..close_pos].clone())
+                            decode_html_entities_slice(html, i, close_pos)
                         } else {
                             html[i..close_pos].clone()
                         }
@@ -610,8 +661,7 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
         while i < n && html.byte(i) != '<' {
             i += 1
         }
-        let raw_seg: str = html[txt_st..i].clone()
-        let decoded: str = decode_html_entities(raw_seg)
+        let decoded: str = decode_html_entities_slice(html, txt_st, i)
         let parent_idx: u64 = stack[stack.len() - 1]
         let t_idx: u64 = nodes.len()
         nodes.push(HtmlNode {

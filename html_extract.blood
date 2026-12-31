@@ -185,18 +185,21 @@ priv fn push_slice_nbsp_as_space(s: str, st_idx: u64, en_idx: u64, mut out: std.
 /// Detect leaked raw HTML tracking/script tags serialized as text nodes (e.g. escaped <img> pixels).
 priv fn is_leaked_html_tag_text(s: str) -> bool {
     let n: u64 = s.len()
+    if n < 10 {
+        return false
+    }
     let st: u64 = 0
     while st < n && is_ascii_ws(s.byte(st)) {
         st += 1
+    }
+    if st >= n || s.byte(st) != '<' {
+        return false
     }
     let en: u64 = n
     while en > st && is_ascii_ws(s.byte(en - 1)) {
         en -= 1
     }
-    if en - st < 10 {
-        return false
-    }
-    if s.byte(st) != '<' || s.byte(en - 1) != '>' {
+    if en - st < 10 || s.byte(en - 1) != '>' {
         return false
     }
     let is_tag: bool = slice_starts_with_ci(s, st, en, "<img ")
@@ -347,8 +350,12 @@ priv fn collect_plain_text(
             if is_leaked_html_tag_text(nd.text) {
                 return
             }
-            let clean: str = strip_embedded_danger_tags(nd.text)
-            out.push_str(clean)
+            if nd.text.contains("<") {
+                let clean: str = strip_embedded_danger_tags(nd.text)
+                out.push_str(clean)
+            } else {
+                out.push_str(nd.text)
+            }
             return
         }
         out.push_str(nd.text)
@@ -387,8 +394,11 @@ priv fn extract_node_text(dom: HtmlDom, keep: [bool], idx: u64) -> str {
     let buf = std.bytes.Bytes.with_capacity(64)
     collect_plain_text(dom, keep, idx, false, false, mut buf)
     let raw: str = bytes_to_str_safe(buf)
-    let clean: str = strip_embedded_danger_tags(raw)
-    collapse_ws(clean)
+    if raw.contains("<") {
+        let clean: str = strip_embedded_danger_tags(raw)
+        return collapse_ws(clean)
+    }
+    collapse_ws(raw)
 }
 
 priv fn extract_node_text_unmasked(dom: HtmlDom, idx: u64) -> str {
@@ -1544,17 +1554,23 @@ priv fn emit_plain_text_node(
     }
     let nd: HtmlNode = dom.nodes[idx]
     if nd.kind == .Text {
-        if is_leaked_html_tag_text(nd.text) {
+        if nd.text.is_empty() || is_leaked_html_tag_text(nd.text) {
             return st
         }
-        let clean: str = strip_embedded_danger_tags(nd.text)
-        if clean.is_empty() {
-            return st
+        if nd.text.contains("<") {
+            let clean: str = strip_embedded_danger_tags(nd.text)
+            if clean.is_empty() {
+                return st
+            }
+            if !in_code {
+                return emit_plain_text_collapsed(clean, st, mut out)
+            }
+            return emit_plain_code_text(clean, st, mut out)
         }
         if !in_code {
-            return emit_plain_text_collapsed(clean, st, mut out)
+            return emit_plain_text_collapsed(nd.text, st, mut out)
         }
-        return emit_plain_code_text(clean, st, mut out)
+        return emit_plain_code_text(nd.text, st, mut out)
     }
     let tag: str = if nd.kind == .Element { nd.text } else { "" }
     if tag == "figure" {
@@ -1678,13 +1694,15 @@ priv fn emit_markdown_node(
             if is_leaked_html_tag_text(nd.text) {
                 return
             }
-            let clean: str = strip_embedded_danger_tags(nd.text)
-            let t: str = collapse_ws(clean)
-            if !t.is_empty() {
-                out.push_str(t)
-                out.push_str(" ")
+            if nd.text.contains("<") {
+                let clean: str = strip_embedded_danger_tags(nd.text)
+                let t: str = collapse_ws(clean)
+                if !t.is_empty() {
+                    out.push_str(t)
+                    out.push_str(" ")
+                }
+                return
             }
-            return
         }
         let t: str = collapse_ws(nd.text)
         if !t.is_empty() {

@@ -1,0 +1,604 @@
+namespace setaccio_html
+
+@derive(Copy, Eq, Show)
+pub enum HtmlNodeKind {
+    Document
+    Element
+    Text
+}
+
+pub struct HtmlAttr {
+    pub name: str
+    pub value: str
+}
+
+pub struct HtmlNode {
+    pub kind: HtmlNodeKind
+    pub tag: str
+    pub text: str
+    pub attrs: Vec<HtmlAttr>
+    pub parent: u64
+    pub children: Vec<u64>
+    pub depth: u64
+}
+
+pub struct HtmlDom {
+    pub nodes: Vec<HtmlNode>
+}
+
+pub fn html_get_attr(node: HtmlNode, attr_name: str) -> Option<str> {
+    let i: u64 = 0
+    while i < node.attrs.len() {
+        if node.attrs[i].name == attr_name {
+            return .Some(node.attrs[i].value.clone())
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn html_has_attr(node: HtmlNode, attr_name: str) -> bool {
+    let i: u64 = 0
+    while i < node.attrs.len() {
+        if node.attrs[i].name == attr_name {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn is_void_tag(tag: str) -> bool {
+    tag == "area" || tag == "base" || tag == "br" || tag == "col"
+        || tag == "embed" || tag == "hr" || tag == "img" || tag == "input"
+        || tag == "link" || tag == "meta" || tag == "param" || tag == "source"
+        || tag == "track" || tag == "wbr"
+}
+
+priv fn is_raw_text_tag(tag: str) -> bool {
+    tag == "script" || tag == "style" || tag == "textarea" || tag == "title"
+}
+
+priv fn is_ws_byte(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 12u8
+}
+
+priv fn push_utf8_codepoint(mut out: std.bytes.Bytes, cp: u64) {
+    if cp == 0 || cp > 0x10FFFF {
+        return
+    }
+    if cp < 0x80 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800 {
+        out.push_byte((0xC0 | (cp >> 6)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else if cp < 0x10000 {
+        out.push_byte((0xE0 | (cp >> 12)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else {
+        out.push_byte((0xF0 | (cp >> 18)).to_u8())
+        out.push_byte((0x80 | ((cp >> 12) & 0x3F)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    }
+}
+
+priv fn parse_hex_u64(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 8 {
+        return .None
+    }
+    let acc: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        let d: u64 = if b >= '0' && b <= '9' {
+            (b - '0').to_u64()
+        } else if b >= 'a' && b <= 'f' {
+            (b - 'a' + 10).to_u64()
+        } else if b >= 'A' && b <= 'F' {
+            (b - 'A' + 10).to_u64()
+        } else {
+            return .None
+        }
+        acc = acc * 16 + d
+        i += 1
+    }
+    .Some(acc)
+}
+
+priv fn decode_named_entity_cp(ent: str) -> Option<u64> {
+    if ent.is_empty() {
+        return .None
+    }
+    let b0: u8 = ent.byte(0)
+    if b0 == 'A' {
+        if ent == "Agrave" { .Some(0x00C0) }
+        else if ent == "Aacute" { .Some(0x00C1) }
+        else if ent == "Auml" { .Some(0x00C4) }
+        else { .None }
+    } else if b0 == 'C' {
+        if ent == "Ccedil" { .Some(0x00C7) } else { .None }
+    } else if b0 == 'D' {
+        if ent == "Dagger" { .Some(0x2021) }
+        else if ent == "Delta" { .Some(0x0394) }
+        else { .None }
+    } else if b0 == 'E' {
+        if ent == "Egrave" { .Some(0x00C8) }
+        else if ent == "Eacute" { .Some(0x00C9) }
+        else { .None }
+    } else if b0 == 'I' {
+        if ent == "Igrave" { .Some(0x00CC) }
+        else if ent == "Iacute" { .Some(0x00CD) }
+        else { .None }
+    } else if b0 == 'N' {
+        if ent == "Ntilde" { .Some(0x00D1) } else { .None }
+    } else if b0 == 'O' {
+        if ent == "Ograve" { .Some(0x00D2) }
+        else if ent == "Oacute" { .Some(0x00D3) }
+        else if ent == "Ouml" { .Some(0x00D6) }
+        else if ent == "Omega" { .Some(0x03A9) }
+        else { .None }
+    } else if b0 == 'P' {
+        if ent == "Prime" { .Some(0x2033) } else { .None }
+    } else if b0 == 'U' {
+        if ent == "Ugrave" { .Some(0x00D9) }
+        else if ent == "Uacute" { .Some(0x00DA) }
+        else if ent == "Uuml" { .Some(0x00DC) }
+        else { .None }
+    } else if b0 == 'a' {
+        if ent == "amp" { .Some(0x0026) }
+        else if ent == "apos" { .Some(0x0027) }
+        else if ent == "approx" { .Some(0x2248) }
+        else if ent == "alpha" { .Some(0x03B1) }
+        else if ent == "agrave" { .Some(0x00E0) }
+        else if ent == "aacute" { .Some(0x00E1) }
+        else if ent == "acirc" { .Some(0x00E2) }
+        else if ent == "atilde" { .Some(0x00E3) }
+        else if ent == "auml" { .Some(0x00E4) }
+        else if ent == "aring" { .Some(0x00E5) }
+        else if ent == "aelig" { .Some(0x00E6) }
+        else { .None }
+    } else if b0 == 'b' {
+        if ent == "bull" { .Some(0x2022) }
+        else if ent == "bdquo" { .Some(0x201E) }
+        else if ent == "brvbar" { .Some(0x00A6) }
+        else if ent == "beta" { .Some(0x03B2) }
+        else { .None }
+    } else if b0 == 'c' {
+        if ent == "copy" { .Some(0x00A9) }
+        else if ent == "cent" { .Some(0x00A2) }
+        else if ent == "curren" { .Some(0x00A4) }
+        else if ent == "check" { .Some(0x2713) }
+        else if ent == "cross" { .Some(0x2717) }
+        else if ent == "ccedil" { .Some(0x00E7) }
+        else { .None }
+    } else if b0 == 'd' {
+        if ent == "deg" { .Some(0x00B0) }
+        else if ent == "dagger" { .Some(0x2020) }
+        else if ent == "divide" { .Some(0x00F7) }
+        else if ent == "darr" { .Some(0x2193) }
+        else if ent == "delta" { .Some(0x03B4) }
+        else { .None }
+    } else if b0 == 'e' {
+        if ent == "euro" { .Some(0x20AC) }
+        else if ent == "ensp" || ent == "emsp" { .Some(0x0020) }
+        else if ent == "egrave" { .Some(0x00E8) }
+        else if ent == "eacute" { .Some(0x00E9) }
+        else if ent == "ecirc" { .Some(0x00EA) }
+        else if ent == "euml" { .Some(0x00EB) }
+        else { .None }
+    } else if b0 == 'f' {
+        if ent == "frac12" { .Some(0x00BD) }
+        else if ent == "frac14" { .Some(0x00BC) }
+        else if ent == "frac34" { .Some(0x00BE) }
+        else { .None }
+    } else if b0 == 'g' {
+        if ent == "gt" { .Some(0x003E) }
+        else if ent == "ge" { .Some(0x2265) }
+        else if ent == "gamma" { .Some(0x03B3) }
+        else { .None }
+    } else if b0 == 'h' {
+        if ent == "hellip" { .Some(0x2026) }
+        else if ent == "harr" { .Some(0x2194) }
+        else if ent == "hArr" { .Some(0x21D4) }
+        else { .None }
+    } else if b0 == 'i' {
+        if ent == "iexcl" { .Some(0x00A1) }
+        else if ent == "iquest" { .Some(0x00BF) }
+        else if ent == "infin" { .Some(0x221E) }
+        else if ent == "igrave" { .Some(0x00EC) }
+        else if ent == "iacute" { .Some(0x00ED) }
+        else if ent == "icirc" { .Some(0x00EE) }
+        else if ent == "iuml" { .Some(0x00EF) }
+        else { .None }
+    } else if b0 == 'l' {
+        if ent == "lt" { .Some(0x003C) }
+        else if ent == "lsquo" { .Some(0x2018) }
+        else if ent == "ldquo" { .Some(0x201C) }
+        else if ent == "larr" { .Some(0x2190) }
+        else if ent == "lArr" { .Some(0x21D0) }
+        else if ent == "laquo" { .Some(0x00AB) }
+        else if ent == "lsaquo" { .Some(0x2039) }
+        else if ent == "le" { .Some(0x2264) }
+        else { .None }
+    } else if b0 == 'm' {
+        if ent == "mdash" { .Some(0x2014) }
+        else if ent == "minus" { .Some(0x2212) }
+        else if ent == "middot" { .Some(0x00B7) }
+        else if ent == "macr" { .Some(0x00AF) }
+        else if ent == "micro" { .Some(0x00B5) }
+        else { .None }
+    } else if b0 == 'n' {
+        if ent == "nbsp" { .Some(0x0020) }
+        else if ent == "ndash" { .Some(0x2013) }
+        else if ent == "not" { .Some(0x00AC) }
+        else if ent == "ne" { .Some(0x2260) }
+        else if ent == "ntilde" { .Some(0x00F1) }
+        else { .None }
+    } else if b0 == 'o' {
+        if ent == "ordf" { .Some(0x00AA) }
+        else if ent == "ordm" { .Some(0x00BA) }
+        else if ent == "omega" { .Some(0x03C9) }
+        else if ent == "ograve" { .Some(0x00F2) }
+        else if ent == "oacute" { .Some(0x00F3) }
+        else if ent == "ocirc" { .Some(0x00F4) }
+        else if ent == "otilde" { .Some(0x00F5) }
+        else if ent == "ouml" { .Some(0x00F6) }
+        else if ent == "oslash" { .Some(0x00F8) }
+        else { .None }
+    } else if b0 == 'p' {
+        if ent == "pound" { .Some(0x00A3) }
+        else if ent == "para" { .Some(0x00B6) }
+        else if ent == "permil" { .Some(0x2030) }
+        else if ent == "prime" { .Some(0x2032) }
+        else if ent == "plusmn" { .Some(0x00B1) }
+        else if ent == "prod" { .Some(0x220F) }
+        else if ent == "pi" { .Some(0x03C0) }
+        else { .None }
+    } else if b0 == 'q' {
+        if ent == "quot" { .Some(0x0022) } else { .None }
+    } else if b0 == 'r' {
+        if ent == "rsquo" { .Some(0x2019) }
+        else if ent == "rdquo" { .Some(0x201D) }
+        else if ent == "reg" { .Some(0x00AE) }
+        else if ent == "rarr" { .Some(0x2192) }
+        else if ent == "rArr" { .Some(0x21D2) }
+        else if ent == "raquo" { .Some(0x00BB) }
+        else if ent == "rsaquo" { .Some(0x203A) }
+        else if ent == "radic" { .Some(0x221A) }
+        else { .None }
+    } else if b0 == 's' {
+        if ent == "sdot" { .Some(0x22C5) }
+        else if ent == "sbquo" { .Some(0x201A) }
+        else if ent == "sect" { .Some(0x00A7) }
+        else if ent == "sup1" { .Some(0x00B9) }
+        else if ent == "sup2" { .Some(0x00B2) }
+        else if ent == "sup3" { .Some(0x00B3) }
+        else if ent == "sum" { .Some(0x2211) }
+        else if ent == "sigma" { .Some(0x03C3) }
+        else if ent == "szlig" { .Some(0x00DF) }
+        else { .None }
+    } else if b0 == 't' {
+        if ent == "trade" { .Some(0x2122) }
+        else if ent == "times" { .Some(0x00D7) }
+        else if ent == "thinsp" { .Some(0x0020) }
+        else { .None }
+    } else if b0 == 'u' {
+        if ent == "uarr" { .Some(0x2191) }
+        else if ent == "ugrave" { .Some(0x00F9) }
+        else if ent == "uacute" { .Some(0x00FA) }
+        else if ent == "ucirc" { .Some(0x00FB) }
+        else if ent == "uuml" { .Some(0x00FC) }
+        else { .None }
+    } else if b0 == 'y' {
+        if ent == "yen" { .Some(0x00A5) } else { .None }
+    } else {
+        .None
+    }
+}
+
+/// Decode common named & numeric HTML character entities deterministically.
+pub fn decode_html_entities(s: str) -> str {
+    if !s.contains("&") {
+        return s.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n: u64 = s.len()
+    let i: u64 = 0
+    while i < n {
+        if s.byte(i) == '&' {
+            let semi: u64 = i + 1
+            let limit: u64 = if i + 12 < n { i + 12 } else { n }
+            while semi < limit && s.byte(semi) != ';' && s.byte(semi) != '&' && !is_ws_byte(s.byte(semi)) {
+                semi += 1
+            }
+            if semi < n && s.byte(semi) == ';' && semi > i + 1 {
+                let ent: str = s[i + 1..semi]
+                let handled: bool = true
+                if ent.byte(0) == '#' {
+                    if ent == "#39" {
+                        out.push_byte('\'')
+                    } else if ent.starts_with("#x") || ent.starts_with("#X") {
+                        let hex_s: str = ent[2..ent.len()]
+                        if parse_hex_u64(hex_s) is .Some(cp) {
+                            push_utf8_codepoint(mut out, cp)
+                        } else {
+                            handled = false
+                        }
+                    } else {
+                        let dec_s: str = ent[1..ent.len()]
+                        let cp_opt: Option<u64> = try {
+                            .Some(std.num.parse_u64(dec_s)?)
+                        } catch {
+                            std.Malformed { .. } => .None
+                            std.Overflow => .None
+                        }
+                        if cp_opt is .Some(cp) {
+                            push_utf8_codepoint(mut out, cp)
+                        } else {
+                            handled = false
+                        }
+                    }
+                } else if ent == "shy" || ent == "zwnj" || ent == "zwj" {
+                    i = semi + 1
+                    continue
+                } else if decode_named_entity_cp(ent) is .Some(cp) {
+                    push_utf8_codepoint(mut out, cp)
+                } else {
+                    handled = false
+                }
+                if handled {
+                    i = semi + 1
+                    continue
+                }
+            }
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn find_close_raw_tag(html: str, start: u64, tag: str) -> u64 {
+    let n: u64 = html.len()
+    let i: u64 = start
+    let tlen: u64 = tag.len()
+    while i + tlen + 2 <= n {
+        let pos: u64 = html.find_from("</", i) catch { NotFound => n }
+        if pos >= n || pos + tlen + 2 > n {
+            return n
+        }
+        let cand_end: u64 = pos + 2 + tlen
+        let matched: bool = true
+        let p: u64 = 0
+        while p < tlen {
+            if to_lower_ascii(html.byte(pos + 2 + p)) != tag.byte(p) {
+                matched = false
+                break
+            }
+            p += 1
+        }
+        if matched && (cand_end == n || is_ws_byte(html.byte(cand_end)) || html.byte(cand_end) == '>') {
+            return pos
+        }
+        i = pos + 2
+    }
+    n
+}
+
+priv fn auto_close_implicit(mut stack: Vec<u64>, nodes: [HtmlNode], new_tag: str) {
+    if stack.len() <= 1 {
+        return
+    }
+    let top_idx: u64 = stack[stack.len() - 1]
+    let top_tag: str = nodes[top_idx].tag
+    if new_tag == "p" && top_tag == "p" {
+        let _ = stack.pop() catch { NotFound => 0 }
+    } else if new_tag == "li" && top_tag == "li" {
+        let _ = stack.pop() catch { NotFound => 0 }
+    } else if (new_tag == "td" || new_tag == "th") && (top_tag == "td" || top_tag == "th") {
+        let _ = stack.pop() catch { NotFound => 0 }
+    } else if new_tag == "tr" && (top_tag == "td" || top_tag == "th" || top_tag == "tr") {
+        while stack.len() > 1 {
+            let cur_t: str = nodes[stack[stack.len() - 1]].tag
+            if cur_t == "td" || cur_t == "th" || cur_t == "tr" {
+                let _ = stack.pop() catch { NotFound => 0 }
+            } else {
+                break
+            }
+        }
+    } else if (new_tag == "h1" || new_tag == "h2" || new_tag == "h3" || new_tag == "h4" || new_tag == "ul" || new_tag == "ol" || new_tag == "div" || new_tag == "table") && top_tag == "p" {
+        let _ = stack.pop() catch { NotFound => 0 }
+    }
+}
+
+/// Error-tolerant single-pass HTML5/quirks arena DOM parser (zero crashes on malformed markup).
+pub fn parse_html_dom(html: str) -> HtmlDom {
+    let nodes: Vec<HtmlNode> = Vec.with_capacity(256)
+    nodes.push(HtmlNode {
+        kind: .Document,
+        tag: "#document",
+        text: "",
+        attrs: [],
+        parent: 0,
+        children: [],
+        depth: 0,
+    })
+
+    let stack: Vec<u64> = []
+    stack.push(0)
+
+    let max_depth: u64 = 512
+    let max_close_scan: u64 = 48
+
+    let n: u64 = html.len()
+    let i: u64 = 0
+    while i < n {
+        if html.byte(i) == '<' {
+            // Comment <!-- ... --> (byte checks avoid UTF-8 slice boundary panics)
+            if i + 4 <= n && html.byte(i + 1) == '!' && html.byte(i + 2) == '-' && html.byte(i + 3) == '-' {
+                let end_c: u64 = html.find_from("-->", i + 4) catch { NotFound => n }
+                i = if end_c + 3 <= n { end_c + 3 } else { n }
+                continue
+            }
+            // Doctype / Processing Instruction <! ... > or <? ... >
+            if i + 1 < n && (html.byte(i + 1) == '!' || html.byte(i + 1) == '?') {
+                let gt: u64 = html.find_from(">", i + 2) catch { NotFound => n }
+                i = if gt < n { gt + 1 } else { n }
+                continue
+            }
+            // Closing tag </tag>
+            if i + 1 < n && html.byte(i + 1) == '/' {
+                let j: u64 = i + 2
+                while j < n && is_ws_byte(html.byte(j)) { j += 1 }
+                let t_st: u64 = j
+                while j < n && (is_ident_char(html.byte(j)) || html.byte(j) == '-') { j += 1 }
+                let close_tag: str = ascii_lower(html[t_st..j].clone())
+                let gt: u64 = html.find_from(">", j) catch { NotFound => n }
+                i = if gt < n { gt + 1 } else { n }
+                // Pop up to matching tag if present in top 48 stack frames (strict O(N) worst-case)
+                let min_k: u64 = if stack.len() > max_close_scan + 1 { stack.len() - max_close_scan } else { 1 }
+                let k: u64 = stack.len()
+                let match_pos: Option<u64> = .None
+                while k > min_k {
+                    k -= 1
+                    if nodes[stack[k]].tag == close_tag {
+                        match_pos = .Some(k)
+                        break
+                    }
+                }
+                if match_pos is .Some(mp) {
+                    while stack.len() > mp {
+                        let _ = stack.pop() catch { NotFound => 0 }
+                    }
+                }
+                continue
+            }
+            // Opening tag <tag attr="val" ...>
+            let j: u64 = i + 1
+            if j < n && is_ascii_alpha(html.byte(j)) {
+                let t_st: u64 = j
+                while j < n && (is_ident_char(html.byte(j)) || html.byte(j) == '-' || html.byte(j) == ':') {
+                    j += 1
+                }
+                let tag: str = ascii_lower(html[t_st..j].clone())
+                let attrs: Vec<HtmlAttr> = []
+                let self_closing: bool = false
+
+                while j < n {
+                    while j < n && is_ws_byte(html.byte(j)) { j += 1 }
+                    if j >= n { break }
+                    if html.byte(j) == '>' {
+                        j += 1
+                        break
+                    }
+                    if html.byte(j) == '/' && j + 1 < n && html.byte(j + 1) == '>' {
+                        self_closing = true
+                        j += 2
+                        break
+                    }
+                    let a_st: u64 = j
+                    while j < n && !is_ws_byte(html.byte(j)) && html.byte(j) != '=' && html.byte(j) != '>' && html.byte(j) != '/' {
+                        j += 1
+                    }
+                    let aname: str = ascii_lower(html[a_st..j].clone())
+                    while j < n && is_ws_byte(html.byte(j)) { j += 1 }
+                    let aval: str = ""
+                    if j < n && html.byte(j) == '=' {
+                        j += 1
+                        while j < n && is_ws_byte(html.byte(j)) { j += 1 }
+                        if j < n && (html.byte(j) == '"' || html.byte(j) == '\'') {
+                            let qch: u8 = html.byte(j)
+                            j += 1
+                            let v_st: u64 = j
+                            while j < n && html.byte(j) != qch { j += 1 }
+                            aval = decode_html_entities(html[v_st..j].clone())
+                            if j < n { j += 1 }
+                        } else {
+                            let v_st: u64 = j
+                            while j < n && !is_ws_byte(html.byte(j)) && html.byte(j) != '>' { j += 1 }
+                            aval = decode_html_entities(html[v_st..j].clone())
+                        }
+                    }
+                    if !aname.is_empty() {
+                        attrs.push(HtmlAttr { name: move aname, value: move aval })
+                    } else if j < n {
+                        j += 1
+                    }
+                }
+                i = j
+
+                auto_close_implicit(mut stack, nodes, tag)
+                let parent_idx: u64 = stack[stack.len() - 1]
+                let cur_depth: u64 = if stack.len() < max_depth { stack.len() } else { max_depth }
+                let new_idx: u64 = nodes.len()
+                nodes.push(HtmlNode {
+                    kind: .Element,
+                    tag: tag.clone(),
+                    text: "",
+                    attrs: move attrs,
+                    parent: parent_idx,
+                    children: [],
+                    depth: cur_depth,
+                })
+                nodes[parent_idx].children.push(new_idx)
+
+                if is_raw_text_tag(tag) && !self_closing {
+                    let close_pos: u64 = find_close_raw_tag(html, i, tag)
+                    if close_pos > i {
+                        let raw_txt: str = if tag == "title" {
+                            decode_html_entities(html[i..close_pos].clone())
+                        } else {
+                            html[i..close_pos].clone()
+                        }
+                        let t_idx: u64 = nodes.len()
+                        let raw_depth: u64 = if cur_depth < max_depth { cur_depth + 1 } else { max_depth }
+                        nodes.push(HtmlNode {
+                            kind: .Text,
+                            tag: "#text",
+                            text: move raw_txt,
+                            attrs: [],
+                            parent: new_idx,
+                            children: [],
+                            depth: raw_depth,
+                        })
+                        nodes[new_idx].children.push(t_idx)
+                    }
+                    if close_pos < n {
+                        let gt2: u64 = html.find_from(">", close_pos) catch { NotFound => n }
+                        i = if gt2 < n { gt2 + 1 } else { n }
+                    } else {
+                        i = n
+                    }
+                } else if !self_closing && !is_void_tag(tag) && stack.len() < max_depth {
+                    stack.push(new_idx)
+                }
+                continue
+            }
+        }
+
+        // Text node until next '<'
+        let txt_st: u64 = i
+        i += 1
+        while i < n && html.byte(i) != '<' {
+            i += 1
+        }
+        let raw_seg: str = html[txt_st..i].clone()
+        let decoded: str = decode_html_entities(raw_seg)
+        let parent_idx: u64 = stack[stack.len() - 1]
+        let t_idx: u64 = nodes.len()
+        nodes.push(HtmlNode {
+            kind: .Text,
+            tag: "#text",
+            text: move decoded,
+            attrs: [],
+            parent: parent_idx,
+            children: [],
+            depth: stack.len(),
+        })
+        nodes[parent_idx].children.push(t_idx)
+    }
+
+    HtmlDom { nodes: move nodes }
+}

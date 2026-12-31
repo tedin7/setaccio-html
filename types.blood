@@ -1,0 +1,87 @@
+namespace setaccio_html
+
+@derive(std.Json)
+pub struct HtmlLink {
+    pub text: str
+    pub href: str
+}
+
+@derive(std.Json)
+pub struct HtmlTable {
+    pub caption: str
+    pub headers: Vec<str>
+    pub rows: Vec<Vec<str>>
+}
+
+@derive(std.Json)
+pub struct HtmlMeta {
+    pub description: str
+    pub author: str
+    pub published: str
+    pub price: str
+}
+
+@derive(std.Json)
+pub struct HtmlResult {
+    pub mode: str
+    pub title: str
+    pub markdown: str
+    pub raw_bytes: u64
+    pub clean_bytes: u64
+    pub elapsed_us: u64
+    pub headings: Vec<str>
+    pub links: Vec<HtmlLink>
+    pub tables: Vec<HtmlTable>
+    pub meta: HtmlMeta
+}
+
+pub fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+pub fn is_ascii_lower(b: u8) -> bool {
+    b >= 'a' && b <= 'z'
+}
+
+pub fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+pub fn is_ident_char(b: u8) -> bool {
+    is_ascii_alpha(b) || is_ascii_digit(b) || b == '_'
+}
+
+pub fn to_lower_ascii(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        out.push_byte(to_lower_ascii(s.byte(i)))
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn bytes_to_str_safe(b: std.bytes.Bytes) -> str {
+    b.to_str() catch {
+        std.Malformed { at } => {
+            let v: [u8] = b.view_of()
+            let clean = std.bytes.Bytes.with_capacity(v.len())
+            let i: u64 = 0
+            while i < v.len() {
+                let c: u8 = v[i]
+                if c < 128u8 {
+                    clean.push_byte(c)
+                } else {
+                    clean.push_byte('?')
+                }
+                i += 1
+            }
+            let _ = at
+            clean.to_str() catch { std.Malformed { .. } => " " }
+        }
+    }
+}

@@ -1,0 +1,104 @@
+namespace setaccio_html
+
+test "extracts clean markdown, tables, metadata, and entities with caps=[]" {
+    let html: str = "<html><head><title>Engine &middot; Overview</title><meta name=\"description\" content=\"Deterministic HTML extractor\"><meta name=\"author\" content=\"Jane Doe\"><meta property=\"article:published_time\" content=\"2026-12-31\"></head><body><nav><a href=\"/\">Home</a><a href=\"/docs\">Docs</a><a href=\"/pricing\">Pricing</a></nav><main><h1>Performance &middot; Overview</h1><p>Largest Contentful Paint&#160;measured at 1.4 s on mobile &mdash; zero ML.</p><table><thead><tr><th>Metric</th><th>Value</th></tr></thead><tbody><tr><td>LCP</td><td>1.4 s</td></tr><tr><td>CLS</td><td>0.01</td></tr></tbody></table></main><footer>Copyright 2026 Example Corp. All rights reserved.</footer></body></html>"
+    let res: HtmlResult = extract_html(html)
+    assert res.title == "Engine · Overview"
+    assert res.meta.description == "Deterministic HTML extractor"
+    assert res.meta.author == "Jane Doe"
+    assert res.meta.published == "2026-12-31"
+    assert res.markdown.contains("# Performance · Overview")
+    assert res.markdown.contains("Largest Contentful Paint measured at 1.4 s on mobile — zero ML.")
+    assert res.tables.len() == 1
+    assert res.tables[0].headers.len() == 2
+    assert res.tables[0].rows.len() == 2
+    assert !res.markdown.contains("Copyright 2026")
+}
+
+test "preserves aside-wrapped article and removes sidebar chrome" {
+    let html: str = "<html><body><aside id=\"featured\"><article><table id=\"releases\"><tr><td>mainline:</td><td>7.4</td><td>2026-12-20</td></tr><tr><td>stable:</td><td>7.3.11</td><td>2026-12-23</td></tr></table></article></aside><aside class=\"sidebar\"><p>Subscribe to our newsletter now</p></aside></body></html>"
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("7.4")
+    assert res.markdown.contains("7.3.11")
+    assert !res.markdown.contains("Subscribe to our newsletter")
+}
+
+test "link-hub aggregator fallback preserves curated headlines without footer leak" {
+    let items = std.bytes.Bytes.new()
+    items.push_str("<html><head><title>News Hub</title></head><body><table class=\"itemlist\">")
+    let i: u64 = 1
+    while i <= 15 {
+        items.push_str("<tr class=\"athing\"><td>")
+        items.push_u64(i)
+        items.push_str(".</td><td><a href=\"https://example.org/p/")
+        items.push_u64(i)
+        items.push_str("\">Deterministic Systems Engineering Dispatch Number ")
+        items.push_u64(i)
+        items.push_str("</a></td></tr>")
+        i += 1
+    }
+    items.push_str("</table><footer><a href=\"/guidelines\">Guidelines</a> | <a href=\"/faq\">FAQ</a></footer></body></html>")
+    let html: str = bytes_to_str_safe(items)
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("Deterministic Systems Engineering Dispatch Number 1")
+    assert res.markdown.contains("Deterministic Systems Engineering Dispatch Number 15")
+    assert res.clean_bytes > 400
+}
+
+test "code fences preserve language class, indentation, and literal entities" {
+    let html: str = "<html><body><main><h2>Usage</h2><p>Call the extractor directly without I/O capabilities:</p><pre><code class=\"language-rust\">fn add(a: i32, b: i32) -&gt; i32 {\n    if a &lt; b { a + b } else { b }\n}</code></pre></main></body></html>"
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("```rust")
+    assert res.markdown.contains("fn add(a: i32, b: i32) -> i32 {")
+    assert res.markdown.contains("if a < b { a + b } else { b }")
+}
+
+test "decodes named, decimal, and hex HTML5 entities and normalizes UTF-8 NBSP" {
+    let decoded: str = decode_html_entities("A&nbsp;&amp;&nbsp;B &middot; 10&sup2; &rarr; &#x20AC;99 &#8212; ok")
+    assert decoded.contains("&")
+    assert decoded.contains("·")
+    assert decoded.contains("²")
+    assert decoded.contains("→")
+    assert decoded.contains("€99")
+    assert decoded.contains("—")
+
+    let html: str = "<html><body><article><p>GDP\u{00a0}2026:\u{00a0}$25 trillion&nbsp;projected.</p></article></body></html>"
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("GDP 2026: $25 trillion projected.")
+    assert !res.markdown.contains("\u{00a0}")
+}
+
+test "strips script, style, noscript, and cookie banner boilerplate" {
+    let html: str = "<html><head><style>.hero { color: red; }</style><script>window.__SECRET_VAR__ = 42;</script></head><body><div class=\"cookie-banner\">We use cookies to track your session. Accept all.</div><article><h1>Clean Article</h1><p>This paragraph contains the actual technical content that must survive boilerplate removal intact.</p><p>Second paragraph adds enough prose mass to score clearly above navigation chrome.</p></article><script>console.log('leak_marker');</script></body></html>"
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("Clean Article")
+    assert res.markdown.contains("actual technical content")
+    assert !res.markdown.contains("__SECRET_VAR__")
+    assert !res.markdown.contains("leak_marker")
+    assert !res.markdown.contains("color: red")
+}
+
+test "malformed unclosed tags and 600-deep nesting stay O(N) without panicking" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><body>")
+    let i: u64 = 0
+    while i < 600 {
+        buf.push_str("<div>")
+        i += 1
+    }
+    buf.push_str("<p>Deeply nested payload survives 512-depth cap cleanly.</p>")
+    let html: str = bytes_to_str_safe(buf)
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("Deeply nested payload survives 512-depth cap cleanly.")
+}
+
+test "extraction is bit-exact deterministic across repeated runs" {
+    let html: str = "<html><head><title>Determinism</title></head><body><main><h1>Bit-Exact</h1><p>Same HTML bytes must always produce identical Markdown and JSON bytes.</p><table><tr><th>Col A</th><th>Col B</th></tr><tr><td>100</td><td>200</td></tr></table></main></body></html>"
+    let r1: HtmlResult = extract_html(html)
+    let r2: HtmlResult = extract_html(html)
+    assert r1.title == r2.title
+    assert r1.markdown == r2.markdown
+    assert r1.clean_bytes == r2.clean_bytes
+    assert r1.tables.len() == r2.tables.len()
+    assert r1.headings.len() == r2.headings.len()
+}

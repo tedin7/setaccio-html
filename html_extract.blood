@@ -1,0 +1,1189 @@
+namespace setaccio_html
+
+@derive(Copy)
+priv struct TableWalkItem {
+    idx: u64
+    in_thead: bool
+}
+
+priv fn collapse_ws(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let prev_ws: bool = true
+    let i: u64 = 0
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            if !prev_ws {
+                out.push_byte(' ')
+                prev_ws = true
+            }
+            i += 1
+        } else if b == 0xC2u8 && i + 1 < s.len() && s.byte(i + 1) == 0xA0u8 {
+            if !prev_ws {
+                out.push_byte(' ')
+                prev_ws = true
+            }
+            i += 2
+        } else {
+            out.push_byte(b)
+            prev_ws = false
+            i += 1
+        }
+    }
+    let res: str = bytes_to_str_safe(out)
+    res.trim()
+}
+
+priv fn collect_plain_text(dom: HtmlDom, keep: [bool], idx: u64, br_as_nl: bool, mut out: std.bytes.Bytes) {
+    if !keep[idx] {
+        return
+    }
+    let nd: HtmlNode = dom.nodes[idx]
+    if nd.kind == .Text {
+        out.push_str(nd.text)
+        return
+    }
+    if nd.kind == .Element && nd.tag == "br" {
+        if br_as_nl {
+            out.push_byte('\n')
+        } else {
+            out.push_byte(' ')
+        }
+        return
+    }
+    let i: u64 = 0
+    while i < nd.children.len() {
+        collect_plain_text(dom, keep, nd.children[i], br_as_nl, mut out)
+        i += 1
+    }
+}
+
+priv fn collect_plain_text_unmasked(dom: HtmlDom, idx: u64, mut out: std.bytes.Bytes) {
+    let nd: HtmlNode = dom.nodes[idx]
+    if nd.kind == .Text {
+        out.push_str(nd.text)
+        return
+    }
+    let i: u64 = 0
+    while i < nd.children.len() {
+        collect_plain_text_unmasked(dom, nd.children[i], mut out)
+        i += 1
+    }
+}
+
+priv fn extract_node_text(dom: HtmlDom, keep: [bool], idx: u64) -> str {
+    let buf = std.bytes.Bytes.with_capacity(64)
+    collect_plain_text(dom, keep, idx, false, mut buf)
+    let raw: str = bytes_to_str_safe(buf)
+    collapse_ws(raw)
+}
+
+priv fn extract_node_text_unmasked(dom: HtmlDom, idx: u64) -> str {
+    let buf = std.bytes.Bytes.with_capacity(64)
+    collect_plain_text_unmasked(dom, idx, mut buf)
+    let raw: str = bytes_to_str_safe(buf)
+    collapse_ws(raw)
+}
+
+priv fn trim_code_blank_edges(s: str) -> str {
+    let n: u64 = s.len()
+    let st: u64 = 0
+    while st < n && (s.byte(st) == '\n' || s.byte(st) == '\r') {
+        st += 1
+    }
+    let en: u64 = n
+    while en > st && (s.byte(en - 1) == '\n' || s.byte(en - 1) == '\r') {
+        en -= 1
+    }
+    if st == 0 && en == n {
+        return s.clone()
+    }
+    s[st..en].clone()
+}
+
+priv fn extract_raw_pre_text(dom: HtmlDom, keep: [bool], idx: u64) -> str {
+    let buf = std.bytes.Bytes.with_capacity(128)
+    collect_plain_text(dom, keep, idx, true, mut buf)
+    let raw: str = bytes_to_str_safe(buf)
+    trim_code_blank_edges(raw)
+}
+
+priv fn is_valid_code_lang_char(b: u8) -> bool {
+    is_ascii_lower(b) || is_ascii_digit(b) || b == '+' || b == '#' || b == '-'
+}
+
+priv fn is_generic_code_class(lang: str) -> bool {
+    lang == "hljs" || lang == "code" || lang == "text-sm" || lang == "notranslate"
+}
+
+priv fn parse_code_lang_from_class(cls: str) -> str {
+    let n: u64 = cls.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && (cls.byte(i) == ' ' || cls.byte(i) == '\t' || cls.byte(i) == '\n' || cls.byte(i) == '\r') {
+            i += 1
+        }
+        let st: u64 = i
+        while i < n && cls.byte(i) != ' ' && cls.byte(i) != '\t' && cls.byte(i) != '\n' && cls.byte(i) != '\r' {
+            i += 1
+        }
+        if i > st {
+            let tok: str = ascii_lower(cls[st..i].clone())
+            let lang: str = if tok.starts_with("language-") {
+                tok[9..tok.len()].clone()
+            } else if tok.starts_with("lang-") {
+                tok[5..tok.len()].clone()
+            } else {
+                ""
+            }
+            if lang.len() >= 1 && lang.len() <= 20 && !is_generic_code_class(lang) {
+                let valid: bool = is_ascii_lower(lang.byte(0)) || is_ascii_digit(lang.byte(0))
+                let j: u64 = 1
+                while valid && j < lang.len() {
+                    if !is_valid_code_lang_char(lang.byte(j)) {
+                        valid = false
+                    }
+                    j += 1
+                }
+                if valid {
+                    return lang
+                }
+            }
+        }
+    }
+    ""
+}
+
+priv fn detect_pre_code_lang(dom: HtmlDom, keep: [bool], idx: u64) -> str {
+    let pre_nd: HtmlNode = dom.nodes[idx]
+    if html_get_attr(pre_nd, "class") is .Some(cls) {
+        let found: str = parse_code_lang_from_class(cls)
+        if !found.is_empty() {
+            return found
+        }
+    }
+    let ci: u64 = 0
+    while ci < pre_nd.children.len() {
+        let cidx: u64 = pre_nd.children[ci]
+        if keep[cidx] {
+            let cnd: HtmlNode = dom.nodes[cidx]
+            if cnd.kind == .Element && cnd.tag == "code" {
+                if html_get_attr(cnd, "class") is .Some(ccls) {
+                    let found: str = parse_code_lang_from_class(ccls)
+                    if !found.is_empty() {
+                        return found
+                    }
+                }
+            }
+        }
+        ci += 1
+    }
+    ""
+}
+
+priv fn is_price_skip_tag(tag: str) -> bool {
+    tag == "button" || tag == "script" || tag == "style" || tag == "svg"
+        || tag == "noscript" || tag == "select" || tag == "input"
+        || tag == "form" || tag == "textarea"
+}
+
+priv fn starts_with_currency(s: str) -> bool {
+    s.starts_with("$") || s.starts_with("€") || s.starts_with("£")
+}
+
+priv fn extract_price_text_bounded(dom: HtmlDom, idx: u64) -> str {
+    let buf = std.bytes.Bytes.with_capacity(32)
+    let stack: Vec<u64> = []
+    stack.push(idx)
+    let visited: u64 = 0
+    while stack.len() > 0 {
+        if visited >= 24 {
+            return ""
+        }
+        let cur: u64 = stack.pop() catch { NotFound => break }
+        visited += 1
+        let nd: HtmlNode = dom.nodes[cur]
+        if nd.kind == .Text {
+            if buf.len() + nd.text.len() > 128 {
+                return ""
+            }
+            buf.push_str(nd.text)
+        } else if nd.kind == .Element && !is_price_skip_tag(nd.tag) {
+            if nd.children.len() > 24 {
+                return ""
+            }
+            let k: u64 = nd.children.len()
+            while k > 0 {
+                k -= 1
+                stack.push(nd.children[k])
+            }
+        }
+    }
+    let raw: str = bytes_to_str_safe(buf)
+    collapse_ws(raw)
+}
+
+priv fn make_str_vec(n: u64) -> Vec<str> {
+    let v: Vec<str> = Vec.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        v.push("")
+        i += 1
+    }
+    v
+}
+
+priv fn parse_span_attr(node: HtmlNode, attr_name: str) -> u64 {
+    if html_get_attr(node, attr_name) is .Some(raw) {
+        let trimmed: str = raw.trim()
+        let v: u64 = std.num.parse_u64(trimmed) catch {
+            std.Malformed { .. } => 1
+            std.Overflow => 32
+        }
+        if v < 1 {
+            return 1
+        }
+        if v > 32 {
+            return 32
+        }
+        return v
+    }
+    1
+}
+
+priv fn scan_cell_link_text(dom: HtmlDom, keep: [bool], idx: u64, in_link: bool) -> (bool, bool) {
+    if !keep[idx] {
+        return (false, false)
+    }
+    let nd: HtmlNode = dom.nodes[idx]
+    if nd.kind == .Text {
+        let i: u64 = 0
+        while i < nd.text.len() {
+            let b: u8 = nd.text.byte(i)
+            if b != ' ' && b != '\t' && b != '\n' && b != '\r' {
+                if in_link {
+                    return (true, false)
+                }
+                return (false, true)
+            }
+            i += 1
+        }
+        return (false, false)
+    }
+    let next_in_link: bool = in_link || (nd.kind == .Element && nd.tag == "a")
+    let has_link: bool = false
+    let has_non_link: bool = false
+    let ci: u64 = 0
+    while ci < nd.children.len() {
+        let sub = scan_cell_link_text(dom, keep, nd.children[ci], next_in_link)
+        if sub.0 { has_link = true }
+        if sub.1 { has_non_link = true }
+        if has_link && has_non_link {
+            return (true, true)
+        }
+        ci += 1
+    }
+    (has_link, has_non_link)
+}
+
+priv fn is_pure_link_cell(dom: HtmlDom, keep: [bool], cell_idx: u64) -> bool {
+    let res = scan_cell_link_text(dom, keep, cell_idx, false)
+    res.0 && !res.1
+}
+
+priv fn push_md_table_cell(mut out: std.bytes.Bytes, cell: str) {
+    if !cell.contains("|") {
+        out.push_str(cell)
+        return
+    }
+    let i: u64 = 0
+    while i < cell.len() {
+        let b: u8 = cell.byte(i)
+        if b == '|' {
+            out.push_byte('\\')
+        }
+        out.push_byte(b)
+        i += 1
+    }
+}
+
+priv fn concat2(a: str, b: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(a.len() + b.len())
+    out.push_str(a)
+    out.push_str(b)
+    bytes_to_str_safe(out)
+}
+
+priv fn is_prefix_symbol_cell(s: str) -> bool {
+    s == "$" || s == "€" || s == "£" || s == "¥" || s == "("
+}
+
+priv fn is_suffix_symbol_cell(s: str) -> bool {
+    s == "%" || s == ")" || s == "bps" || s == "x"
+}
+
+priv fn str_has_ascii_digit(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        if is_ascii_digit(s.byte(i)) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn col_is_all_empty(
+    flat_cells: [str],
+    body_rows: [u64],
+    cap_cols: u64,
+    col: u64,
+    header: str,
+) -> bool {
+    if !header.is_empty() {
+        return false
+    }
+    let ri: u64 = 0
+    while ri < body_rows.len() {
+        if !flat_cells[body_rows[ri] * cap_cols + col].is_empty() {
+            return false
+        }
+        ri += 1
+    }
+    true
+}
+
+priv fn col_is_pure_prefix(
+    flat_cells: [str],
+    body_rows: [u64],
+    cap_cols: u64,
+    col: u64,
+) -> bool {
+    let nonempty: u64 = 0
+    let ri: u64 = 0
+    while ri < body_rows.len() {
+        let v: str = flat_cells[body_rows[ri] * cap_cols + col]
+        if !v.is_empty() {
+            if !is_prefix_symbol_cell(v) {
+                return false
+            }
+            nonempty += 1
+        }
+        ri += 1
+    }
+    nonempty >= 1
+}
+
+priv fn col_is_pure_suffix(
+    flat_cells: [str],
+    body_rows: [u64],
+    cap_cols: u64,
+    col: u64,
+) -> bool {
+    let nonempty: u64 = 0
+    let ri: u64 = 0
+    while ri < body_rows.len() {
+        let v: str = flat_cells[body_rows[ri] * cap_cols + col]
+        if !v.is_empty() {
+            if !is_suffix_symbol_cell(v) {
+                return false
+            }
+            nonempty += 1
+        }
+        ri += 1
+    }
+    nonempty >= 1
+}
+
+priv fn col_has_digit(
+    flat_cells: [str],
+    body_rows: [u64],
+    cap_cols: u64,
+    col: u64,
+) -> bool {
+    let ri: u64 = 0
+    while ri < body_rows.len() {
+        if str_has_ascii_digit(flat_cells[body_rows[ri] * cap_cols + col]) {
+            return true
+        }
+        ri += 1
+    }
+    false
+}
+
+/// HTML5 2D occupancy-grid table extractor supporting colspan/rowspan and layout-table filtering.
+priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<HtmlTable> {
+    let tnode: HtmlNode = dom.nodes[table_idx]
+    // Skip layout / presentation tables
+    if html_get_attr(tnode, "role") is .Some(rl) {
+        let rlow: str = ascii_lower(rl)
+        if rlow == "presentation" || rlow == "none" {
+            return .None
+        }
+    }
+
+    let caption: str = ""
+    let cap_cols: u64 = 8
+    let max_cols: u64 = 0
+    let grid_rows: u64 = 0
+    let real_rows: u64 = 0
+    let flat_cells: Vec<str> = []
+    let flat_occ: Vec<bool> = []
+    let is_hdr: Vec<bool> = []
+    let total_nonempty_cells: u64 = 0
+    let pure_link_cells: u64 = 0
+
+    let stack: Vec<TableWalkItem> = []
+    stack.push(TableWalkItem { idx: table_idx, in_thead: false })
+    while stack.len() > 0 {
+        let item: TableWalkItem = stack.pop() catch { NotFound => break }
+        let cur: u64 = item.idx
+        if !keep[cur] {
+            continue
+        }
+        let nd: HtmlNode = dom.nodes[cur]
+        // Do not descend into nested <table> elements so outer tables never steal inner rows
+        if nd.kind == .Element && nd.tag == "table" && cur != table_idx {
+            continue
+        }
+        if nd.kind == .Element && nd.tag == "caption" && caption.is_empty() {
+            caption = extract_node_text(dom, keep, cur)
+            continue
+        }
+        if nd.kind == .Element && nd.tag == "tr" {
+            let cell_idxs: Vec<u64> = []
+            let th_count: u64 = 0
+            let ci: u64 = 0
+            while ci < nd.children.len() {
+                let cidx: u64 = nd.children[ci]
+                if keep[cidx] {
+                    let cnd: HtmlNode = dom.nodes[cidx]
+                    if cnd.kind == .Element && (cnd.tag == "td" || cnd.tag == "th") {
+                        cell_idxs.push(cidx)
+                        if cnd.tag == "th" {
+                            th_count += 1
+                        }
+                    }
+                }
+                ci += 1
+            }
+            if cell_idxs.len() == 0 {
+                continue
+            }
+
+            let r: u64 = real_rows
+            let row_is_hdr: bool = item.in_thead || th_count == cell_idxs.len()
+
+            while grid_rows <= r {
+                let ei: u64 = 0
+                while ei < cap_cols {
+                    flat_cells.push("")
+                    flat_occ.push(false)
+                    ei += 1
+                }
+                is_hdr.push(false)
+                grid_rows += 1
+            }
+            is_hdr[r] = row_is_hdr
+
+            let c: u64 = 0
+            let ki: u64 = 0
+            while ki < cell_idxs.len() {
+                let cidx: u64 = cell_idxs[ki]
+                let cnode: HtmlNode = dom.nodes[cidx]
+                let cell_text: str = extract_node_text(dom, keep, cidx)
+                if !cell_text.is_empty() {
+                    total_nonempty_cells += 1
+                    if is_pure_link_cell(dom, keep, cidx) {
+                        pure_link_cells += 1
+                    }
+                }
+                let cs: u64 = parse_span_attr(cnode, "colspan")
+                let rs: u64 = parse_span_attr(cnode, "rowspan")
+
+                while c < cap_cols && flat_occ[r * cap_cols + c] {
+                    c += 1
+                }
+                if c >= 128 {
+                    ki += 1
+                    continue
+                }
+                if c + cs > 128 {
+                    cs = 128 - c
+                }
+
+                let needed_cols: u64 = c + cs
+                if needed_cols > cap_cols {
+                    let new_cap: u64 = cap_cols
+                    while new_cap < needed_cols {
+                        new_cap = new_cap * 2
+                    }
+                    if new_cap > 128 {
+                        new_cap = 128
+                    }
+                    let new_cells: Vec<str> = make_str_vec(grid_rows * new_cap)
+                    let new_occ: Vec<bool> = Vec.filled(grid_rows * new_cap, false)
+                    let er: u64 = 0
+                    while er < grid_rows {
+                        let ec: u64 = 0
+                        while ec < cap_cols {
+                            if flat_occ[er * cap_cols + ec] {
+                                let old_val: str = flat_cells[er * cap_cols + ec]
+                                new_occ[er * new_cap + ec] = true
+                                new_cells[er * new_cap + ec] = old_val.clone()
+                            }
+                            ec += 1
+                        }
+                        er += 1
+                    }
+                    flat_cells = move new_cells
+                    flat_occ = move new_occ
+                    cap_cols = new_cap
+                }
+                if needed_cols > max_cols {
+                    max_cols = needed_cols
+                }
+
+                let target_rows: u64 = r + rs
+                while grid_rows < target_rows {
+                    let ei: u64 = 0
+                    while ei < cap_cols {
+                        flat_cells.push("")
+                        flat_occ.push(false)
+                        ei += 1
+                    }
+                    is_hdr.push(false)
+                    grid_rows += 1
+                }
+
+                let rr: u64 = r
+                while rr < target_rows {
+                    let cc: u64 = c
+                    while cc < needed_cols {
+                        let slot: u64 = rr * cap_cols + cc
+                        if !flat_occ[slot] {
+                            flat_occ[slot] = true
+                            flat_cells[slot] = cell_text.clone()
+                        }
+                        cc += 1
+                    }
+                    rr += 1
+                }
+
+                c += cs
+                ki += 1
+            }
+            real_rows += 1
+        } else {
+            let next_in_thead: bool = if nd.kind == .Element && nd.tag == "thead" {
+                true
+            } else if nd.kind == .Element && (nd.tag == "tbody" || nd.tag == "tfoot") {
+                false
+            } else {
+                item.in_thead
+            }
+            // Push children in reverse so pop visits in document order
+            let k: u64 = nd.children.len()
+            while k > 0 {
+                k -= 1
+                stack.push(TableWalkItem { idx: nd.children[k], in_thead: next_in_thead })
+            }
+        }
+    }
+
+    if real_rows < 2 || max_cols < 2 {
+        return .None
+    }
+    // Skip navigation-link layout tables (>= 80% pure <a> cells)
+    if total_nonempty_cells > 0 && pure_link_cells * 5 >= total_nonempty_cells * 4 {
+        return .None
+    }
+
+    // Choose the bottom row of contiguous header rows at the top of the table
+    let last_hdr_row: u64 = 0
+    let has_hdr: bool = false
+    let hi_scan: u64 = 0
+    while hi_scan < real_rows && is_hdr[hi_scan] {
+        last_hdr_row = hi_scan
+        has_hdr = true
+        hi_scan += 1
+    }
+
+    let hdr_row_idx: u64 = if has_hdr { last_hdr_row } else { 0 }
+    let body_start: u64 = hdr_row_idx + 1
+
+    let headers: Vec<str> = Vec.with_capacity(max_cols)
+    let col: u64 = 0
+    while col < max_cols {
+        let hval: str = flat_cells[hdr_row_idx * cap_cols + col].clone()
+        if hval.is_empty() && has_hdr && hdr_row_idx > 0 {
+            let hr: u64 = hdr_row_idx
+            while hr > 0 {
+                hr -= 1
+                let above: str = flat_cells[hr * cap_cols + col]
+                if !above.is_empty() {
+                    hval = above.clone()
+                    break
+                }
+            }
+        }
+        headers.push(move hval)
+        col += 1
+    }
+
+    let body_row_indices: Vec<u64> = []
+    let br: u64 = body_start
+    while br < real_rows {
+        let has_any: bool = false
+        let bc: u64 = 0
+        while bc < max_cols {
+            if !flat_cells[br * cap_cols + bc].is_empty() {
+                has_any = true
+                break
+            }
+            bc += 1
+        }
+        if has_any {
+            body_row_indices.push(br)
+        }
+        br += 1
+    }
+
+    if body_row_indices.len() < 1 {
+        return .None
+    }
+
+    // DR #1 Mechanism B2: prune empty spacer columns and coalesce currency/suffix columns
+    let active_cols: Vec<u64> = Vec.with_capacity(max_cols)
+    let ac_init: u64 = 0
+    while ac_init < max_cols {
+        if !col_is_all_empty(flat_cells, body_row_indices, cap_cols, ac_init, headers[ac_init]) {
+            active_cols.push(ac_init)
+        }
+        ac_init += 1
+    }
+
+    if active_cols.len() < 2 {
+        return .None
+    }
+
+    let keep_col: Vec<bool> = Vec.filled(max_cols, true)
+    let did_coalesce: bool = false
+
+    // Pass 1 (right-to-left): coalesce pure currency / "(" prefix columns into the next numeric column
+    let pi: u64 = active_cols.len() - 1
+    let p_target: u64 = active_cols[pi]
+    while pi > 0 {
+        pi -= 1
+        let c: u64 = active_cols[pi]
+        let hdr_ok: bool = headers[c].is_empty() || headers[c] == headers[p_target]
+        if hdr_ok
+            && col_is_pure_prefix(flat_cells, body_row_indices, cap_cols, c)
+            && col_has_digit(flat_cells, body_row_indices, cap_cols, p_target)
+        {
+            let ri: u64 = 0
+            while ri < body_row_indices.len() {
+                let row_off: u64 = body_row_indices[ri] * cap_cols
+                let pval: str = flat_cells[row_off + c].clone()
+                let nval: str = flat_cells[row_off + p_target].clone()
+                if !pval.is_empty() && !nval.is_empty() {
+                    flat_cells[row_off + p_target] = concat2(pval, nval)
+                }
+                ri += 1
+            }
+            keep_col[c] = false
+            did_coalesce = true
+        } else {
+            p_target = c
+        }
+    }
+
+    let mid_cols: Vec<u64> = Vec.with_capacity(active_cols.len())
+    let mi: u64 = 0
+    while mi < active_cols.len() {
+        let c: u64 = active_cols[mi]
+        if keep_col[c] {
+            mid_cols.push(c)
+        }
+        mi += 1
+    }
+
+    // Pass 2 (left-to-right): coalesce pure suffix columns (%, ), bps, x) into the preceding numeric column
+    if mid_cols.len() >= 2 {
+        let s_target: u64 = mid_cols[0]
+        let si: u64 = 1
+        while si < mid_cols.len() {
+            let c: u64 = mid_cols[si]
+            let hdr_ok: bool = headers[c].is_empty() || headers[c] == headers[s_target]
+            if hdr_ok
+                && col_is_pure_suffix(flat_cells, body_row_indices, cap_cols, c)
+                && col_has_digit(flat_cells, body_row_indices, cap_cols, s_target)
+            {
+                let ri: u64 = 0
+                while ri < body_row_indices.len() {
+                    let row_off: u64 = body_row_indices[ri] * cap_cols
+                    let pval: str = flat_cells[row_off + s_target].clone()
+                    let sval: str = flat_cells[row_off + c].clone()
+                    if !pval.is_empty() && !sval.is_empty() {
+                        flat_cells[row_off + s_target] = concat2(pval, sval)
+                    }
+                    ri += 1
+                }
+                keep_col[c] = false
+                did_coalesce = true
+            } else {
+                s_target = c
+            }
+            si += 1
+        }
+    }
+
+    let final_cols: Vec<u64> = Vec.with_capacity(mid_cols.len())
+    let fi: u64 = 0
+    while fi < mid_cols.len() {
+        let c: u64 = mid_cols[fi]
+        if keep_col[c] {
+            final_cols.push(c)
+        }
+        fi += 1
+    }
+
+    if final_cols.len() < 1 || (final_cols.len() < 2 && !did_coalesce) {
+        return .None
+    }
+
+    let final_headers: Vec<str> = Vec.with_capacity(final_cols.len())
+    let fh_i: u64 = 0
+    while fh_i < final_cols.len() {
+        final_headers.push(headers[final_cols[fh_i]].clone())
+        fh_i += 1
+    }
+
+    let body_rows: Vec<Vec<str>> = Vec.with_capacity(body_row_indices.len())
+    let bri: u64 = 0
+    while bri < body_row_indices.len() {
+        let row_off: u64 = body_row_indices[bri] * cap_cols
+        let row_vec: Vec<str> = Vec.with_capacity(final_cols.len())
+        let fc_i: u64 = 0
+        while fc_i < final_cols.len() {
+            row_vec.push(flat_cells[row_off + final_cols[fc_i]].clone())
+            fc_i += 1
+        }
+        body_rows.push(move row_vec)
+        bri += 1
+    }
+
+    .Some(HtmlTable {
+        caption: move caption,
+        headers: move final_headers,
+        rows: move body_rows,
+    })
+}
+
+priv fn is_no_space_before_punct(b: u8) -> bool {
+    b == ',' || b == '.' || b == ';' || b == ':' || b == '!' || b == '?' || b == ')' || b == ']'
+}
+
+/// Single-pass O(N) Markdown normalizer: collapses 3+ newlines, cleans inline spacing, preserves fenced code verbatim.
+priv fn normalize_markdown(raw: str) -> str {
+    let n: u64 = raw.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    let nl_run: u64 = 0
+    let pending_space: bool = false
+    let started: bool = false
+    let at_line_start: bool = true
+    let in_fence: bool = false
+    let fence_len: u64 = 0
+
+    while i < n {
+        let b: u8 = raw.byte(i)
+
+        if at_line_start && b == '`' {
+            let ticks: u64 = 0
+            while i + ticks < n && raw.byte(i + ticks) == '`' {
+                ticks += 1
+            }
+            let is_closing: bool = in_fence && ticks >= fence_len && (i + ticks >= n || raw.byte(i + ticks) == '\n')
+            let is_opening: bool = !in_fence && ticks >= 3
+            if is_opening || is_closing {
+                let k: u64 = 0
+                while k < ticks {
+                    out.push_byte('`')
+                    k += 1
+                }
+                i += ticks
+                if in_fence {
+                    in_fence = false
+                    fence_len = 0
+                } else {
+                    in_fence = true
+                    fence_len = ticks
+                }
+                at_line_start = false
+                started = true
+                nl_run = 0
+                pending_space = false
+                continue
+            }
+        }
+
+        if in_fence {
+            out.push_byte(b)
+            if b == '\n' {
+                at_line_start = true
+                nl_run = 1
+            } else {
+                at_line_start = false
+                nl_run = 0
+            }
+            i += 1
+            continue
+        }
+
+        if b == '\r' {
+            if i + 1 < n && raw.byte(i + 1) == '\n' {
+                i += 1
+            }
+            pending_space = false
+            at_line_start = true
+            if started {
+                nl_run += 1
+                if nl_run <= 2 {
+                    out.push_byte('\n')
+                }
+            }
+            i += 1
+            continue
+        }
+
+        if b == '\n' {
+            pending_space = false
+            at_line_start = true
+            if started {
+                nl_run += 1
+                if nl_run <= 2 {
+                    out.push_byte('\n')
+                }
+            }
+            i += 1
+            continue
+        }
+
+        if b == ' ' || b == '\t' {
+            if started && !at_line_start {
+                pending_space = true
+            }
+            i += 1
+            continue
+        }
+
+        if b == 0xC2u8 && i + 1 < n && raw.byte(i + 1) == 0xA0u8 {
+            if started && !at_line_start {
+                pending_space = true
+            }
+            i += 2
+            continue
+        }
+
+        if pending_space {
+            if !is_no_space_before_punct(b) {
+                out.push_byte(' ')
+            }
+            pending_space = false
+        }
+        out.push_byte(b)
+        started = true
+        at_line_start = false
+        nl_run = 0
+        i += 1
+    }
+
+    let res: str = bytes_to_str_safe(out)
+    res.trim()
+}
+
+priv fn emit_markdown_node(
+    dom: HtmlDom,
+    keep: [bool],
+    idx: u64,
+    mut out: std.bytes.Bytes,
+    mut headings: Vec<str>,
+    mut links: Vec<HtmlLink>,
+    mut tables: Vec<HtmlTable>,
+) {
+    if !keep[idx] {
+        return
+    }
+    let nd: HtmlNode = dom.nodes[idx]
+    if nd.kind == .Text {
+        let t: str = collapse_ws(nd.text)
+        if !t.is_empty() {
+            out.push_str(t)
+            out.push_str(" ")
+        }
+        return
+    }
+    let tag: str = nd.tag
+    if tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" {
+        let txt: str = extract_node_text(dom, keep, idx)
+        if !txt.is_empty() {
+            headings.push(txt.clone())
+            out.push_str("\n\n")
+            if tag == "h1" { out.push_str("# ") }
+            else if tag == "h2" { out.push_str("## ") }
+            else if tag == "h3" { out.push_str("### ") }
+            else { out.push_str("#### ") }
+            out.push_str(txt)
+            out.push_str("\n\n")
+        }
+        return
+    }
+    if tag == "p" {
+        let txt: str = extract_node_text(dom, keep, idx)
+        if !txt.is_empty() {
+            out.push_str("\n\n")
+            out.push_str(txt)
+            out.push_str("\n\n")
+        }
+        return
+    }
+    if tag == "blockquote" {
+        let txt: str = extract_node_text(dom, keep, idx)
+        if !txt.is_empty() {
+            out.push_str("\n\n> ")
+            out.push_str(txt)
+            out.push_str("\n\n")
+        }
+        return
+    }
+    if tag == "pre" {
+        let code: str = extract_raw_pre_text(dom, keep, idx)
+        if !code.trim().is_empty() {
+            let lang: str = detect_pre_code_lang(dom, keep, idx)
+            let fence: str = if code.contains("```") { "````" } else { "```" }
+            out.push_str("\n\n")
+            out.push_str(fence)
+            if !lang.is_empty() {
+                out.push_str(lang)
+            }
+            out.push_str("\n")
+            out.push_str(code)
+            out.push_str("\n")
+            out.push_str(fence)
+            out.push_str("\n\n")
+        }
+        return
+    }
+    if tag == "li" {
+        let txt: str = extract_node_text(dom, keep, idx)
+        if !txt.is_empty() {
+            out.push_str("\n- ")
+            out.push_str(txt)
+        }
+        return
+    }
+    if tag == "table" {
+        if extract_table(dom, keep, idx) is .Some(tbl) {
+            out.push_str("\n\n")
+            if tbl.headers.len() > 0 {
+                out.push_str("| ")
+                let hi: u64 = 0
+                while hi < tbl.headers.len() {
+                    if hi > 0 { out.push_str(" | ") }
+                    push_md_table_cell(mut out, tbl.headers[hi])
+                    hi += 1
+                }
+                out.push_str(" |\n|")
+                let hi2: u64 = 0
+                while hi2 < tbl.headers.len() {
+                    out.push_str(" --- |")
+                    hi2 += 1
+                }
+                out.push_str("\n")
+            }
+            let ri: u64 = 0
+            while ri < tbl.rows.len() {
+                out.push_str("| ")
+                let ci: u64 = 0
+                while ci < tbl.rows[ri].len() {
+                    if ci > 0 { out.push_str(" | ") }
+                    push_md_table_cell(mut out, tbl.rows[ri][ci])
+                    ci += 1
+                }
+                out.push_str(" |\n")
+                ri += 1
+            }
+            out.push_str("\n")
+            tables.push(move tbl)
+            return
+        }
+    }
+    if tag == "tr" {
+        let before_len: u64 = out.len()
+        let ti: u64 = 0
+        while ti < nd.children.len() {
+            emit_markdown_node(dom, keep, nd.children[ti], mut out, mut headings, mut links, mut tables)
+            ti += 1
+        }
+        if out.len() > before_len {
+            out.push_byte('\n')
+        }
+        return
+    }
+    if tag == "a" {
+        let txt: str = extract_node_text(dom, keep, idx)
+        let href: str = html_get_attr(nd, "href") ?? ""
+        if !txt.is_empty() && !href.is_empty() {
+            links.push(HtmlLink { text: txt.clone(), href: href.clone() })
+        }
+        if !txt.is_empty() {
+            out.push_str(txt)
+            out.push_str(" ")
+        }
+        return
+    }
+
+    let i: u64 = 0
+    while i < nd.children.len() {
+        emit_markdown_node(dom, keep, nd.children[i], mut out, mut headings, mut links, mut tables)
+        i += 1
+    }
+}
+
+/// Extract clean Markdown, tables, headings, links, and metadata from raw HTML.
+pub fn extract_html(raw_html: str) -> HtmlResult {
+    let t0: u64 = std.perf.now_ns()
+    let dom: HtmlDom = parse_html_dom(raw_html)
+
+    // Extract title, description, author, published, and price in a single O(N) DOM pass
+    let title: str = ""
+    let desc: str = ""
+    let author: str = ""
+    let published: str = ""
+    let price: str = ""
+    let i: u64 = 0
+    while i < dom.nodes.len() {
+        let nd: HtmlNode = dom.nodes[i]
+        if nd.kind == .Element {
+            if nd.tag == "title" && title.is_empty() {
+                title = extract_node_text_unmasked(dom, i)
+            } else if nd.tag == "meta" {
+                if html_get_attr(nd, "name") is .Some(nm) {
+                    let nlow: str = ascii_lower(nm)
+                    if nlow == "description" && desc.is_empty() {
+                        desc = html_get_attr(nd, "content") ?? ""
+                    } else if nlow == "author" && author.is_empty() {
+                        let raw_a: str = html_get_attr(nd, "content") ?? ""
+                        let at: str = raw_a.trim()
+                        if !at.is_empty() {
+                            author = at.clone()
+                        }
+                    } else if nlow == "date" && published.is_empty() {
+                        let raw_d: str = html_get_attr(nd, "content") ?? ""
+                        let dt: str = raw_d.trim()
+                        if !dt.is_empty() {
+                            published = dt.clone()
+                        }
+                    }
+                }
+                if html_get_attr(nd, "property") is .Some(prop) {
+                    let plow: str = ascii_lower(prop)
+                    if plow == "article:author" && author.is_empty() {
+                        let raw_a: str = html_get_attr(nd, "content") ?? ""
+                        let at: str = raw_a.trim()
+                        if !at.is_empty() {
+                            author = at.clone()
+                        }
+                    } else if plow == "article:published_time" && published.is_empty() {
+                        let raw_d: str = html_get_attr(nd, "content") ?? ""
+                        let dt: str = raw_d.trim()
+                        if !dt.is_empty() {
+                            published = dt.clone()
+                        }
+                    } else if plow == "product:price:amount" && price.is_empty() {
+                        let raw_p: str = html_get_attr(nd, "content") ?? ""
+                        let pt: str = raw_p.trim()
+                        if !pt.is_empty() && pt.len() <= 24 {
+                            price = pt.clone()
+                        }
+                    }
+                }
+            } else if nd.tag == "time" && published.is_empty() {
+                if html_get_attr(nd, "datetime") is .Some(dt_attr) {
+                    let dtt: str = dt_attr.trim()
+                    if !dtt.is_empty() {
+                        published = dtt.clone()
+                    }
+                }
+            }
+
+            if price.is_empty() {
+                let is_itemprop_price: bool = if html_get_attr(nd, "itemprop") is .Some(ip) {
+                    ascii_lower(ip) == "price"
+                } else {
+                    false
+                }
+                if is_itemprop_price {
+                    if html_get_attr(nd, "content") is .Some(pc) {
+                        let pct: str = pc.trim()
+                        if !pct.is_empty() && pct.len() <= 24 {
+                            price = pct.clone()
+                        }
+                    }
+                    if price.is_empty() {
+                        let ptxt: str = extract_price_text_bounded(dom, i)
+                        if starts_with_currency(ptxt) && ptxt.len() <= 24 {
+                            price = ptxt
+                        }
+                    }
+                } else if html_get_attr(nd, "class") is .Some(cls) {
+                    if ascii_lower(cls).contains("price-box") {
+                        let ptxt: str = extract_price_text_bounded(dom, i)
+                        if starts_with_currency(ptxt) && ptxt.len() <= 24 {
+                            price = ptxt
+                        }
+                    }
+                }
+            }
+
+            if !title.is_empty() && !desc.is_empty() && !author.is_empty() && !published.is_empty() && !price.is_empty() {
+                break
+            }
+        }
+        i += 1
+    }
+
+    let sel = select_main_content(dom)
+    let root_idx: u64 = sel.0
+    let keep: Vec<bool> = sel.1
+
+    let md_buf = std.bytes.Bytes.with_capacity(raw_html.len() / 4 + 256)
+    let headings: Vec<str> = []
+    let links: Vec<HtmlLink> = []
+    let tables: Vec<HtmlTable> = []
+
+    emit_markdown_node(dom, keep, root_idx, mut md_buf, mut headings, mut links, mut tables)
+
+    let md_raw: str = bytes_to_str_safe(md_buf)
+    let md_clean: str = normalize_markdown(md_raw)
+    let elapsed_us: u64 = (std.perf.now_ns() - t0) / 1000
+
+    HtmlResult {
+        mode: "html",
+        title: move title,
+        markdown: md_clean.clone(),
+        raw_bytes: raw_html.len(),
+        clean_bytes: md_clean.len(),
+        elapsed_us: elapsed_us,
+        headings: move headings,
+        links: move links,
+        tables: move tables,
+        meta: HtmlMeta {
+            description: move desc,
+            author: move author,
+            published: move published,
+            price: move price,
+        },
+    }
+}

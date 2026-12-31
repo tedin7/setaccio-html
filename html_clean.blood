@@ -1919,7 +1919,28 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                         {
                             let anc_dens: f64 = node_text_density(total_chars[anc_cur], link_chars[anc_cur], tag_count[anc_cur])
                             if anc_dens >= dens * 0.72 {
-                                sem = 1.0
+                                let anc_is_article_wrap: bool = node_semantic_multiplier(anc_nd) >= 1.65
+                                if !anc_is_article_wrap {
+                                    let anc_prose_children: u64 = 0
+                                    let ai_c: u64 = 0
+                                    while ai_c < anc_nd.children.len() && anc_prose_children < 2 {
+                                        let c: u64 = anc_nd.children[ai_c]
+                                        if c < n && c > anc_cur && keep[c]
+                                            && p_count[c] >= 2
+                                            && total_chars[c] > link_chars[c]
+                                            && (total_chars[c] - link_chars[c]) >= 250
+                                        {
+                                            anc_prose_children += 1
+                                        }
+                                        ai_c += 1
+                                    }
+                                    if anc_prose_children >= 2 {
+                                        anc_is_article_wrap = true
+                                    }
+                                }
+                                if anc_is_article_wrap {
+                                    sem = 1.0
+                                }
                             }
                             break
                         }

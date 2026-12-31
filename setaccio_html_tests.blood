@@ -423,3 +423,38 @@ test "selects main-article-content over bloated sidebar and ticker wrapper" {
     assert !plain.contains("SIDEBAR_NOISE_ONE")
     assert !plain.contains("SIDEBAR_NOISE_TWO")
 }
+
+test "preserves multi-section article split across sibling post__content blocks" {
+    let html: str = "<html><body><div id=\"postBody\"><section><div class=\"post__content\"><p>Section one paragraph alpha introduces the deterministic parsing pipeline and bounded memory layout.</p><p>Section one paragraph beta explains how sibling content blocks retain full document ordering.</p></div></section><section><div class=\"post__content\"><p>Section two paragraph gamma continues the technical discussion across the second section boundary.</p><p>Section two paragraph delta confirms all four paragraphs survive both extraction modes intact.</p></div></section></div></body></html>"
+    let res: HtmlResult = extract_html(html)
+    let plain: str = extract_plain_text(html)
+    assert res.markdown.contains("Section one paragraph alpha")
+    assert res.markdown.contains("Section one paragraph beta")
+    assert res.markdown.contains("Section two paragraph gamma")
+    assert res.markdown.contains("Section two paragraph delta")
+    assert plain.contains("Section one paragraph alpha")
+    assert plain.contains("Section one paragraph beta")
+    assert plain.contains("Section two paragraph gamma")
+    assert plain.contains("Section two paragraph delta")
+}
+
+test "extract_plain_text skips photo figures and non-prose headers while keeping table figures" {
+    let html: str = "<html><body><article><header><h1>Headline Text</h1><div class=\"meta\"><time datetime=\"2026-12-31\">Dec 31, 2026</time></div></header><figure><img src=\"/a.jpg\"><div class=\"caption\">Photo credit agency</div></figure><p>First real article paragraph with substantive technical analysis.</p><p>Second real article paragraph confirming body survival.</p><figure><table><tr><th>Key</th><th>Val</th></tr><tr><td>Throughput</td><td>120 MiB/s</td></tr></table></figure></article></body></html>"
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("First real article paragraph with substantive technical analysis.")
+    assert plain.contains("Second real article paragraph confirming body survival.")
+    assert plain.contains("120 MiB/s")
+    assert !plain.contains("Photo credit agency")
+    assert !plain.contains("Headline Text")
+}
+
+test "prunes multi-link tag-list paragraph inside article" {
+    let html: str = "<html><body><article><p>First substantive prose paragraph about deterministic parsing and arena memory.</p><p>Second substantive prose paragraph validating constant memory ceilings.</p><p>Third substantive prose paragraph finishing the discussion cleanly.</p><p>Tags: <a href=\"/t/a\">Compilers</a>, <a href=\"/t/b\">Parsers</a>, <a href=\"/t/c\">Benchmarks</a></p></article></body></html>"
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("First substantive prose paragraph about deterministic parsing and arena memory.")
+    assert plain.contains("Second substantive prose paragraph validating constant memory ceilings.")
+    assert plain.contains("Third substantive prose paragraph finishing the discussion cleanly.")
+    assert !plain.contains("Compilers")
+    assert !plain.contains("Parsers")
+    assert !plain.contains("Benchmarks")
+}

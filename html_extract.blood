@@ -246,7 +246,7 @@ priv fn collect_plain_text(
         out.push_str(nd.text)
         return
     }
-    if nd.kind == .Element && nd.tag == "br" {
+    if nd.kind == .Element && nd.text == "br" {
         if br_as_nl {
             out.push_byte('\n')
         } else {
@@ -254,11 +254,11 @@ priv fn collect_plain_text(
         }
         return
     }
-    let next_in_code: bool = in_code || (nd.kind == .Element && (nd.tag == "code" || nd.tag == "pre"))
-    let i: u64 = 0
-    while i < nd.children.len() {
-        collect_plain_text(dom, keep, nd.children[i], br_as_nl, next_in_code, mut out)
-        i += 1
+    let next_in_code: bool = in_code || (nd.kind == .Element && (nd.text == "code" || nd.text == "pre"))
+    let ch: u64 = nd.first_child.to_u64()
+    while ch != 0 {
+        collect_plain_text(dom, keep, ch, br_as_nl, next_in_code, mut out)
+        ch = dom.nodes[ch].next_sibling.to_u64()
     }
 }
 
@@ -268,10 +268,10 @@ priv fn collect_plain_text_unmasked(dom: HtmlDom, idx: u64, mut out: std.bytes.B
         out.push_str(nd.text)
         return
     }
-    let i: u64 = 0
-    while i < nd.children.len() {
-        collect_plain_text_unmasked(dom, nd.children[i], mut out)
-        i += 1
+    let ch: u64 = nd.first_child.to_u64()
+    while ch != 0 {
+        collect_plain_text_unmasked(dom, ch, mut out)
+        ch = dom.nodes[ch].next_sibling.to_u64()
     }
 }
 
@@ -360,19 +360,18 @@ priv fn parse_code_lang_from_class(cls: str) -> str {
 
 priv fn detect_pre_code_lang(dom: HtmlDom, keep: [bool], idx: u64) -> str {
     let pre_nd: HtmlNode = dom.nodes[idx]
-    if html_get_attr(pre_nd, "class") is .Some(cls) {
+    if html_get_attr(dom, idx, "class") is .Some(cls) {
         let found: str = parse_code_lang_from_class(cls)
         if !found.is_empty() {
             return found
         }
     }
-    let ci: u64 = 0
-    while ci < pre_nd.children.len() {
-        let cidx: u64 = pre_nd.children[ci]
+    let cidx: u64 = pre_nd.first_child.to_u64()
+    while cidx != 0 {
         if keep[cidx] {
             let cnd: HtmlNode = dom.nodes[cidx]
-            if cnd.kind == .Element && cnd.tag == "code" {
-                if html_get_attr(cnd, "class") is .Some(ccls) {
+            if cnd.kind == .Element && cnd.text == "code" {
+                if html_get_attr(dom, cidx, "class") is .Some(ccls) {
                     let found: str = parse_code_lang_from_class(ccls)
                     if !found.is_empty() {
                         return found
@@ -380,7 +379,7 @@ priv fn detect_pre_code_lang(dom: HtmlDom, keep: [bool], idx: u64) -> str {
                 }
             }
         }
-        ci += 1
+        cidx = dom.nodes[cidx].next_sibling.to_u64()
     }
     ""
 }
@@ -398,6 +397,7 @@ priv fn starts_with_currency(s: str) -> bool {
 priv fn extract_price_text_bounded(dom: HtmlDom, idx: u64) -> str {
     let buf = std.bytes.Bytes.with_capacity(32)
     let stack: Vec<u64> = []
+    let tmp_ch: Vec<u64> = []
     stack.push(idx)
     let visited: u64 = 0
     while stack.len() > 0 {
@@ -412,14 +412,20 @@ priv fn extract_price_text_bounded(dom: HtmlDom, idx: u64) -> str {
                 return ""
             }
             buf.push_str(nd.text)
-        } else if nd.kind == .Element && !is_price_skip_tag(nd.tag) {
-            if nd.children.len() > 24 {
-                return ""
+        } else if nd.kind == .Element && !is_price_skip_tag(nd.text) {
+            tmp_ch.clear()
+            let ch: u64 = nd.first_child.to_u64()
+            while ch != 0 {
+                if tmp_ch.len() >= 24 {
+                    return ""
+                }
+                tmp_ch.push(ch)
+                ch = dom.nodes[ch].next_sibling.to_u64()
             }
-            let k: u64 = nd.children.len()
+            let k: u64 = tmp_ch.len()
             while k > 0 {
                 k -= 1
-                stack.push(nd.children[k])
+                stack.push(tmp_ch[k])
             }
         }
     }
@@ -437,8 +443,8 @@ priv fn make_str_vec(n: u64) -> Vec<str> {
     v
 }
 
-priv fn parse_span_attr(node: HtmlNode, attr_name: str) -> u64 {
-    if html_get_attr(node, attr_name) is .Some(raw) {
+priv fn parse_span_attr(dom: HtmlDom, node_idx: u64, attr_name: str) -> u64 {
+    if html_get_attr(dom, node_idx, attr_name) is .Some(raw) {
         let trimmed: str = raw.trim()
         let v: u64 = std.num.parse_u64(trimmed) catch {
             std.Malformed { .. } => 1
@@ -474,18 +480,18 @@ priv fn scan_cell_link_text(dom: HtmlDom, keep: [bool], idx: u64, in_link: bool)
         }
         return (false, false)
     }
-    let next_in_link: bool = in_link || (nd.kind == .Element && nd.tag == "a")
+    let next_in_link: bool = in_link || (nd.kind == .Element && nd.text == "a")
     let has_link: bool = false
     let has_non_link: bool = false
-    let ci: u64 = 0
-    while ci < nd.children.len() {
-        let sub = scan_cell_link_text(dom, keep, nd.children[ci], next_in_link)
+    let ch: u64 = nd.first_child.to_u64()
+    while ch != 0 {
+        let sub = scan_cell_link_text(dom, keep, ch, next_in_link)
         if sub.0 { has_link = true }
         if sub.1 { has_non_link = true }
         if has_link && has_non_link {
             return (true, true)
         }
-        ci += 1
+        ch = dom.nodes[ch].next_sibling.to_u64()
     }
     (has_link, has_non_link)
 }
@@ -619,10 +625,16 @@ priv fn scan_cell_structure(dom: HtmlDom, keep: [bool], cell_idx: u64, want_pros
     let has_block_prose: bool = false
     let root: HtmlNode = dom.nodes[cell_idx]
     let stack: Vec<u64> = []
-    let k: u64 = root.children.len()
+    let tmp_ch: Vec<u64> = []
+    let rch: u64 = root.first_child.to_u64()
+    while rch != 0 {
+        tmp_ch.push(rch)
+        rch = dom.nodes[rch].next_sibling.to_u64()
+    }
+    let k: u64 = tmp_ch.len()
     while k > 0 && stack.len() < 512 {
         k -= 1
-        stack.push(root.children[k])
+        stack.push(tmp_ch[k])
     }
     let visited: u64 = 0
     while stack.len() > 0 && visited < 512 {
@@ -635,7 +647,7 @@ priv fn scan_cell_structure(dom: HtmlDom, keep: [bool], cell_idx: u64, want_pros
         if nd.kind != .Element {
             continue
         }
-        let tag: str = nd.tag
+        let tag: str = nd.text
         if tag == "table" {
             return CellScan { has_nested_table: true, has_block_prose: has_block_prose }
         }
@@ -644,10 +656,16 @@ priv fn scan_cell_structure(dom: HtmlDom, keep: [bool], cell_idx: u64, want_pros
         {
             has_block_prose = true
         }
-        let ci: u64 = nd.children.len()
+        tmp_ch.clear()
+        let ch: u64 = nd.first_child.to_u64()
+        while ch != 0 {
+            tmp_ch.push(ch)
+            ch = dom.nodes[ch].next_sibling.to_u64()
+        }
+        let ci: u64 = tmp_ch.len()
         while ci > 0 && stack.len() < 512 {
             ci -= 1
-            stack.push(nd.children[ci])
+            stack.push(tmp_ch[ci])
         }
     }
     CellScan { has_nested_table: false, has_block_prose: has_block_prose }
@@ -655,9 +673,8 @@ priv fn scan_cell_structure(dom: HtmlDom, keep: [bool], cell_idx: u64, want_pros
 
 /// HTML5 2D occupancy-grid table extractor supporting colspan/rowspan and layout-table filtering.
 priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<HtmlTable> {
-    let tnode: HtmlNode = dom.nodes[table_idx]
     // Skip layout / presentation tables
-    if html_get_attr(tnode, "role") is .Some(rl) {
+    if html_get_attr(dom, table_idx, "role") is .Some(rl) {
         let rlow: str = ascii_lower(rl)
         if rlow == "presentation" || rlow == "none" {
             return .None
@@ -677,6 +694,7 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
     let max_cell_len: u64 = 0
 
     let stack: Vec<TableWalkItem> = []
+    let tmp_ch: Vec<u64> = []
     stack.push(TableWalkItem { idx: table_idx, in_thead: false })
     while stack.len() > 0 {
         let item: TableWalkItem = stack.pop() catch { NotFound => break }
@@ -686,29 +704,28 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
         }
         let nd: HtmlNode = dom.nodes[cur]
         // Reject outer layout tables containing any surviving nested <table> so caller recurses cleanly
-        if nd.kind == .Element && nd.tag == "table" && cur != table_idx {
+        if nd.kind == .Element && nd.text == "table" && cur != table_idx {
             return .None
         }
-        if nd.kind == .Element && nd.tag == "caption" && caption.is_empty() {
+        if nd.kind == .Element && nd.text == "caption" && caption.is_empty() {
             caption = extract_node_text(dom, keep, cur)
             continue
         }
-        if nd.kind == .Element && nd.tag == "tr" {
+        if nd.kind == .Element && nd.text == "tr" {
             let cell_idxs: Vec<u64> = []
             let th_count: u64 = 0
-            let ci: u64 = 0
-            while ci < nd.children.len() {
-                let cidx: u64 = nd.children[ci]
-                if keep[cidx] {
-                    let cnd: HtmlNode = dom.nodes[cidx]
-                    if cnd.kind == .Element && (cnd.tag == "td" || cnd.tag == "th") {
-                        cell_idxs.push(cidx)
-                        if cnd.tag == "th" {
+            let cidx_walk: u64 = nd.first_child.to_u64()
+            while cidx_walk != 0 {
+                if keep[cidx_walk] {
+                    let cnd: HtmlNode = dom.nodes[cidx_walk]
+                    if cnd.kind == .Element && (cnd.text == "td" || cnd.text == "th") {
+                        cell_idxs.push(cidx_walk)
+                        if cnd.text == "th" {
                             th_count += 1
                         }
                     }
                 }
-                ci += 1
+                cidx_walk = dom.nodes[cidx_walk].next_sibling.to_u64()
             }
             if cell_idxs.len() == 0 {
                 continue
@@ -733,8 +750,7 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
             let ki: u64 = 0
             while ki < cell_idxs.len() {
                 let cidx: u64 = cell_idxs[ki]
-                let cnode: HtmlNode = dom.nodes[cidx]
-                let is_td: bool = cnode.tag == "td"
+                let is_td: bool = dom.nodes[cidx].text == "td"
                 let scan: CellScan = scan_cell_structure(dom, keep, cidx, is_td)
                 if scan.has_nested_table {
                     return .None
@@ -752,8 +768,8 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
                         pure_link_cells += 1
                     }
                 }
-                let cs: u64 = parse_span_attr(cnode, "colspan")
-                let rs: u64 = parse_span_attr(cnode, "rowspan")
+                let cs: u64 = parse_span_attr(dom, cidx, "colspan")
+                let rs: u64 = parse_span_attr(dom, cidx, "rowspan")
 
                 while c < cap_cols && flat_occ[r * cap_cols + c] {
                     c += 1
@@ -832,18 +848,24 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
             }
             real_rows += 1
         } else {
-            let next_in_thead: bool = if nd.kind == .Element && nd.tag == "thead" {
+            let next_in_thead: bool = if nd.kind == .Element && nd.text == "thead" {
                 true
-            } else if nd.kind == .Element && (nd.tag == "tbody" || nd.tag == "tfoot") {
+            } else if nd.kind == .Element && (nd.text == "tbody" || nd.text == "tfoot") {
                 false
             } else {
                 item.in_thead
             }
             // Push children in reverse so pop visits in document order
-            let k: u64 = nd.children.len()
+            tmp_ch.clear()
+            let ch: u64 = nd.first_child.to_u64()
+            while ch != 0 {
+                tmp_ch.push(ch)
+                ch = dom.nodes[ch].next_sibling.to_u64()
+            }
+            let k: u64 = tmp_ch.len()
             while k > 0 {
                 k -= 1
-                stack.push(TableWalkItem { idx: nd.children[k], in_thead: next_in_thead })
+                stack.push(TableWalkItem { idx: tmp_ch[k], in_thead: next_in_thead })
             }
         }
     }
@@ -1180,16 +1202,16 @@ priv fn subtree_has_rich_figure_content_depth(dom: HtmlDom, keep: [bool], idx: u
     if nd.kind != .Element {
         return false
     }
-    let tag: str = nd.tag
+    let tag: str = nd.text
     if tag == "table" || tag == "pre" || tag == "blockquote" {
         return true
     }
-    let i: u64 = 0
-    while i < nd.children.len() {
-        if subtree_has_rich_figure_content_depth(dom, keep, nd.children[i], depth + 1) {
+    let ch: u64 = nd.first_child.to_u64()
+    while ch != 0 {
+        if subtree_has_rich_figure_content_depth(dom, keep, ch, depth + 1) {
             return true
         }
-        i += 1
+        ch = dom.nodes[ch].next_sibling.to_u64()
     }
     false
 }
@@ -1242,16 +1264,16 @@ priv fn count_node_non_ws_bounded(
     if nd.kind != .Element {
         return 0
     }
-    let next_in_code: bool = in_code || nd.tag == "code" || nd.tag == "pre"
+    let next_in_code: bool = in_code || nd.text == "code" || nd.text == "pre"
     let total: u64 = 0
-    let i: u64 = 0
-    while i < nd.children.len() {
-        let got: u64 = count_node_non_ws_bounded(dom, keep, nd.children[i], limit - total, depth + 1, next_in_code)
+    let ch: u64 = nd.first_child.to_u64()
+    while ch != 0 {
+        let got: u64 = count_node_non_ws_bounded(dom, keep, ch, limit - total, depth + 1, next_in_code)
         total += got
         if total >= limit {
             return total
         }
-        i += 1
+        ch = dom.nodes[ch].next_sibling.to_u64()
     }
     total
 }
@@ -1270,7 +1292,7 @@ priv fn header_scan_prose_depth(
     if nd.kind != .Element {
         return st
     }
-    let tag: str = nd.tag
+    let tag: str = nd.text
     if tag == "table" || tag == "pre" || tag == "blockquote" {
         return HeaderScan { p_count: st.p_count, found: true }
     }
@@ -1285,13 +1307,13 @@ priv fn header_scan_prose_depth(
         }
         cur = HeaderScan { p_count: next_p, found: false }
     }
-    let i: u64 = 0
-    while i < nd.children.len() {
-        cur = header_scan_prose_depth(dom, keep, nd.children[i], depth + 1, cur)
+    let ch: u64 = nd.first_child.to_u64()
+    while ch != 0 {
+        cur = header_scan_prose_depth(dom, keep, ch, depth + 1, cur)
         if cur.found {
             return cur
         }
-        i += 1
+        ch = dom.nodes[ch].next_sibling.to_u64()
     }
     cur
 }
@@ -1325,16 +1347,16 @@ priv fn emit_plain_text_node(
         }
         return emit_plain_text_collapsed(nd.text, st, mut out)
     }
-    let tag: str = nd.tag
+    let tag: str = if nd.kind == .Element { nd.text } else { "" }
     if tag == "figure" {
         if skip_figure && !subtree_has_rich_figure_content(dom, keep, idx) {
             return st
         }
         let cur: PlainState = emit_plain_nl(st, mut out)
-        let i: u64 = 0
-        while i < nd.children.len() {
-            cur = emit_plain_text_node(dom, keep, nd.children[i], skip_h1, skip_figure, in_code, cur, mut out)
-            i += 1
+        let ch: u64 = nd.first_child.to_u64()
+        while ch != 0 {
+            cur = emit_plain_text_node(dom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
+            ch = dom.nodes[ch].next_sibling.to_u64()
         }
         return emit_plain_nl(cur, mut out)
     }
@@ -1343,10 +1365,10 @@ priv fn emit_plain_text_node(
             return st
         }
         let cur: PlainState = emit_plain_nl(st, mut out)
-        let i: u64 = 0
-        while i < nd.children.len() {
-            cur = emit_plain_text_node(dom, keep, nd.children[i], skip_h1, skip_figure, in_code, cur, mut out)
-            i += 1
+        let ch: u64 = nd.first_child.to_u64()
+        while ch != 0 {
+            cur = emit_plain_text_node(dom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
+            ch = dom.nodes[ch].next_sibling.to_u64()
         }
         return emit_plain_nl(cur, mut out)
     }
@@ -1363,10 +1385,10 @@ priv fn emit_plain_text_node(
             return st
         }
         let cur: PlainState = emit_plain_nl(st, mut out)
-        let i: u64 = 0
-        while i < nd.children.len() {
-            cur = emit_plain_text_node(dom, keep, nd.children[i], skip_h1, skip_figure, in_code, cur, mut out)
-            i += 1
+        let ch: u64 = nd.first_child.to_u64()
+        while ch != 0 {
+            cur = emit_plain_text_node(dom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
+            ch = dom.nodes[ch].next_sibling.to_u64()
         }
         return emit_plain_nl(cur, mut out)
     }
@@ -1389,10 +1411,10 @@ priv fn emit_plain_text_node(
     if tag == "tr" || tag == "li" {
         let before: u64 = out.len()
         let cur: PlainState = st
-        let i: u64 = 0
-        while i < nd.children.len() {
-            cur = emit_plain_text_node(dom, keep, nd.children[i], skip_h1, skip_figure, in_code, cur, mut out)
-            i += 1
+        let ch: u64 = nd.first_child.to_u64()
+        while ch != 0 {
+            cur = emit_plain_text_node(dom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
+            ch = dom.nodes[ch].next_sibling.to_u64()
         }
         if out.len() > before {
             return emit_plain_nl(cur, mut out)
@@ -1408,20 +1430,20 @@ priv fn emit_plain_text_node(
     }
     if is_plain_block_tag(tag) {
         let cur: PlainState = emit_plain_nl(st, mut out)
-        let i: u64 = 0
-        while i < nd.children.len() {
-            cur = emit_plain_text_node(dom, keep, nd.children[i], skip_h1, skip_figure, in_code, cur, mut out)
-            i += 1
+        let ch: u64 = nd.first_child.to_u64()
+        while ch != 0 {
+            cur = emit_plain_text_node(dom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
+            ch = dom.nodes[ch].next_sibling.to_u64()
         }
         return emit_plain_nl(cur, mut out)
     }
 
     let next_in_code: bool = in_code || tag == "code"
     let cur: PlainState = st
-    let i: u64 = 0
-    while i < nd.children.len() {
-        cur = emit_plain_text_node(dom, keep, nd.children[i], skip_h1, skip_figure, next_in_code, cur, mut out)
-        i += 1
+    let ch: u64 = nd.first_child.to_u64()
+    while ch != 0 {
+        cur = emit_plain_text_node(dom, keep, ch, skip_h1, skip_figure, next_in_code, cur, mut out)
+        ch = dom.nodes[ch].next_sibling.to_u64()
     }
     cur
 }
@@ -1453,7 +1475,7 @@ priv fn emit_markdown_node(
         }
         return
     }
-    let tag: str = nd.tag
+    let tag: str = if nd.kind == .Element { nd.text } else { "" }
     if !include_h1 && tag == "h1" {
         return
     }
@@ -1556,10 +1578,10 @@ priv fn emit_markdown_node(
     }
     if tag == "tr" {
         let before_len: u64 = out.len()
-        let ti: u64 = 0
-        while ti < nd.children.len() {
-            emit_markdown_node(dom, keep, nd.children[ti], in_code, include_h1, include_figures, mut out, mut headings, mut links, mut tables)
-            ti += 1
+        let ch: u64 = nd.first_child.to_u64()
+        while ch != 0 {
+            emit_markdown_node(dom, keep, ch, in_code, include_h1, include_figures, mut out, mut headings, mut links, mut tables)
+            ch = dom.nodes[ch].next_sibling.to_u64()
         }
         if out.len() > before_len {
             out.push_byte('\n')
@@ -1568,7 +1590,7 @@ priv fn emit_markdown_node(
     }
     if tag == "a" {
         let txt: str = extract_node_text(dom, keep, idx)
-        let href: str = html_get_attr(nd, "href") ?? ""
+        let href: str = html_get_attr(dom, idx, "href") ?? ""
         if !txt.is_empty() && !href.is_empty() {
             links.push(HtmlLink { text: txt.clone(), href: href.clone() })
         }
@@ -1580,10 +1602,10 @@ priv fn emit_markdown_node(
     }
 
     let next_in_code: bool = in_code || tag == "code"
-    let i: u64 = 0
-    while i < nd.children.len() {
-        emit_markdown_node(dom, keep, nd.children[i], next_in_code, include_h1, include_figures, mut out, mut headings, mut links, mut tables)
-        i += 1
+    let ch: u64 = nd.first_child.to_u64()
+    while ch != 0 {
+        emit_markdown_node(dom, keep, ch, next_in_code, include_h1, include_figures, mut out, mut headings, mut links, mut tables)
+        ch = dom.nodes[ch].next_sibling.to_u64()
     }
 }
 
@@ -1652,51 +1674,52 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
     while i < dom.nodes.len() {
         let nd: HtmlNode = dom.nodes[i]
         if nd.kind == .Element {
-            if nd.tag == "title" && title.is_empty() {
+            let tag: str = nd.text
+            if tag == "title" && title.is_empty() {
                 title = extract_node_text_unmasked(dom, i)
-            } else if nd.tag == "meta" {
-                if html_get_attr(nd, "name") is .Some(nm) {
+            } else if tag == "meta" {
+                if html_get_attr(dom, i, "name") is .Some(nm) {
                     let nlow: str = ascii_lower(nm)
                     if nlow == "description" && desc.is_empty() {
-                        desc = html_get_attr(nd, "content") ?? ""
+                        desc = html_get_attr(dom, i, "content") ?? ""
                     } else if nlow == "author" && author.is_empty() {
-                        let raw_a: str = html_get_attr(nd, "content") ?? ""
+                        let raw_a: str = html_get_attr(dom, i, "content") ?? ""
                         let at: str = raw_a.trim()
                         if !at.is_empty() {
                             author = at.clone()
                         }
                     } else if nlow == "date" && published.is_empty() {
-                        let raw_d: str = html_get_attr(nd, "content") ?? ""
+                        let raw_d: str = html_get_attr(dom, i, "content") ?? ""
                         let dt: str = raw_d.trim()
                         if !dt.is_empty() {
                             published = dt.clone()
                         }
                     }
                 }
-                if html_get_attr(nd, "property") is .Some(prop) {
+                if html_get_attr(dom, i, "property") is .Some(prop) {
                     let plow: str = ascii_lower(prop)
                     if plow == "article:author" && author.is_empty() {
-                        let raw_a: str = html_get_attr(nd, "content") ?? ""
+                        let raw_a: str = html_get_attr(dom, i, "content") ?? ""
                         let at: str = raw_a.trim()
                         if !at.is_empty() {
                             author = at.clone()
                         }
                     } else if plow == "article:published_time" && published.is_empty() {
-                        let raw_d: str = html_get_attr(nd, "content") ?? ""
+                        let raw_d: str = html_get_attr(dom, i, "content") ?? ""
                         let dt: str = raw_d.trim()
                         if !dt.is_empty() {
                             published = dt.clone()
                         }
                     } else if plow == "product:price:amount" && price.is_empty() {
-                        let raw_p: str = html_get_attr(nd, "content") ?? ""
+                        let raw_p: str = html_get_attr(dom, i, "content") ?? ""
                         let pt: str = raw_p.trim()
                         if !pt.is_empty() && pt.len() <= 24 {
                             price = pt.clone()
                         }
                     }
                 }
-            } else if nd.tag == "time" && published.is_empty() {
-                if html_get_attr(nd, "datetime") is .Some(dt_attr) {
+            } else if tag == "time" && published.is_empty() {
+                if html_get_attr(dom, i, "datetime") is .Some(dt_attr) {
                     let dtt: str = dt_attr.trim()
                     if !dtt.is_empty() {
                         published = dtt.clone()
@@ -1705,13 +1728,13 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
             }
 
             if price.is_empty() {
-                let is_itemprop_price: bool = if html_get_attr(nd, "itemprop") is .Some(ip) {
+                let is_itemprop_price: bool = if html_get_attr(dom, i, "itemprop") is .Some(ip) {
                     ascii_lower(ip) == "price"
                 } else {
                     false
                 }
                 if is_itemprop_price {
-                    if html_get_attr(nd, "content") is .Some(pc) {
+                    if html_get_attr(dom, i, "content") is .Some(pc) {
                         let pct: str = pc.trim()
                         if !pct.is_empty() && pct.len() <= 24 {
                             price = pct.clone()
@@ -1723,7 +1746,7 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
                             price = ptxt
                         }
                     }
-                } else if html_get_attr(nd, "class") is .Some(cls) {
+                } else if html_get_attr(dom, i, "class") is .Some(cls) {
                     if ascii_lower(cls).contains("price-box") {
                         let ptxt: str = extract_price_text_bounded(dom, i)
                         if starts_with_currency(ptxt) && ptxt.len() <= 24 {

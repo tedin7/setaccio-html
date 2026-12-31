@@ -51,11 +51,11 @@ priv fn eq_strip_ws_lower(s: str, target_lower: str) -> bool {
 
 /// Internal prune check; `allow_aside` preserves `<aside>` wrappers that hold `<article>`/`<main>`,
 /// and `allow_form` preserves page-level ASP.NET WebForms `<form>` wrappers.
-priv fn is_pruned_element_inner(node: HtmlNode, allow_aside: bool, allow_form: bool) -> bool {
-    if node.kind != .Element {
+priv fn is_pruned_element_inner(dom: HtmlDom, nd: HtmlNode, allow_aside: bool, allow_form: bool) -> bool {
+    if nd.kind != .Element {
         return false
     }
-    let t: str = node.tag
+    let t: str = nd.text
     if t == "body" || t == "html" {
         return false
     }
@@ -69,17 +69,20 @@ priv fn is_pruned_element_inner(node: HtmlNode, allow_aside: bool, allow_form: b
     {
         return true
     }
-    let i: u64 = 0
-    while i < node.attrs.len() {
-        let an: str = node.attrs[i].name
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        let av: str = dom.attrs_pool[ai].value
         if an == "hidden" {
             return true
         } else if an == "aria-hidden" || an == "aria-modal" {
-            if eq_strip_ws_lower(node.attrs[i].value, "true") {
+            if eq_strip_ws_lower(av, "true") {
                 return true
             }
         } else if an == "role" {
-            let rlow: str = strip_ws_lower(node.attrs[i].value)
+            let rlow: str = strip_ws_lower(av)
             if rlow == "navigation" || rlow == "banner" || rlow == "contentinfo"
                 || rlow == "dialog" || rlow == "alertdialog" || rlow == "complementary"
                 || rlow == "search"
@@ -88,7 +91,7 @@ priv fn is_pruned_element_inner(node: HtmlNode, allow_aside: bool, allow_form: b
                 return true
             }
         } else if an == "style" {
-            let slow: str = strip_ws_lower(node.attrs[i].value)
+            let slow: str = strip_ws_lower(av)
             if slow.contains("display:none") || slow.contains("visibility:hidden")
                 || slow.contains("left:-9999") || slow.contains("top:-9999")
                 || slow.contains("text-indent:-9999") || slow.contains("clip:rect(0")
@@ -96,14 +99,17 @@ priv fn is_pruned_element_inner(node: HtmlNode, allow_aside: bool, allow_form: b
                 return true
             }
         }
-        i += 1
+        ai += 1
     }
     false
 }
 
 /// Check whether an element should be unconditionally pruned (scripts, styles, hidden, chrome).
-pub fn is_pruned_element(node: HtmlNode) -> bool {
-    is_pruned_element_inner(node, false, false)
+pub fn is_pruned_element(dom: HtmlDom, node_idx: u64) -> bool {
+    if node_idx >= dom.nodes.len() {
+        return false
+    }
+    is_pruned_element_inner(dom, dom.nodes[node_idx], false, false)
 }
 
 /// Elements whose descendants should not contribute to button/text/stat scans.
@@ -120,17 +126,19 @@ priv fn is_container_tag(tag: str) -> bool {
 }
 
 /// True when an element carries a layout/presentational ARIA role (`presentation` or `none`).
-priv fn is_layout_role(node: HtmlNode) -> bool {
-    if node.kind != .Element {
+priv fn is_layout_role(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.kind != .Element {
         return false
     }
-    let i: u64 = 0
-    while i < node.attrs.len() {
-        if node.attrs[i].name == "role" {
-            let rlow: str = strip_ws_lower(node.attrs[i].value)
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        if dom.attrs_pool[ai].name == "role" {
+            let rlow: str = strip_ws_lower(dom.attrs_pool[ai].value)
             return rlow == "presentation" || rlow == "none"
         }
-        i += 1
+        ai += 1
     }
     false
 }
@@ -141,14 +149,18 @@ priv fn is_main_candidate_tag(tag: str) -> bool {
 }
 
 /// Allow Pass 3 descent into main candidates and through layout tables (`table`/`tbody`/`tr`/`td`).
-priv fn is_layout_descent_child(cur_tag: str, ch_nd: HtmlNode) -> bool {
-    if is_main_candidate_tag(ch_nd.tag) {
+priv fn is_layout_descent_child(dom: HtmlDom, cur_tag: str, ch_nd: HtmlNode) -> bool {
+    if ch_nd.kind != .Element {
+        return false
+    }
+    let ch_tag: str = ch_nd.text
+    if is_main_candidate_tag(ch_tag) {
         return true
     }
-    if ch_nd.tag == "table" && is_layout_role(ch_nd) {
+    if ch_tag == "table" && is_layout_role(dom, ch_nd) {
         return true
     }
-    if ch_nd.tag == "tbody" || ch_nd.tag == "tr" || ch_nd.tag == "td" {
+    if ch_tag == "tbody" || ch_tag == "tr" || ch_tag == "td" {
         return cur_tag == "table" || cur_tag == "tbody" || cur_tag == "tr"
     }
     false
@@ -172,14 +184,16 @@ priv fn is_chrome_class_token(tok: str) -> bool {
         || tok == "screen-reader-text" || tok == "skip-link"
 }
 
-priv fn has_chrome_class_token(node: HtmlNode) -> bool {
-    if node.kind != .Element {
+priv fn has_chrome_class_token(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.kind != .Element {
         return false
     }
-    let ai: u64 = 0
-    while ai < node.attrs.len() {
-        if node.attrs[ai].name == "class" {
-            let cls: str = node.attrs[ai].value
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        if dom.attrs_pool[ai].name == "class" {
+            let cls: str = dom.attrs_pool[ai].value
             if cls.is_empty() {
                 return false
             }
@@ -316,21 +330,23 @@ priv fn str_boilerplate_level(raw: str) -> u64 {
     level
 }
 
-priv fn node_boilerplate_attr_level(node: HtmlNode) -> u64 {
-    if node.kind != .Element {
+priv fn node_boilerplate_attr_level(dom: HtmlDom, nd: HtmlNode) -> u64 {
+    if nd.kind != .Element {
         return 0
     }
     let best: u64 = 0
-    let i: u64 = 0
-    while i < node.attrs.len() {
-        let an: str = node.attrs[i].name
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
         if an == "data-ad" || an == "data-ad-slot"
             || an == "data-ad-client" || an == "data-sponsored"
         {
             return 2
         }
         if best < 2 && (an == "class" || an == "id" || an == "aria-label" || an == "data-testid") {
-            let lv: u64 = str_boilerplate_level(node.attrs[i].value)
+            let lv: u64 = str_boilerplate_level(dom.attrs_pool[ai].value)
             if lv >= 2 {
                 return 2
             }
@@ -338,7 +354,7 @@ priv fn node_boilerplate_attr_level(node: HtmlNode) -> u64 {
                 best = lv
             }
         }
-        i += 1
+        ai += 1
     }
     best
 }
@@ -437,20 +453,22 @@ priv fn low_heavy_boilerplate_match(low: str, comments_only: bool) -> bool {
     false
 }
 
-priv fn node_is_heavy_boilerplate_match(node: HtmlNode, comments_only: bool) -> bool {
-    if node.kind != .Element {
+priv fn node_is_heavy_boilerplate_match(dom: HtmlDom, nd: HtmlNode, comments_only: bool) -> bool {
+    if nd.kind != .Element {
         return false
     }
-    let i: u64 = 0
-    while i < node.attrs.len() {
-        let an: str = node.attrs[i].name
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
         if an == "class" || an == "id" || an == "aria-label" || an == "data-testid" {
-            let val: str = node.attrs[i].value
+            let val: str = dom.attrs_pool[ai].value
             if !val.is_empty() && low_heavy_boilerplate_match(normalize_attr_lower(val), comments_only) {
                 return true
             }
         }
-        i += 1
+        ai += 1
     }
     false
 }
@@ -459,19 +477,21 @@ priv fn node_is_heavy_boilerplate_match(node: HtmlNode, comments_only: bool) -> 
 /// multi-paragraph boilerplate sections; normalizes each candidate attribute at most once.
 /// Returns `2u8` for CMP consent modal, `1u8` for heavy boilerplate (when `check_heavy`
 /// is true), or `0u8` otherwise.
-priv fn node_match_cmp_or_heavy(node: HtmlNode, check_heavy: bool, comments_only: bool) -> u8 {
-    if node.kind != .Element {
+priv fn node_match_cmp_or_heavy(dom: HtmlDom, nd: HtmlNode, check_heavy: bool, comments_only: bool) -> u8 {
+    if nd.kind != .Element {
         return 0u8
     }
-    let is_div_or_sec: bool = node.tag == "div" || node.tag == "section"
+    let is_div_or_sec: bool = nd.text == "div" || nd.text == "section"
     let has_adv_id: bool = false
     let cls_has_adv_cue: bool = false
     let matched_heavy: bool = false
-    let i: u64 = 0
-    while i < node.attrs.len() {
-        let an: str = node.attrs[i].name
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
         if an == "class" || an == "id" || an == "aria-label" || an == "data-testid" {
-            let val: str = node.attrs[i].value
+            let val: str = dom.attrs_pool[ai].value
             if !val.is_empty() {
                 if an == "id" && is_div_or_sec && eq_strip_ws_lower(val, "advertising") {
                     has_adv_id = true
@@ -519,7 +539,7 @@ priv fn node_match_cmp_or_heavy(node: HtmlNode, check_heavy: bool, comments_only
                 }
             }
         }
-        i += 1
+        ai += 1
     }
     if has_adv_id && cls_has_adv_cue {
         2u8
@@ -531,8 +551,8 @@ priv fn node_match_cmp_or_heavy(node: HtmlNode, check_heavy: bool, comments_only
 }
 
 /// Detect unmistakable GDPR / IAB CMP consent & advertising-settings overlays (unbounded prune).
-priv fn is_cmp_consent_modal(node: HtmlNode) -> bool {
-    node_match_cmp_or_heavy(node, false, false) == 2u8
+priv fn is_cmp_consent_modal(dom: HtmlDom, nd: HtmlNode) -> bool {
+    node_match_cmp_or_heavy(dom, nd, false, false) == 2u8
 }
 
 /// Detect short metadata/dateline/photo-credit/tags cues in normalized `class` or `id`.
@@ -554,19 +574,21 @@ priv fn is_meta_credit_class(raw: str) -> bool {
         || low.contains("entry tags")
 }
 
-priv fn node_is_meta_credit(node: HtmlNode) -> bool {
-    if node.kind != .Element {
+priv fn node_is_meta_credit(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.kind != .Element {
         return false
     }
-    let i: u64 = 0
-    while i < node.attrs.len() {
-        let an: str = node.attrs[i].name
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
         if an == "class" || an == "id" {
-            if is_meta_credit_class(node.attrs[i].value) {
+            if is_meta_credit_class(dom.attrs_pool[ai].value) {
                 return true
             }
         }
-        i += 1
+        ai += 1
     }
     false
 }
@@ -661,6 +683,7 @@ priv fn collect_node_text_bounded(
     }
     let buf = std.bytes.Bytes.with_capacity(limit + 32)
     let stack: Vec<u64> = []
+    let tmp_ch: Vec<u64> = []
     let visited: u64 = 0
     let scanned: u64 = 0
     stack.push(start_idx)
@@ -681,19 +704,24 @@ priv fn collect_node_text_bounded(
                 buf.push_byte(' ')
             }
         } else {
+            tmp_ch.clear()
             let rem_chars: u64 = cur_chars
-            let k: u64 = nd.children.len()
-            while k > 0 && rem_chars > 0 && scanned < 512 {
-                k -= 1
+            let ch: u64 = nd.first_child.to_u64()
+            while ch != 0 && ch < n && rem_chars > 0 && scanned < 512 {
                 scanned += 1
-                let ch: u64 = nd.children[k]
                 if ch < nc && keep[ch] {
                     let ch_chars: u64 = stats[ch].total_chars.to_u64()
                     if ch_chars > 0 {
-                        stack.push(ch)
+                        tmp_ch.push(ch)
                         rem_chars = if rem_chars > ch_chars { rem_chars - ch_chars } else { 0 }
                     }
                 }
+                ch = dom.nodes[ch].next_sibling.to_u64()
+            }
+            let tk: u64 = tmp_ch.len()
+            while tk > 0 {
+                tk -= 1
+                stack.push(tmp_ch[tk])
             }
         }
     }
@@ -715,6 +743,7 @@ priv fn collect_node_text_bounded_u32(
     }
     let buf = std.bytes.Bytes.with_capacity(limit + 32)
     let stack: Vec<u64> = []
+    let tmp_ch: Vec<u64> = []
     let visited: u64 = 0
     let scanned: u64 = 0
     stack.push(start_idx)
@@ -735,19 +764,24 @@ priv fn collect_node_text_bounded_u32(
                 buf.push_byte(' ')
             }
         } else {
+            tmp_ch.clear()
             let rem_chars: u64 = cur_chars
-            let k: u64 = nd.children.len()
-            while k > 0 && rem_chars > 0 && scanned < 512 {
-                k -= 1
+            let ch: u64 = nd.first_child.to_u64()
+            while ch != 0 && ch < n && rem_chars > 0 && scanned < 512 {
                 scanned += 1
-                let ch: u64 = nd.children[k]
                 if ch < nc && keep[ch] {
                     let ch_chars: u64 = node_chars[ch].to_u64()
                     if ch_chars > 0 {
-                        stack.push(ch)
+                        tmp_ch.push(ch)
                         rem_chars = if rem_chars > ch_chars { rem_chars - ch_chars } else { 0 }
                     }
                 }
+                ch = dom.nodes[ch].next_sibling.to_u64()
+            }
+            let tk: u64 = tmp_ch.len()
+            while tk > 0 {
+                tk -= 1
+                stack.push(tmp_ch[tk])
             }
         }
     }
@@ -763,13 +797,13 @@ priv fn collect_direct_btn_text_bounded(dom: HtmlDom, flags: [u16], parent_idx: 
     }
     let pnd: HtmlNode = dom.nodes[parent_idx]
     let stack: Vec<u64> = []
+    let tmp_ch: Vec<u64> = []
     let visited: u64 = 0
     let scanned: u64 = 0
-    let ci: u64 = 0
-    while ci < pnd.children.len() && buf.len() < limit && visited < 64 && scanned < 256 {
+    let ch: u64 = pnd.first_child.to_u64()
+    while ch != 0 && ch < n && buf.len() < limit && visited < 64 && scanned < 256 {
         scanned += 1
-        let ch: u64 = pnd.children[ci]
-        if ch < n && (flags[ch] & (F_RAW_SKIP | F_IS_BTN)) == F_IS_BTN {
+        if (flags[ch] & (F_RAW_SKIP | F_IS_BTN)) == F_IS_BTN {
             stack.push(ch)
             while stack.len() > 0 && buf.len() < limit && visited < 64 && scanned < 256 {
                 let cur: u64 = stack.pop() catch { NotFound => break }
@@ -784,16 +818,22 @@ priv fn collect_direct_btn_text_bounded(dom: HtmlDom, flags: [u16], parent_idx: 
                         buf.push_byte(' ')
                     }
                 } else if nd.kind == .Element {
-                    let k: u64 = nd.children.len()
-                    while k > 0 && scanned < 256 {
-                        k -= 1
+                    tmp_ch.clear()
+                    let gc: u64 = nd.first_child.to_u64()
+                    while gc != 0 && gc < n && scanned < 256 {
                         scanned += 1
-                        stack.push(nd.children[k])
+                        tmp_ch.push(gc)
+                        gc = dom.nodes[gc].next_sibling.to_u64()
+                    }
+                    let tk: u64 = tmp_ch.len()
+                    while tk > 0 {
+                        tk -= 1
+                        stack.push(tmp_ch[tk])
                     }
                 }
             }
         }
-        ci += 1
+        ch = dom.nodes[ch].next_sibling.to_u64()
     }
     bytes_to_str_safe(buf)
 }
@@ -857,26 +897,29 @@ priv fn str_has_callout_utility(raw: str) -> bool {
     false
 }
 
-priv fn has_callout_utility_class(node: HtmlNode) -> bool {
-    if node.kind != .Element {
+priv fn has_callout_utility_class(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.kind != .Element {
         return false
     }
-    let i: u64 = 0
-    while i < node.attrs.len() {
-        let an: str = node.attrs[i].name
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
         if an == "class" || an == "id" {
-            if str_has_callout_utility(node.attrs[i].value) {
+            if str_has_callout_utility(dom.attrs_pool[ai].value) {
                 return true
             }
         }
-        i += 1
+        ai += 1
     }
     false
 }
 
 /// True when parent is a flat article prose container (>= 2 direct <p> and >= 1 direct <h1>/<h2>).
 priv fn is_article_flow_parent(dom: HtmlDom, keep: [bool], parent_idx: u64) -> bool {
-    if parent_idx >= dom.nodes.len() {
+    let n: u64 = dom.nodes.len()
+    if parent_idx >= n {
         return false
     }
     let pnd: HtmlNode = dom.nodes[parent_idx]
@@ -885,15 +928,16 @@ priv fn is_article_flow_parent(dom: HtmlDom, keep: [bool], parent_idx: u64) -> b
     }
     let direct_p: u64 = 0
     let direct_h: u64 = 0
-    let ci: u64 = 0
-    while ci < pnd.children.len() && ci < 256 {
-        let sib: u64 = pnd.children[ci]
-        if sib < dom.nodes.len() && keep[sib] {
+    let scanned: u64 = 0
+    let sib: u64 = pnd.first_child.to_u64()
+    while sib != 0 && sib < n && scanned < 256 {
+        scanned += 1
+        if keep[sib] {
             let snd: HtmlNode = dom.nodes[sib]
             if snd.kind == .Element {
-                if snd.tag == "p" {
+                if snd.text == "p" {
                     direct_p += 1
-                } else if snd.tag == "h1" || snd.tag == "h2" {
+                } else if snd.text == "h1" || snd.text == "h2" {
                     direct_h += 1
                 }
                 if direct_p >= 2 && direct_h >= 1 {
@@ -901,7 +945,7 @@ priv fn is_article_flow_parent(dom: HtmlDom, keep: [bool], parent_idx: u64) -> b
                 }
             }
         }
-        ci += 1
+        sib = dom.nodes[sib].next_sibling.to_u64()
     }
     direct_p >= 2 && direct_h >= 1
 }
@@ -920,25 +964,25 @@ priv fn is_whitespace_only(s: str) -> bool {
 
 /// True when a <div> wraps ONLY a single surviving <p> child (no headings/tables/code/lists/blockquote).
 priv fn is_single_p_wrapper(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
-    if idx >= dom.nodes.len() {
+    let n: u64 = dom.nodes.len()
+    if idx >= n {
         return false
     }
     let nd: HtmlNode = dom.nodes[idx]
-    if nd.kind != .Element || nd.tag != "div" {
+    if nd.kind != .Element || nd.text != "div" {
         return false
     }
     let p_children: u64 = 0
-    let ci: u64 = 0
-    while ci < nd.children.len() {
-        let ch: u64 = nd.children[ci]
-        if ch < dom.nodes.len() && keep[ch] {
+    let ch: u64 = nd.first_child.to_u64()
+    while ch != 0 && ch < n {
+        if keep[ch] {
             let cnd: HtmlNode = dom.nodes[ch]
             if cnd.kind == .Text {
                 if !is_whitespace_only(cnd.text) {
                     return false
                 }
             } else if cnd.kind == .Element {
-                if cnd.tag == "p" {
+                if cnd.text == "p" {
                     p_children += 1
                     if p_children > 1 {
                         return false
@@ -948,7 +992,7 @@ priv fn is_single_p_wrapper(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
                 }
             }
         }
-        ci += 1
+        ch = dom.nodes[ch].next_sibling.to_u64()
     }
     p_children == 1
 }
@@ -1148,17 +1192,19 @@ priv fn node_text_density(total_c: u64, link_c: u64, tags: u64) -> f64 {
 }
 
 /// True when an element carries semantic `itemprop="articleBody"` or `itemprop="mainEntityOfPage"`.
-priv fn is_article_body_attr(node: HtmlNode) -> bool {
-    if node.kind != .Element {
+priv fn is_article_body_attr(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.kind != .Element {
         return false
     }
-    let i: u64 = 0
-    while i < node.attrs.len() {
-        if node.attrs[i].name == "itemprop" {
-            let ilow: str = strip_ws_lower(node.attrs[i].value)
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        if dom.attrs_pool[ai].name == "itemprop" {
+            let ilow: str = strip_ws_lower(dom.attrs_pool[ai].value)
             return ilow == "articlebody" || ilow == "mainentityofpage"
         }
-        i += 1
+        ai += 1
     }
     false
 }
@@ -1184,38 +1230,44 @@ priv fn str_has_article_body_cue(raw: str) -> bool {
 }
 
 /// Semantic multiplier for Pass 3 root selection to prevent additive-parent `<body>` traps.
-priv fn node_semantic_multiplier(nd: HtmlNode) -> f64 {
+priv fn node_semantic_multiplier(dom: HtmlDom, nd: HtmlNode) -> f64 {
+    if nd.kind != .Element {
+        return 1.0
+    }
     let has_body_cue: bool = false
     let has_main_role: bool = false
-    let i: u64 = 0
-    while i < nd.attrs.len() {
-        let an: str = nd.attrs[i].name
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        let av: str = dom.attrs_pool[ai].value
         if an == "itemprop" {
-            let ilow: str = strip_ws_lower(nd.attrs[i].value)
+            let ilow: str = strip_ws_lower(av)
             if ilow == "articlebody" || ilow == "mainentityofpage" {
                 return 3.8
             }
         } else if an == "class" || an == "id" {
-            if !has_body_cue && str_has_article_body_cue(nd.attrs[i].value) {
+            if !has_body_cue && str_has_article_body_cue(av) {
                 has_body_cue = true
             }
         } else if an == "role" {
             if !has_main_role {
-                let rlow: str = strip_ws_lower(nd.attrs[i].value)
+                let rlow: str = strip_ws_lower(av)
                 if rlow == "main" || rlow == "article" {
                     has_main_role = true
                 }
             }
         }
-        i += 1
+        ai += 1
     }
     if has_body_cue {
         return 2.8
     }
-    if nd.tag == "article" || nd.tag == "main" || has_main_role {
+    if nd.text == "article" || nd.text == "main" || has_main_role {
         return 1.65
     }
-    if nd.tag == "body" {
+    if nd.text == "body" {
         return 0.50
     }
     1.0
@@ -1313,25 +1365,27 @@ priv fn is_trailing_blurb_text(low_t: str) -> bool {
 /// Compute a compact structural tag signature for a surviving child element:
 /// "tag>c1,c2,..." using up to 6 surviving direct element child tags.
 priv fn child_struct_sig(dom: HtmlDom, keep: [bool], idx: u64) -> str {
+    let n: u64 = dom.nodes.len()
     let nd: HtmlNode = dom.nodes[idx]
     let buf = std.bytes.Bytes.with_capacity(48)
-    buf.push_str(nd.tag)
+    if nd.kind == .Element {
+        buf.push_str(nd.text)
+    }
     buf.push_byte('>')
     let added: u64 = 0
-    let ci: u64 = 0
-    while ci < nd.children.len() && added < 6 {
-        let gc: u64 = nd.children[ci]
-        if gc < dom.nodes.len() && keep[gc] {
+    let gc: u64 = nd.first_child.to_u64()
+    while gc != 0 && gc < n && added < 6 {
+        if keep[gc] {
             let gnd: HtmlNode = dom.nodes[gc]
             if gnd.kind == .Element {
                 if added > 0 {
                     buf.push_byte(',')
                 }
-                buf.push_str(gnd.tag)
+                buf.push_str(gnd.text)
                 added += 1
             }
         }
-        ci += 1
+        gc = dom.nodes[gc].next_sibling.to_u64()
     }
     bytes_to_str_safe(buf)
 }
@@ -1344,10 +1398,11 @@ priv fn has_repeated_link_cards(dom: HtmlDom, keep: [bool], stats: [NodeStats], 
     let sigs: Vec<str> = []
     let counts: Vec<u64> = []
     let n: u64 = dom.nodes.len()
-    let ci: u64 = 0
-    while ci < pnd.children.len() && ci < 256 {
-        let ch: u64 = pnd.children[ci]
-        if ch < n && ch > parent_idx && keep[ch] {
+    let scanned: u64 = 0
+    let ch: u64 = pnd.first_child.to_u64()
+    while ch != 0 && ch < n && scanned < 256 {
+        scanned += 1
+        if ch > parent_idx && keep[ch] {
             let cnd: HtmlNode = dom.nodes[ch]
             if cnd.kind == .Element && stats[ch].link_count >= 1u16 {
                 let sig: str = child_struct_sig(dom, keep, ch)
@@ -1371,7 +1426,7 @@ priv fn has_repeated_link_cards(dom: HtmlDom, keep: [bool], stats: [NodeStats], 
                 }
             }
         }
-        ci += 1
+        ch = dom.nodes[ch].next_sibling.to_u64()
     }
     false
 }
@@ -1384,6 +1439,7 @@ priv fn count_surviving_chars(dom: HtmlDom, keep: [bool], start_idx: u64) -> u64
     }
     let total: u64 = 0
     let stack: Vec<u64> = []
+    let tmp_ch: Vec<u64> = []
     stack.push(start_idx)
     while stack.len() > 0 {
         let cur: u64 = stack.pop() catch { NotFound => break }
@@ -1394,10 +1450,16 @@ priv fn count_surviving_chars(dom: HtmlDom, keep: [bool], start_idx: u64) -> u64
         if nd.kind == .Text {
             total += count_non_ws_and_punct(nd.text).0
         } else {
-            let k: u64 = nd.children.len()
-            while k > 0 {
-                k -= 1
-                stack.push(nd.children[k])
+            tmp_ch.clear()
+            let ch: u64 = nd.first_child.to_u64()
+            while ch != 0 && ch < n {
+                tmp_ch.push(ch)
+                ch = dom.nodes[ch].next_sibling.to_u64()
+            }
+            let tk: u64 = tmp_ch.len()
+            while tk > 0 {
+                tk -= 1
+                stack.push(tmp_ch[tk])
             }
         }
     }
@@ -1447,16 +1509,15 @@ priv fn run_link_hub_fallback(
         } else {
             let tc: u32 = 0u32
             let h1c: u16 = 0u16
-            let k: u64 = 0
-            while k < nd.children.len() {
-                let ch: u64 = nd.children[k]
-                if ch < n && ch > b1 && hub_keep[ch] {
+            let ch: u64 = nd.first_child.to_u64()
+            while ch != 0 && ch < n {
+                if ch > b1 && hub_keep[ch] {
                     tc = sat_add_u32(tc, hub_chars[ch])
                     h1c = sat_add_u16(h1c, hub_h1[ch])
                 }
-                k += 1
+                ch = dom.nodes[ch].next_sibling.to_u64()
             }
-            if nd.kind == .Element && nd.tag == "h1" {
+            if nd.kind == .Element && nd.text == "h1" {
                 h1c = sat_add_u16(h1c, 1u16)
             }
             hub_chars[b1] = tc
@@ -1474,15 +1535,15 @@ priv fn run_link_hub_fallback(
                 let hc: u64 = hub_chars[p1].to_u64()
                 let hh1: u16 = hub_h1[p1]
                 let prune_hub: bool = false
-                if hh1 == 0u16 && is_cmp_consent_modal(nd) {
+                if hh1 == 0u16 && is_cmp_consent_modal(dom, nd) {
                     prune_hub = true
                 } else if hh1 == 0u16 && hc < half_raw
-                    && (node_boilerplate_attr_level(nd) >= 2 || has_chrome_class_token(nd))
+                    && (node_boilerplate_attr_level(dom, nd) >= 2 || has_chrome_class_token(dom, nd))
                 {
                     prune_hub = true
-                } else if nd.tag == "header" && (hh1 == 0u16 || hc < 160) {
+                } else if nd.text == "header" && (hh1 == 0u16 || hc < 160) {
                     prune_hub = true
-                } else if hh1 == 0u16 && hc > 0 && hc < 180 && is_hub_small_text_tag(nd.tag) {
+                } else if hh1 == 0u16 && hc > 0 && hc < 180 && is_hub_small_text_tag(nd.text) {
                     let low_txt: str = ascii_lower(collect_node_text_bounded_u32(dom, hub_keep, hub_chars, p1, 240))
                     if has_strong_boilerplate_text(low_txt)
                         || has_disclosure_boilerplate_text(low_txt)
@@ -1503,7 +1564,7 @@ priv fn run_link_hub_fallback(
     // Propagate hub_keep=false top-down to descendants
     let p2: u64 = 0
     while p2 < n {
-        let par: u64 = dom.nodes[p2].parent
+        let par: u64 = dom.nodes[p2].parent.to_u64()
         if p2 > 0 && par < p2 && !hub_keep[par] {
             hub_keep[p2] = false
         }
@@ -1527,18 +1588,17 @@ priv fn run_link_hub_fallback(
         } else {
             let tc: u32 = 0u32
             let tags: u32 = if nd.kind == .Element { 1u32 } else { 0u32 }
-            let k: u64 = 0
-            while k < nd.children.len() {
-                let ch: u64 = nd.children[k]
-                if ch < n && ch > b2 && hub_keep[ch] {
+            let ch: u64 = nd.first_child.to_u64()
+            while ch != 0 && ch < n {
+                if ch > b2 && hub_keep[ch] {
                     tc = sat_add_u32(tc, hub_chars[ch])
                     tags = sat_add_u32(tags, hub_tags[ch])
                 }
-                k += 1
+                ch = dom.nodes[ch].next_sibling.to_u64()
             }
             hub_chars[b2] = tc
             hub_tags[b2] = tags
-            if nd.kind == .Element && nd.tag == "body" {
+            if nd.kind == .Element && nd.text == "body" {
                 if !has_body || b2 < body_idx {
                     body_idx = b2
                     has_body = true
@@ -1569,7 +1629,7 @@ priv fn run_link_hub_fallback(
             if nd.kind == .Element {
                 let hc: u64 = hub_chars[r].to_u64()
                 let ht: u64 = hub_tags[r].to_u64()
-                if nd.tag == "main" && hc >= 150 && hc * 100 >= body_chars * 25 {
+                if nd.text == "main" && hc >= 150 && hc * 100 >= body_chars * 25 {
                     if !best_main_found || hc > best_main_chars
                         || (hc == best_main_chars && ht < best_main_tags)
                         || (hc == best_main_chars && ht == best_main_tags && r > best_main_idx)
@@ -1579,7 +1639,7 @@ priv fn run_link_hub_fallback(
                         best_main_chars = hc
                         best_main_tags = ht
                     }
-                } else if is_hub_root_candidate_tag(nd.tag)
+                } else if is_hub_root_candidate_tag(nd.text)
                     && hc >= 600 && hc * 100 >= body_chars * 65
                 {
                     if !best_tight_found || ht < best_tight_tags
@@ -1627,16 +1687,16 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         i0 -= 1
         let nd0: HtmlNode = dom.nodes[i0]
         if nd0.kind == .Element {
-            if is_raw_skip_tag(nd0.tag) {
+            let t0: str = nd0.text
+            if is_raw_skip_tag(t0) {
                 continue
             }
-            let art_m: bool = nd0.tag == "article" || nd0.tag == "main" || is_article_body_attr(nd0)
-            let tbl_h1: bool = nd0.tag == "table" || nd0.tag == "h1"
-            let pc0: u16 = if nd0.tag == "p" { 1u16 } else { 0u16 }
-            let c0: u64 = 0
-            while c0 < nd0.children.len() {
-                let ch0: u64 = nd0.children[c0]
-                if ch0 < n && ch0 > i0 {
+            let art_m: bool = t0 == "article" || t0 == "main" || is_article_body_attr(dom, nd0)
+            let tbl_h1: bool = t0 == "table" || t0 == "h1"
+            let pc0: u16 = if t0 == "p" { 1u16 } else { 0u16 }
+            let ch0: u64 = nd0.first_child.to_u64()
+            while ch0 != 0 && ch0 < n {
+                if ch0 > i0 {
                     let cf0: u16 = flags[ch0]
                     if (cf0 & F_ART_OR_MAIN) != 0u16 {
                         art_m = true
@@ -1646,7 +1706,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     }
                     pc0 = sat_add_u16(pc0, stats[ch0].p_count)
                 }
-                c0 += 1
+                ch0 = dom.nodes[ch0].next_sibling.to_u64()
             }
             let f0: u16 = 0u16
             if art_m {
@@ -1679,7 +1739,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
     let i1: u64 = 0
     while i1 < n {
         let nd: HtmlNode = dom.nodes[i1]
-        let p: u64 = nd.parent
+        let p: u64 = nd.parent.to_u64()
         let f1: u16 = flags[i1]
         if i1 > 0 && p < i1 {
             f1 = f1 | (flags[p] & (F_RAW_SKIP | F_IN_HEADER | F_IN_MAIN))
@@ -1688,33 +1748,35 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             }
         }
         if nd.kind == .Element {
-            if nd.tag == "header" {
+            if nd.text == "header" {
                 f1 = f1 | F_IN_HEADER
             }
-            if nd.tag == "main" {
+            if nd.text == "main" {
                 f1 = f1 | F_IN_MAIN
             }
-            if (f1 & F_RAW_SKIP) == 0u16 && is_raw_skip_tag(nd.tag) {
+            if (f1 & F_RAW_SKIP) == 0u16 && is_raw_skip_tag(nd.text) {
                 f1 = f1 | F_RAW_SKIP
             }
         }
-        let allow_aside: bool = nd.kind == .Element && nd.tag == "aside" && (f1 & F_ART_OR_MAIN) != 0u16
-        let allow_form: bool = nd.kind == .Element && nd.tag == "form"
+        let allow_aside: bool = nd.kind == .Element && nd.text == "aside" && (f1 & F_ART_OR_MAIN) != 0u16
+        let allow_form: bool = nd.kind == .Element && nd.text == "form"
             && ((f1 & (F_ART_OR_MAIN | F_TBL_OR_H1)) != 0u16 || stats[i1].p_count >= 2u16)
         if stats[i1].p_count != 0u16 {
             stats[i1] = empty_node_stats()
         }
-        if keep[i1] && is_pruned_element_inner(nd, allow_aside, allow_form) {
+        if keep[i1] && is_pruned_element_inner(dom, nd, allow_aside, allow_form) {
             keep[i1] = false
         }
         if (f1 & F_RAW_SKIP) == 0u16 && nd.kind == .Element {
-            if nd.tag == "button" {
+            if nd.text == "button" {
                 f1 = f1 | F_IS_BTN
-            } else if nd.tag == "input" {
-                let ai: u64 = 0
-                while ai < nd.attrs.len() {
-                    if nd.attrs[ai].name == "type" {
-                        let tlow: str = strip_ws_lower(nd.attrs[ai].value)
+            } else if nd.text == "input" {
+                let a_st: u64 = nd.attr_start.to_u64()
+                let a_en: u64 = a_st + nd.attr_len.to_u64()
+                let ai: u64 = a_st
+                while ai < a_en && ai < dom.attrs_pool.len() {
+                    if dom.attrs_pool[ai].name == "type" {
+                        let tlow: str = strip_ws_lower(dom.attrs_pool[ai].value)
                         if tlow == "submit" || tlow == "button" || tlow == "reset" {
                             f1 = f1 | F_IS_BTN
                         }
@@ -1723,10 +1785,12 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     ai += 1
                 }
             } else {
-                let ai: u64 = 0
-                while ai < nd.attrs.len() {
-                    if nd.attrs[ai].name == "role" {
-                        if eq_strip_ws_lower(nd.attrs[ai].value, "button") {
+                let a_st: u64 = nd.attr_start.to_u64()
+                let a_en: u64 = a_st + nd.attr_len.to_u64()
+                let ai: u64 = a_st
+                while ai < a_en && ai < dom.attrs_pool.len() {
+                    if dom.attrs_pool[ai].name == "role" {
+                        if eq_strip_ws_lower(dom.attrs_pool[ai].value, "button") {
                             f1 = f1 | F_IS_BTN
                         }
                         break
@@ -1817,10 +1881,9 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             let codec_d: u16 = 0u16
             let bqc_d: u16 = 0u16
             let punc_d: u32 = 0u32
-            let c_doc: u64 = 0
-            while c_doc < nd.children.len() {
-                let ch: u64 = nd.children[c_doc]
-                if ch < n && ch > i2 && keep[ch] {
+            let ch: u64 = nd.first_child.to_u64()
+            while ch != 0 && ch < n {
+                if ch > i2 && keep[ch] {
                     let cst: NodeStats = stats[ch]
                     tc_d = sat_add_u32(tc_d, cst.total_chars)
                     lc_d = sat_add_u32(lc_d, cst.link_chars)
@@ -1834,7 +1897,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     bqc_d = sat_add_u16(bqc_d, cst.bq_count)
                     punc_d = sat_add_u32(punc_d, cst.punct_count)
                 }
-                c_doc += 1
+                ch = dom.nodes[ch].next_sibling.to_u64()
             }
             stats[i2] = NodeStats {
                 total_chars: tc_d,
@@ -1853,7 +1916,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             continue
         }
 
-        let tag: str = nd.tag
+        let tag: str = nd.text
         let tc: u32 = 0u32
         let lc: u32 = 0u32
         let lcnt: u16 = 0u16
@@ -1871,10 +1934,9 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         let direct_cta_a: bool = false
         let child_has_time: bool = false
 
-        let ci: u64 = 0
-        while ci < nd.children.len() {
-            let ch: u64 = nd.children[ci]
-            if ch < n && ch > i2 {
+        let ch: u64 = nd.first_child.to_u64()
+        while ch != 0 && ch < n {
+            if ch > i2 {
                 let cst: NodeStats = stats[ch]
                 let cf: u16 = flags[ch]
                 if keep[ch] {
@@ -1898,9 +1960,9 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     }
                     let cnd: HtmlNode = dom.nodes[ch]
                     if cnd.kind == .Element {
-                        if cnd.tag == "a" && cst.total_chars > 0u32 && cst.total_chars <= 48u32 {
+                        if cnd.text == "a" && cst.total_chars > 0u32 && cst.total_chars <= 48u32 {
                             direct_cta_a = true
-                        } else if (cnd.tag == "div" || cnd.tag == "span" || cnd.tag == "p")
+                        } else if (cnd.text == "div" || cnd.text == "span" || cnd.text == "p")
                             && cst.p_count == 0u16 && cst.heading_count == 0u16
                             && cst.link_count == 1u16 && cst.total_chars > 0u32 && cst.total_chars <= 48u32
                             && cst.link_chars.to_u64() * 100 >= cst.total_chars.to_u64() * 90
@@ -1918,7 +1980,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                         pruned_wrapper_btnc = sat_add_u16(pruned_wrapper_btnc, cst.btn_count)
                     }
                     // Propagate dense list marker out of pruned <ul>/<ol> or pure wrapper
-                    if (cf & F_DENSE_LIST) != 0u16 && (dom.nodes[ch].tag == "ul" || dom.nodes[ch].tag == "ol"
+                    if (cf & F_DENSE_LIST) != 0u16 && ((dom.nodes[ch].kind == .Element && (dom.nodes[ch].text == "ul" || dom.nodes[ch].text == "ol"))
                         || (cst.p_count == 0u16 && cst.heading_count == 0u16))
                     {
                         child_dense_list = true
@@ -1928,7 +1990,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     }
                 }
             }
-            ci += 1
+            ch = dom.nodes[ch].next_sibling.to_u64()
         }
         let btnc: u16 = sat_add_u16(direct_btnc, pruned_wrapper_btnc)
         let has_pruned_multi_btn: bool = pruned_wrapper_btnc >= 2u16
@@ -1991,8 +2053,8 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         let lc64: u64 = lc.to_u64()
 
         // Structural / density boilerplate pruning (class-name & language agnostic)
-        let is_pres_table: bool = tag == "table" && is_layout_role(nd)
-        let protect_semantic: bool = is_article_body_attr(nd)
+        let is_pres_table: bool = tag == "table" && is_layout_role(dom, nd)
+        let protect_semantic: bool = is_article_body_attr(dom, nd)
             || ((f2 & F_ART_OR_MAIN) != 0u16 && tag != "header")
         let should_prune: bool = false
         if !protect_semantic && is_container_tag(tag) {
@@ -2013,7 +2075,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             } else if codec == 0u16 && tblc == 0u16 {
                 let protect_main_cards: bool = false
                 if (f2 & F_IN_MAIN) != 0u16 && hc >= 2u16 {
-                    protect_main_cards = node_boilerplate_attr_level(nd) == 0
+                    protect_main_cards = node_boilerplate_attr_level(dom, nd) == 0
                 }
                 // Rule A: Sticky navbar / header with tiny brand <h1><a>Logo</a></h1> + many links
                 if !protect_main_cards && pc == 0u16 && lcnt >= 3u16 && tc > 0u32 && lc64 * 100 >= tc64 * 75 {
@@ -2059,7 +2121,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     let attr_lv: u64 = if bqc > 0u16 && (tag == "div" || tag == "section") {
                         0
                     } else {
-                        node_boilerplate_attr_level(nd)
+                        node_boilerplate_attr_level(dom, nd)
                     }
                     if attr_lv >= 2 && tc < 600u32 {
                         should_prune = true
@@ -2121,8 +2183,8 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     // Structural inline-callout outlier rule inside flat article prose flows
                     if !should_prune && hc == 0u16 && tag == "div" && tc > 0u32 && tc < 180u32
                         && is_single_p_wrapper(dom, keep, i2)
-                        && has_callout_utility_class(nd)
-                        && i2 > 0 && is_article_flow_parent(dom, keep, nd.parent)
+                        && has_callout_utility_class(dom, nd)
+                        && i2 > 0 && is_article_flow_parent(dom, keep, nd.parent.to_u64())
                     {
                         should_prune = true
                     }
@@ -2139,11 +2201,11 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             let check_heavy: bool = tc64 * 100 < raw_body_chars * 65
             let comments_only: bool = bqc > 0u16 && (tag == "div" || tag == "section")
             if tag == "header" {
-                if check_heavy && node_is_heavy_boilerplate_match(nd, comments_only) {
+                if check_heavy && node_is_heavy_boilerplate_match(dom, nd, comments_only) {
                     should_prune = true
                 }
             } else {
-                let m: u8 = node_match_cmp_or_heavy(nd, check_heavy, comments_only)
+                let m: u8 = node_match_cmp_or_heavy(dom, nd, check_heavy, comments_only)
                 if m == 2u8 {
                     should_prune = true
                     if (f2 & F_IN_HEADER) == 0u16 {
@@ -2160,7 +2222,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             && (tag == "div" || tag == "section" || tag == "span" || tag == "p" || tag == "header")
             && h1c == 0u16 && pc == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
             && tc > 0u32 && tc < 180u32
-            && node_is_meta_credit(nd)
+            && node_is_meta_credit(dom, nd)
         {
             should_prune = true
         }
@@ -2170,7 +2232,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
             && lcnt >= 3u16 && tc > 0u32 && lc64 * 100 >= tc64 * 75 && non_link < 40u32
         {
-            let p_protect_main_cards: bool = (f2 & F_IN_MAIN) != 0u16 && hc >= 2u16 && node_boilerplate_attr_level(nd) == 0
+            let p_protect_main_cards: bool = (f2 & F_IN_MAIN) != 0u16 && hc >= 2u16 && node_boilerplate_attr_level(dom, nd) == 0
             if !p_protect_main_cards {
                 should_prune = true
             }
@@ -2190,7 +2252,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         if !protect_semantic && !should_prune && (is_container_tag(tag) || tag == "span" || tag == "p")
             && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && pc <= 1u16 && tc < 220u32
             && !(bqc > 0u16 && (tag == "div" || tag == "section"))
-            && has_chrome_class_token(nd)
+            && has_chrome_class_token(dom, nd)
         {
             should_prune = true
         }
@@ -2230,7 +2292,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
     // Pass 2b: Propagate keep=false top-down to all descendants of newly pruned nodes
     let i2b: u64 = 0
     while i2b < n {
-        let p: u64 = dom.nodes[i2b].parent
+        let p: u64 = dom.nodes[i2b].parent.to_u64()
         if i2b > 0 && p < i2b && !keep[p] {
             keep[i2b] = false
         }
@@ -2249,8 +2311,8 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
     let i3: u64 = 0
     while i3 < n {
         let nd: HtmlNode = dom.nodes[i3]
-        if nd.kind == .Element && keep[i3] && (is_main_candidate_tag(nd.tag) || is_article_body_attr(nd)) {
-            if nd.tag == "body" && !has_body {
+        if nd.kind == .Element && keep[i3] && (is_main_candidate_tag(nd.text) || is_article_body_attr(dom, nd)) {
+            if nd.text == "body" && !has_body {
                 body_idx = i3
                 has_body = true
             }
@@ -2274,18 +2336,18 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     st3.punct_count.to_u64(),
                 )
                 let dens: f64 = node_text_density(tc, lc3, tags3)
-                let sem: f64 = node_semantic_multiplier(nd)
+                let sem: f64 = node_semantic_multiplier(dom, nd)
                 if sem > 1.65 && i3 > 0 {
                     // Prevent one section of a clean multi-section article wrapper from
                     // outscoring its enclosing container via an article-body multiplier.
-                    let anc_cur: u64 = nd.parent
+                    let anc_cur: u64 = nd.parent.to_u64()
                     let hops: u64 = 0
                     while hops < 4 && anc_cur < i3 {
                         let anc_nd: HtmlNode = dom.nodes[anc_cur]
                         let anc_st: NodeStats = stats[anc_cur]
                         if anc_nd.kind == .Element && keep[anc_cur]
-                            && anc_nd.tag != "body"
-                            && (is_main_candidate_tag(anc_nd.tag) || is_article_body_attr(anc_nd))
+                            && anc_nd.text != "body"
+                            && (is_main_candidate_tag(anc_nd.text) || is_article_body_attr(dom, anc_nd))
                             && anc_st.tag_count > st3.tag_count
                             && tc * 100 < anc_st.total_chars.to_u64() * 70
                         {
@@ -2295,13 +2357,12 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                                 anc_st.tag_count.to_u64(),
                             )
                             if anc_dens >= dens * 0.72 {
-                                let anc_is_article_wrap: bool = node_semantic_multiplier(anc_nd) >= 1.65
+                                let anc_is_article_wrap: bool = node_semantic_multiplier(dom, anc_nd) >= 1.65
                                 if !anc_is_article_wrap {
                                     let anc_prose_children: u64 = 0
-                                    let ai_c: u64 = 0
-                                    while ai_c < anc_nd.children.len() && anc_prose_children < 2 {
-                                        let c: u64 = anc_nd.children[ai_c]
-                                        if c < n && c > anc_cur && keep[c] {
+                                    let c: u64 = anc_nd.first_child.to_u64()
+                                    while c != 0 && c < n && anc_prose_children < 2 {
+                                        if c > anc_cur && keep[c] {
                                             let c_st: NodeStats = stats[c]
                                             if c_st.p_count >= 2u16
                                                 && c_st.total_chars > c_st.link_chars
@@ -2310,7 +2371,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                                                 anc_prose_children += 1
                                             }
                                         }
-                                        ai_c += 1
+                                        c = dom.nodes[c].next_sibling.to_u64()
                                     }
                                     if anc_prose_children >= 2 {
                                         anc_is_article_wrap = true
@@ -2325,7 +2386,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                         if anc_cur == 0 {
                             break
                         }
-                        let nxt: u64 = anc_nd.parent
+                        let nxt: u64 = anc_nd.parent.to_u64()
                         if nxt >= anc_cur {
                             break
                         }
@@ -2380,16 +2441,15 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             let cur_tbl: u64 = cur_st.table_count.to_u64()
             let cur_code: u64 = cur_st.code_count.to_u64()
             let cur_dens: f64 = node_text_density(cur_tc, cur_lc, cur_tags)
-            let allow_hd_descent: bool = node_semantic_multiplier(cnd) <= 1.0
+            let allow_hd_descent: bool = node_semantic_multiplier(dom, cnd) <= 1.0
             let threshold: f64 = cur_score * 0.92
             let hd_threshold: f64 = cur_score * 0.55
 
-            let ci: u64 = 0
-            while ci < cnd.children.len() {
-                let ch: u64 = cnd.children[ci]
-                if ch < n && ch > cur && keep[ch] {
+            let ch: u64 = cnd.first_child.to_u64()
+            while ch != 0 && ch < n {
+                if ch > cur && keep[ch] {
                     let ch_nd: HtmlNode = dom.nodes[ch]
-                    if ch_nd.kind == .Element && (is_layout_descent_child(cnd.tag, ch_nd) || is_article_body_attr(ch_nd)) {
+                    if ch_nd.kind == .Element && (is_layout_descent_child(dom, cnd.text, ch_nd) || is_article_body_attr(dom, ch_nd)) {
                         let ch_st: NodeStats = stats[ch]
                         let ch_h1: u64 = ch_st.h1_count.to_u64()
                         let ch_tags: u64 = ch_st.tag_count.to_u64()
@@ -2422,7 +2482,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                             let tight_ok: bool = (keeps_h1 || keeps_body)
                                 && ch_sc >= threshold
                                 && (ch_h1 > 0 || ch_dens >= cur_dens)
-                            let article_body_ok: bool = is_article_body_attr(ch_nd)
+                            let article_body_ok: bool = is_article_body_attr(dom, ch_nd)
                                 && ch_non_link >= 200
                                 && same_rich
                             let hd_ok: bool = allow_hd_descent
@@ -2440,7 +2500,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                         }
                     }
                 }
-                ci += 1
+                ch = dom.nodes[ch].next_sibling.to_u64()
             }
 
             if next_idx == cur {
@@ -2461,21 +2521,20 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             let env_nd: HtmlNode = dom.nodes[env_idx]
             let env_tc: u64 = stats[env_idx].total_chars.to_u64()
             let dom_ch: u64 = env_idx
-            let ci_w: u64 = 0
-            while ci_w < env_nd.children.len() {
-                let ch: u64 = env_nd.children[ci_w]
-                if ch < n && ch > env_idx && keep[ch] {
-                    let ch_nd: HtmlNode = dom.nodes[ch]
+            let ch_w: u64 = env_nd.first_child.to_u64()
+            while ch_w != 0 && ch_w < n {
+                if ch_w > env_idx && keep[ch_w] {
+                    let ch_nd: HtmlNode = dom.nodes[ch_w]
                     if ch_nd.kind == .Element
-                        && (ch_nd.tag == "div" || ch_nd.tag == "section"
-                            || ch_nd.tag == "article" || ch_nd.tag == "main")
-                        && stats[ch].total_chars.to_u64() * 100 >= env_tc * 85
+                        && (ch_nd.text == "div" || ch_nd.text == "section"
+                            || ch_nd.text == "article" || ch_nd.text == "main")
+                        && stats[ch_w].total_chars.to_u64() * 100 >= env_tc * 85
                     {
-                        dom_ch = ch
+                        dom_ch = ch_w
                         break
                     }
                 }
-                ci_w += 1
+                ch_w = dom.nodes[ch_w].next_sibling.to_u64()
             }
             if dom_ch == env_idx {
                 break
@@ -2485,15 +2544,14 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
 
         let env_node: HtmlNode = dom.nodes[env_idx]
         let surv: Vec<u64> = []
-        let ci_s: u64 = 0
-        while ci_s < env_node.children.len() {
-            let ch: u64 = env_node.children[ci_s]
-            if ch < n && ch > env_idx && keep[ch]
-                && dom.nodes[ch].kind == .Element && stats[ch].total_chars > 0u32
+        let ch_s: u64 = env_node.first_child.to_u64()
+        while ch_s != 0 && ch_s < n {
+            if ch_s > env_idx && keep[ch_s]
+                && dom.nodes[ch_s].kind == .Element && stats[ch_s].total_chars > 0u32
             {
-                surv.push(ch)
+                surv.push(ch_s)
             }
-            ci_s += 1
+            ch_s = dom.nodes[ch_s].next_sibling.to_u64()
         }
 
         let slen: u64 = surv.len()
@@ -2518,9 +2576,9 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             let ch_nd: HtmlNode = dom.nodes[ch]
             let trim_lead: bool = false
             if ch_tc < 180 {
-                if node_is_meta_credit(ch_nd)
+                if node_is_meta_credit(dom, ch_nd)
                     || (ch_st.link_count >= 1u16 && ch_lc * 100 >= ch_tc * 85)
-                    || node_boilerplate_attr_level(ch_nd) >= 1
+                    || node_boilerplate_attr_level(dom, ch_nd) >= 1
                 {
                     trim_lead = true
                 } else {
@@ -2553,12 +2611,12 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                 break
             }
             let ch_nd: HtmlNode = dom.nodes[ch]
-            let ch_tag: str = ch_nd.tag
+            let ch_tag: str = ch_nd.text
             let ch_tc: u64 = ch_st.total_chars.to_u64()
             let ch_lc: u64 = ch_st.link_chars.to_u64()
             let is_pure_link: bool = ch_st.link_count >= 1u16 && ch_tc < 180 && ch_lc * 100 >= ch_tc * 80
             let is_bp_attr: bool = ch_tc < 600
-                && (node_boilerplate_attr_level(ch_nd) >= 1 || node_is_meta_credit(ch_nd))
+                && (node_boilerplate_attr_level(dom, ch_nd) >= 1 || node_is_meta_credit(dom, ch_nd))
             // DR #1 Section 4.2: language-agnostic trailing dangling heading amputation
             let is_dangling_heading: bool = (ch_tag == "h2" || ch_tag == "h3" || ch_tag == "h4"
                 || ch_tag == "h5" || ch_tag == "h6")
@@ -2597,7 +2655,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                 let ch_nd: HtmlNode = dom.nodes[ch]
                 let ch_st: NodeStats = stats[ch]
                 let ch_tc: u64 = ch_st.total_chars.to_u64()
-                if (ch_nd.tag == "div" || ch_nd.tag == "section")
+                if (ch_nd.text == "div" || ch_nd.text == "section")
                     && ch_st.h1_count == 0u16
                     && ch_st.bq_count == 0u16
                     && ch_st.code_count == 0u16
@@ -2618,7 +2676,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             pass3b_pruned = true
             let ip: u64 = env_idx + 1
             while ip < n {
-                let par: u64 = dom.nodes[ip].parent
+                let par: u64 = dom.nodes[ip].parent.to_u64()
                 if par >= env_idx && par < ip && !keep[par] {
                     keep[ip] = false
                 }

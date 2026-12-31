@@ -56,11 +56,19 @@ priv fn is_void_tag(tag: str) -> bool {
 }
 
 priv fn is_raw_text_tag(tag: str) -> bool {
-    tag == "script" || tag == "style" || tag == "textarea" || tag == "title" || tag == "noscript"
+    tag == "script" || tag == "style" || tag == "textarea" || tag == "title" || tag == "noscript" || tag == "xmp"
 }
 
 priv fn is_ws_byte(b: u8) -> bool {
     b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 12u8
+}
+
+priv fn is_tag_start_at(html: str, pos: u64, n: u64) -> bool {
+    if html.byte(pos) != '<' || pos + 1 >= n {
+        return false
+    }
+    let next: u8 = html.byte(pos + 1)
+    is_ascii_alpha(next) || next == '/' || next == '!' || next == '?'
 }
 
 priv fn push_utf8_codepoint(mut out: std.bytes.Bytes, cp: u64) {
@@ -482,6 +490,7 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
 
     let max_depth: u64 = 512
     let max_close_scan: u64 = 48
+    let max_attrs: u64 = 64
 
     let n: u64 = html.len()
     let i: u64 = 0
@@ -575,11 +584,17 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
                         j += 2
                         break
                     }
+                    let keep_attr: bool = attrs.len() < max_attrs
                     let a_st: u64 = j
                     while j < n && !is_ws_byte(html.byte(j)) && html.byte(j) != '=' && html.byte(j) != '>' && html.byte(j) != '/' {
                         j += 1
                     }
-                    let aname: str = slice_to_lower_ascii(html, a_st, j)
+                    let a_en: u64 = j
+                    let aname: str = if keep_attr && a_en > a_st {
+                        slice_to_lower_ascii(html, a_st, a_en)
+                    } else {
+                        ""
+                    }
                     while j < n && is_ws_byte(html.byte(j)) { j += 1 }
                     let aval: str = ""
                     if j < n && html.byte(j) == '=' {
@@ -590,15 +605,19 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
                             j += 1
                             let v_st: u64 = j
                             while j < n && html.byte(j) != qch { j += 1 }
-                            aval = decode_html_entities_slice(html, v_st, j)
+                            if keep_attr && a_en > a_st {
+                                aval = decode_html_entities_slice(html, v_st, j)
+                            }
                             if j < n { j += 1 }
                         } else {
                             let v_st: u64 = j
                             while j < n && !is_ws_byte(html.byte(j)) && html.byte(j) != '>' { j += 1 }
-                            aval = decode_html_entities_slice(html, v_st, j)
+                            if keep_attr && a_en > a_st {
+                                aval = decode_html_entities_slice(html, v_st, j)
+                            }
                         }
                     }
-                    if !aname.is_empty() {
+                    if keep_attr && !aname.is_empty() {
                         attrs.push(HtmlAttr { name: move aname, value: move aval })
                     } else if j == a_st && j < n {
                         j += 1
@@ -655,10 +674,10 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
             }
         }
 
-        // Text node until next '<'
+        // Text node until next tag/comment/doctype/PI start (merges bare '<' bytes)
         let txt_st: u64 = i
         i += 1
-        while i < n && html.byte(i) != '<' {
+        while i < n && !is_tag_start_at(html, i, n) {
             i += 1
         }
         let decoded: str = decode_html_entities_slice(html, txt_st, i)

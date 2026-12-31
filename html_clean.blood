@@ -895,6 +895,7 @@ priv fn str_has_article_body_cue(raw: str) -> bool {
     let low: str = normalize_attr_lower(raw)
     low.contains("entry content") || low.contains("article body")
         || low.contains("post content") || low.contains("post body")
+        || low.contains("postbody") || low.contains("articlebody")
         || low.contains("story body") || low.contains("story content")
         || low.contains("article content") || low.contains("article text")
         || low.contains("single contents") || low.contains("detail body")
@@ -1480,6 +1481,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
     let punct_count: Vec<u64> = Vec.filled(n, 0)
     let has_dense_list: Vec<bool> = Vec.filled(n, false)
     let was_cta_link_box: Vec<bool> = Vec.filled(n, false)
+    let has_time_tag: Vec<bool> = Vec.filled(n, false)
 
     let i2: u64 = n
     while i2 > 0 {
@@ -1539,6 +1541,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         let punc: u64 = 0
         let child_dense_list: bool = false
         let direct_cta_a: bool = false
+        let child_has_time: bool = false
 
         let ci: u64 = 0
         while ci < nd.children.len() {
@@ -1559,6 +1562,9 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     pruned_wrapper_btnc += btn_count[ch]
                     if has_dense_list[ch] {
                         child_dense_list = true
+                    }
+                    if has_time_tag[ch] {
+                        child_has_time = true
                     }
                     let cnd: HtmlNode = dom.nodes[ch]
                     if cnd.kind == .Element {
@@ -1643,6 +1649,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         bq_count[i2] = bqc
         btn_count[i2] = btnc
         punct_count[i2] = punc
+        has_time_tag[i2] = child_has_time || tag == "time"
 
         // Structural / density boilerplate pruning (class-name & language agnostic)
         let is_pres_table: bool = tag == "table" && is_layout_role(nd)
@@ -1804,6 +1811,27 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             should_prune = true
         }
 
+        // Pure multi-link tag/category/nav <p> (e.g. "Tags: <a>a</a>, <a>b</a>, <a>c</a>")
+        if !protect_semantic && !should_prune && tag == "p"
+            && h1c == 0 && tblc == 0 && codec == 0 && bqc == 0
+            && lcnt >= 3 && tc > 0 && lc * 100 >= tc * 75 && non_link < 40
+        {
+            let p_protect_main_cards: bool = in_main[i2] && hc >= 2 && node_boilerplate_attr_level(nd) == 0
+            if !p_protect_main_cards {
+                should_prune = true
+            }
+        }
+
+        // Standalone timestamp/dateline wrappers containing <time>
+        if !protect_semantic && !should_prune
+            && (tag == "div" || tag == "span" || tag == "header" || tag == "p")
+            && h1c == 0 && pc == 0 && tblc == 0 && codec == 0 && bqc == 0
+            && tc > 0 && tc < 100 && has_time_tag[i2] && non_link < 70
+            && !(in_main[i2] && hc >= 1)
+        {
+            should_prune = true
+        }
+
         // General real-world web chrome (Wikipedia [edit], GitHub reactions/actions, breadcrumbs, etc.)
         if !protect_semantic && !should_prune && (is_container_tag(tag) || tag == "span" || tag == "p")
             && h1c == 0 && tblc == 0 && codec == 0 && pc <= 1 && tc < 220
@@ -1875,7 +1903,38 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     punct_count[i3],
                 )
                 let dens: f64 = node_text_density(tc, link_chars[i3], tag_count[i3])
-                let sc: f64 = raw_sc * node_semantic_multiplier(nd) * density_multiplier(dens)
+                let sem: f64 = node_semantic_multiplier(nd)
+                if sem > 1.65 && i3 > 0 {
+                    // Prevent one section of a clean multi-section article wrapper from
+                    // outscoring its enclosing container via an article-body multiplier.
+                    let anc_cur: u64 = nd.parent
+                    let hops: u64 = 0
+                    while hops < 4 && anc_cur < i3 {
+                        let anc_nd: HtmlNode = dom.nodes[anc_cur]
+                        if anc_nd.kind == .Element && keep[anc_cur]
+                            && anc_nd.tag != "body"
+                            && (is_main_candidate_tag(anc_nd.tag) || is_article_body_attr(anc_nd))
+                            && tag_count[anc_cur] > tag_count[i3]
+                            && tc * 100 < total_chars[anc_cur] * 70
+                        {
+                            let anc_dens: f64 = node_text_density(total_chars[anc_cur], link_chars[anc_cur], tag_count[anc_cur])
+                            if anc_dens >= dens * 0.72 {
+                                sem = 1.0
+                            }
+                            break
+                        }
+                        if anc_cur == 0 {
+                            break
+                        }
+                        let nxt: u64 = anc_nd.parent
+                        if nxt >= anc_cur {
+                            break
+                        }
+                        anc_cur = nxt
+                        hops += 1
+                    }
+                }
+                let sc: f64 = raw_sc * sem * density_multiplier(dens)
                 let better: bool = false
                 if sc > best_score {
                     better = true
@@ -1920,6 +1979,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             let cur_tbl: u64 = table_count[cur]
             let cur_code: u64 = code_count[cur]
             let cur_dens: f64 = node_text_density(cur_tc, link_chars[cur], cur_tags)
+            let allow_hd_descent: bool = node_semantic_multiplier(cnd) <= 1.0
             let threshold: f64 = cur_score * 0.92
             let hd_threshold: f64 = cur_score * 0.55
 
@@ -1959,7 +2019,8 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                             let article_body_ok: bool = is_article_body_attr(ch_nd)
                                 && ch_non_link >= 200
                                 && same_rich
-                            let hd_ok: bool = ch_sc >= hd_threshold
+                            let hd_ok: bool = allow_hd_descent
+                                && ch_sc >= hd_threshold
                                 && ch_dens >= cur_dens * 1.6
                                 && ch_non_link >= 250
                                 && same_rich

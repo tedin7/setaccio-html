@@ -44,7 +44,7 @@ PUBLIC_URLS = [
     ("svelte_dev", "https://svelte.dev/"),
     ("tailwindcss", "https://tailwindcss.com/"),
     ("arxiv_abstract", "https://arxiv.org/abs/1706.03762"),
-    ("pypi_requests", "https://pypi.org/project/requests/"),
+    ("docs_rs_serde", "https://docs.rs/serde/latest/serde/"),
 ]
 
 BENCH_WORKSPACE = """Workspace {
@@ -158,7 +158,7 @@ def fetch_pages(html_dir: Path) -> None:
             continue
         req = urllib.request.Request(
             url,
-            headers={"User-Agent": "setaccio-html-bench/0.1 (+https://github.com/tedin7/setaccio-html)"},
+            headers={"User-Agent": "setaccio-html-bench/0.2 (+https://github.com/tedin7/setaccio-html)"},
         )
         try:
             with urllib.request.urlopen(req, timeout=20) as resp:

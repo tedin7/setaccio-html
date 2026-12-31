@@ -5,53 +5,67 @@
 [![Blood](https://img.shields.io/badge/blood-0.0.28-e3142b.svg)](https://github.com/anomalyco/blood)
 [![Capabilities](https://img.shields.io/badge/caps-%5B%5D%20zero%20I%2FO-2ea043.svg)](#capabilities--security-model)
 
-**Fast, 100% deterministic HTML-to-Markdown, main-content, table, and metadata extractor written in pure [Blood](https://github.com/anomalyco/blood).**
+**Fast, 100% deterministic HTML-to-Markdown, plain-text, table, and metadata extractor written in pure [Blood](https://github.com/anomalyco/blood).**
 
-Zero neural networks, zero ML weights, zero external dependencies, zero `unsafe`, zero FFI, and **`caps: []`** (zero filesystem, network, or process capabilities). Built for AI agents, web crawlers, search indexing, RAG pipelines, and native browser/audit tooling that need clean Markdown and structured tables in milliseconds without Python, Node.js, or LLM token waste.
+Zero neural networks, zero ML weights, zero external dependencies, zero `unsafe`, zero FFI, and **`caps: []`** (zero filesystem, network, or process capabilities). Compiles to a **`444.7 KiB` (`455,416` bytes)** stripped native binary designed for AI agents, web crawlers, search indexing, RAG pipelines, and native tooling that sit on the speed/memory/binary-size Pareto frontier without Python, Node.js, or Go GC overhead.
 
 > **Independent project notice:** This is an independent open-source library, not part of Blood (`anomalyco/blood`). Built and benchmarked with AI assistance.
 
 ---
 
-## Highlights
+## Highlights (`v0.2.0`)
 
-- **10.6× faster than Trafilatura, 6.4× faster than Readability, 2.6× faster than BeautifulSoup+lxml** (`4.61 ms` median latency, **`68.46 MB/s`** aggregate throughput across 20 real live websites totaling `5.79 MiB`).
-- **Tiny memory footprint:** `1.25–5.75 MB` peak RSS on standard pages and **`16.38 MB` max** even on a `2.04 MB` HTML specification (`sqlite.org/lang_select.html`).
-- **Pure `caps: []` & bit-exact deterministic:** same HTML bytes always produce byte-for-byte identical Markdown, tables, links, headings, and JSON metadata. Safe to embed directly inside sandboxed apps, crawlers, or WebAssembly cores.
-- **Built for real messy web HTML:** O(N) arena DOM parser with a 512-depth nesting guard (never stack-overflows on malformed or hostile div-soup), O(1) first-byte dispatch across **132 HTML5 named entities** plus decimal/hex numeric references, UTF-8 NBSP normalization, language-preserving fenced code blocks, and structured `<table>` extraction.
-- **Resilient on non-article layouts:** handles modern Tailwind/React markup, documentation pages, GitHub repositories, Wikipedia tables, `<aside><article>` release pages (`kernel.org`), and link-hub aggregators (`Hacker News`, `Lobsters`, `BBC News`, `Rust Blog`) where classical readability heuristics return empty output.
+- **Pareto speed, memory, and binary size:**
+  - **Realistic mixed-web throughput:** **`44–54 MiB/s`** across large heterogeneous HTML corpora (`l3s-gn1`, `cleaneval`, `dragnet`, and `live20` on pinned x86_64 VM), **`81.6–91.8 MiB/s`** on bare-metal Linux `aarch64` (`live20`), up to **`130.1 MiB/s`** on ScrapingHub news/article pages, and **`8.5–9.6 MiB/s`** on ultra-dense synthetic DOMs up to `50 MB`.
+  - **Tiny stripped binary & low Peak RSS:** **`444.7 KiB`** stripped binary (vs `2.16 MB` Rust `dom_smoothie`, `5.35 MB` Rust `rs-trafilatura`, `13.12 MB` Go `go-trafilatura`), **`4.8–13.3 MB`** Peak RSS across ScrapingHub & WCXB corpora (`16.5–17.4 MB` on `live20` incl. `2.04 MB` `sqlite_syntax`).
+- **Two native extraction APIs:**
+  - `extract_html(raw_html) -> HtmlResult` — Structured Markdown (preserving `<h1>`, `<header>`, `<figcaption>`, links, fenced code blocks, tables, headings, and metadata).
+  - `extract_plain_text(raw_html) -> str` — Single-pass cleaned body prose extractor (omits `<h1>`, `<figcaption>`, and non-prose `<header>` in `v0.2.0`; see [API Contract](#public-api-reference)).
+- **Hardened O(N) arena parser & adversarial fuzzing:**
+  - Dead-subtree lexer elision (`<script>`, `<style>`, `<noscript>`, `<xmp>`), WHATWG Windows-1252 `0x80–0x9F` entity remapping, soft-hyphen/zero-width-space stripping, and implicit `</head>`/`<p>`/`<dt>`/`<dd>` closures.
+  - Linear O(N) time and memory scaling verified up to **`50 MB`** dense DOMs and **`100,000`** nested `<div>`s (deep payload preserved without stack overflow).
+  - **`100,000`** mutated adversarial HTML cases (`200,000` extractions across both APIs, `108.8 MB` total) with **`0` crashes** and **`0` leaks** across `<noscript>`, `<script>`, `<style>`, `<iframe>`, and hydration probes (`1.86 MB` Peak RSS).
+- **Pure `caps: []` & bit-exact deterministic:** same HTML bytes always produce byte-for-byte identical output.
 
 ---
 
-## Benchmarks vs Trafilatura, Readability, and BeautifulSoup
+## Cross-Language Benchmarks (Honest Pareto Overview)
 
-Measured on Linux `aarch64` (Blood `0.0.28` `--release`, 5 iterations/page, `PYTHONPATH` baselines: `trafilatura 2.4.0`, `readability-lxml`, `beautifulsoup4 4.13.4` + `lxml 6.2.1`) across **20 diverse real live web pages** (`5.79 MiB` raw HTML total). Full 20-page matrix and reproduction script: [`bench/BENCHMARK.md`](bench/BENCHMARK.md) and [`bench/run_benchmark.py`](bench/run_benchmark.py).
+`setaccio_html` targets the **speed / Peak RSS / binary-size Pareto frontier** at competitive extraction accuracy — it does **not** claim universal F1 dominance over heavier multi-pass extractors on every corpus.
 
-### Aggregate Speed, Memory & Compression (20 Real Web Pages)
+> **Work-scope & timing disclosure:** `setaccio_plain` extracts body prose directly without metadata, JSON-LD, or full-DOM serialization. `dom_smoothie` and `rs-trafilatura` perform full HTML5 DOM + metadata extraction; `go-trafilatura` and `py-trafilatura` default modes additionally run fallback, metadata, and comment passes (`matched_fast` disables fallback, comments, and metadata for closer scope parity). All x86_64 VM runs use `taskset -c 0` (`N >= 5` runs, median + IQR, isolated subprocess `/usr/bin/time -v` Peak RSS). Statistical tests use the exact ScrapingHub corpus macro-P/R harmonic mean F1 estimand with 2-sided paired permutation (`p_perm`), paired bootstrap `CI95`, and Holm-Bonferroni (`p_holm`) per `(corpus, mode)` family (`m = 6`). Full tables, `CI95` intervals, leak audits, and reproduction details live in [`bench/BENCHMARK.md`](bench/BENCHMARK.md).
 
-| Engine | Runtime | p50 Latency | p95 Latency | Throughput | Peak RSS (2.04 MB page) | Median Compression | Speedup vs Baseline |
-|---|---|---:|---:|---:|---:|---:|---:|
-| **`setaccio_html` `v0.1.0`** | **Pure Blood (`caps: []`, zero deps)** | **`4.61 ms`** | **`8.35 ms`** | **`68.46 MB/s`** | **`16.38 MB`** *(1.25–5.75 MB typical)* | **`14.25×`** | **1.0× (baseline)** |
-| `BeautifulSoup 4.13.4` + `lxml` | Python + libxml2 C | `11.84 ms` | `75.17 ms` | `12.6 MB/s` | — | `12.1×` | `2.6×` slower |
-| `readability-lxml` | Python + lxml C | `29.58 ms` | `109.24 ms` | `6.0 MB/s` | — | — | `6.4×` slower |
-| `trafilatura 2.4.0` | Python + lxml C | `48.83 ms` | `134.36 ms` | `5.0 MB/s` | — | `18.5×` | `10.6×` slower |
+### 1. ScrapingHub Holdout (`sh_holdout_91`, `N = 91`) & Blind External WCXB Corpora (`N = 2,297`)
 
-### Selected Real-World Page Comparisons
+Development tuning used only `sh_dev_90` (`setaccio_plain F1 = 0.9749`, `setaccio_markdown F1 = 0.9613`). `sh_holdout_91` (URL-level holdout; strictly domain-disjoint subset `N = 68` disclosed in [`bench/BENCHMARK.md`](bench/BENCHMARK.md)) and the three untouched WCXB corpora (`google-trends-2017`, `cleaneval`, `dragnet` — evaluated one-shot on frozen `v0.2.0` with zero subsequent code edits) measure generalization:
 
-| Live Web Page (Raw Size) | `setaccio_html` | `trafilatura 2.4.0` | `readability-lxml` | Token F1 vs Trafilatura | Notes |
-|---|---:|---:|---:|---:|---|
-| `python_docs_json` (`117 KB`) | **`25,864 B` (`4.70 ms`, 2 tbl)** | `25,404 B` (`58.76 ms`) | `3,809 B` (`28.78 ms`) | **`1.000`** | `readability` truncated 85% of docs |
-| `mdn_fetch` (`190 KB`) | **`26,097 B` (`3.42 ms`)** | `25,484 B` (`37.88 ms`) | `22,594 B` (`30.61 ms`) | **`0.995`** | 11× faster than Trafilatura |
-| `lobsters` (`55 KB`) | **`3,814 B` (`4.66 ms`)** | `3,914 B` (`49.20 ms`) | `65 B` (`22.06 ms`) | **`0.994`** | Link-hub fallback recovers full feed |
-| `postgres_select` (`118 KB`) | **`62,624 B` (`5.75 ms`)** | `61,102 B` (`79.65 ms`) | `51,442 B` (`35.81 ms`) | **`0.991`** | 13.8× faster on long SQL reference |
-| `sqlite_syntax` (`2.04 MB`) | **`36,669 B` (`10.64 ms`)** | `35,171 B` (`202.28 ms`) | `36,754 B` (`55.91 ms`) | **`0.983`** | **19× faster**, `55.6×` compression, `16.38 MB` RSS |
-| `github_ripgrep` (`377 KB`) | **`17,806 B` (`4.90 ms`, 6 tbl)** | `16,420 B` (`46.56 ms`) | `15,904 B` (`51.28 ms`) | **`0.979`** | All 6 README tables preserved |
-| `hackernews` (`33 KB`) | **`3,868 B` (`3.27 ms`, 1 tbl)** | `3,753 B` (`39.87 ms`) | `0 B` (`25.92 ms`) | **`0.971`** | Clean 30-story feed, footer stripped |
-| `wiki_lighthouse` (`395 KB`) | **`37,376 B` (`4.70 ms`)** | `35,383 B` (`93.60 ms`) | `24,542 B` (`109.24 ms`) | **`0.970`** | **20× faster**, 0 raw NBSP leaks |
-| `stripe_pricing` (`375 KB`) | **`4,005 B` (`3.80 ms`)** | `3,891 B` (`52.46 ms`) | `3,368 B` (`64.17 ms`) | **`0.925`** | `93.5×` compression on modern pricing page |
-| `kernel_org` (`19 KB`) | **`1,373 B` (`0.59 ms`, 3 tbl)** | `347 B` (`6.55 ms`) | `35 B` (`13.46 ms`) | *beats both* | Extracts all 3 release tables inside `<aside><article>` |
-| `rust_blog` (`100 KB`) | **`18,631 B` (`8.35 ms`, 1 tbl)** | `177 B` (`92.11 ms`) | `0 B` (`44.56 ms`) | *beats both* | Full blog archive extracted cleanly |
-| `tailwindcss` (`878 KB`) | **`5,978 B` (`4.57 ms`)** | `4,335 B` (`64.98 ms`) | `6,031 B` (`97.49 ms`) | **`0.853`** | **`146.9×` compression** on utility-class HTML |
+| Engine (Stripped Binary) | `sh_hold91` F1 (`MiB/s` / RSS) | `gt2017` Blind (`N=180`) F1 (`MiB/s`) | `cleaneval` Blind (`N=738`) F1 (`MiB/s`) | `dragnet` Blind (`N=1,379`) F1 (`MiB/s`) | `readability` (`N=115`) F1 | `l3s-gn1` Post-Hoc (`N=621`) F1 |
+|---|---:|---:|---:|---:|---:|---:|
+| **`setaccio_plain` (`444.7 KiB`)** | **`0.9524`** (`130.1` / `6.4 MB`) | **`0.8417`** (`97.1`) | **`0.8957`** (`47.5`) | `0.8537` (`49.9`) | `0.9534` | `0.8860` |
+| **`setaccio_markdown` (`444.7 KiB`)** | `0.9412` (`111.7` / `6.9 MB`) | `0.8339` (`95.9`) | `0.8723` (`33.7`) | `0.8561` (`45.3`) | `0.9622` | `0.8759` |
+| `dom_smoothie 0.14.0` (`2.16 MB`) | `0.9421` (`31.9` / `9.7 MB`) | `0.7906` (`28.4`) | `0.8900` (`8.0`) | `0.8442` (`15.4`) | **`0.9966`** | **`0.9273`** |
+| `rs-trafilatura 0.2.2` (`5.35 MB`) | `0.9522` (`6.9` / `19.9 MB`) | `0.8420` (`6.1`) | `0.7975` (`1.9`) | `0.8240` (`2.7`) | `0.9284` | `0.8139` |
+| `go-trafilatura` default (`13.12 MB`) | `0.9517` (`4.4` / `108.3 MB`) | `0.8293` (`4.9`) | `0.8770` (`0.7`) | `0.8652` (`1.8`) | `0.9435` | `0.9056` |
+| `go-trafilatura` `matched_fast` | **`0.9623`** (`7.1` / `104.7 MB`) | `0.8305` (`7.9`) | `0.7578` (`1.6`) | `0.8559` (`2.9`) | `0.9287` | `0.8101` |
+| `py-trafilatura 2.4.0` default | `0.9496` (`6.2` / `57.2 MB`) | `0.8407` (`4.4`) | `0.8799` (`1.3`) | **`0.8972`** (`1.9`) | `0.9346` | `0.8959` |
+| `py-trafilatura 2.4.0` `matched_fast` | `0.9613` (`8.5` / `55.9 MB`) | **`0.8466`** (`5.5`) | `0.8460` (`1.9`) | `0.8414` (`3.2`) | `0.9364` | `0.8783` |
+
+- **Key statistical takeaways (`p_holm`, `m = 6`):**
+  - On `sh_hold91`, all pairwise F1 differences between `setaccio_plain` and rivals span `0` in `CI95` (e.g. vs `go_fast`: `diff = -0.0099`, `CI95 [-0.0400, +0.0126]`, `p_holm = 1.0`), so `N = 91` leaves up to `~4` F1 pts of uncertainty while `setaccio_plain` runs **`4.1×–29.6×` faster** at **`1.5×–16.9×` lower RSS**.
+  - On untouched **`cleaneval` (`N = 738`)**, `setaccio_plain` (`0.8957`) significantly beats all 5 Trafilatura variants (`p_holm <= 0.0107`) while running **`23×–63×` faster**; `setaccio_markdown` (`0.8723`) significantly trails `dom_smoothie` (`0.8900`, `p_holm = 0.0160`).
+  - On untouched **`google-trends-2017` (`N = 180`)**, `setaccio_plain` (`0.8417`) significantly beats `dom_smoothie` (`0.7906`, `p_holm = 0.0216`).
+  - On untouched **`dragnet` (`N = 1,379`)**, `setaccio_markdown` (`0.8561`) significantly beats `dom_smoothie`, `rs-trafilatura`, and `py_fast` (`p_holm <= 0.024`), while both `setaccio` modes significantly trail `go_default` (`0.8652`) and `py_default` (`0.8972`, `p_holm = 0.003`).
+  - On **`readability` (`N = 115`)** and post-hoc **`l3s-gn1` (`N = 621`)** (after WHATWG omitted-`</head>` fix dropped empties `65 -> 0`, `0.8420 -> 0.8860`), `dom_smoothie` leads significantly (`p_holm <= 0.002`).
+
+### 2. Bare-Metal Linux `aarch64` Spot-Check (`live_20`, `5.806 MiB`, `N = 5`)
+
+| Engine | Median Latency | Throughput (IQR) | Peak RSS | Speedup vs `setaccio_plain` |
+|---|---:|---:|---:|---:|
+| **`setaccio_plain` (`v0.2.0`)** | **`63.24 ms`** | **`91.81 MiB/s`** (`13.24`) | **`16.62 MB`** | **1.0×** |
+| **`setaccio_markdown` (`v0.2.0`)** | **`71.18 ms`** | **`81.57 MiB/s`** (`15.66`) | **`16.50 MB`** | `1.1×` |
+| `dom_smoothie 0.14.0` (Rust LTO+strip) | `220.16 ms` | `26.37 MiB/s` (`2.00`) | `28.55 MB` | `3.5×` slower |
+| `py-trafilatura 2.4.0` (`matched_fast`) | `848.75 ms` | `6.84 MiB/s` (`0.60`) | `75.32 MB` | `13.4×` slower |
+| `py-trafilatura 2.4.0` (`default`) | `1,180.54 ms` | `4.92 MiB/s` (`0.24`) | `93.28 MB` | `18.7×` slower |
 
 ---
 
@@ -60,7 +74,7 @@ Measured on Linux `aarch64` (Blood `0.0.28` `--release`, 5 iterations/page, `PYT
 Add `setaccio_html` directly from GitHub with Blood's package manager:
 
 ```sh
-blood pkg add github:tedin7/setaccio-html@v0.1.0 --name setaccio_html
+blood pkg add github:tedin7/setaccio-html@v0.2.0 --name setaccio_html
 ```
 
 Or declare it manually in `package.blood`:
@@ -73,7 +87,7 @@ Package {
     deps: [
         Dep {
             name: "setaccio_html"
-            source: .Git { url: "https://github.com/tedin7/setaccio-html.git", tag: "v0.1.0" }
+            source: .Git { url: "https://github.com/tedin7/setaccio-html.git", tag: "v0.2.0" }
             caps: []
         }
     ]
@@ -84,7 +98,18 @@ Package {
 
 ## Quickstart
 
-### Extract Clean Markdown, Tables, Headings, Links & Metadata
+### Extract Clean Plain Body Text (`extract_plain_text`)
+
+```blood
+namespace my_app
+
+pub fn extract_body(raw_html: str) -> str {
+    // Fast single-pass plain body prose (omits <h1>, <figcaption>, non-prose <header>)
+    setaccio_html.extract_plain_text(raw_html)
+}
+```
+
+### Extract Structured Markdown, Tables, Headings, Links & Metadata (`extract_html`)
 
 ```blood
 namespace my_app
@@ -109,25 +134,14 @@ pub fn extract_as_json(raw_html: str) -> str {
 }
 ```
 
-### Lower-Level DOM & Entity Utilities
-
-```blood
-pub fn inspect_dom(raw_html: str) -> u64 {
-    let dom: setaccio_html.HtmlDom = setaccio_html.parse_html_dom(raw_html)
-    let (main_root_id, _kept_mask) = setaccio_html.select_main_content(dom)
-    let clean_text = setaccio_html.decode_html_entities("Price &middot; &euro;99&#160;&mdash; net")
-    let _ = clean_text
-    main_root_id
-}
-```
-
 ---
 
 ## Public API Reference
 
-### Primary Entry Point
+### Primary Entry Points
 
-- **`setaccio_html.extract_html(raw_html: str) -> HtmlResult`** — Runs the complete 4-stage pipeline (DOM parse → boilerplate pruning → main-content & table extraction → Markdown normalization) and returns an `HtmlResult`.
+- **`setaccio_html.extract_html(raw_html: str) -> HtmlResult`** — Runs the full 4-stage pipeline (DOM parse → boilerplate pruning → main-content & table extraction → Markdown normalization) and returns an `HtmlResult`. Preserves `<h1>`, `<header>`, `<figcaption>`, inline/block links, fenced code blocks, and structured `<table>` data for human/LLM reading.
+- **`setaccio_html.extract_plain_text(raw_html: str) -> str`** — Fast single-pass body-text extractor over the pruned main-content subtree. **API Contract Note (`v0.2.0`):** `extract_plain_text` intentionally omits `<h1>` page titles, `<figcaption>`, and non-prose `<header>` blocks (matching article-body conventions such as ScrapingHub `articleBody`). Callers that need the page title or captions in plain text should read `extract_html(raw).title` or use `extract_html` (an explicit `include_h1` option is planned for `v0.3.0`).
 
 ### Types (`@derive(std.Json)`)
 
@@ -141,67 +155,43 @@ pub fn inspect_dom(raw_html: str) -> u64 {
 
 ### DOM & Helper Functions
 
-- `parse_html_dom(html: str) -> HtmlDom` — Error-tolerant O(N) HTML5 arena parser (512-depth nesting cap, void-element awareness, raw-text handling for `<script>`/`<style>`).
-- `select_main_content(dom: HtmlDom) -> (u64, Vec<bool>)` — Multi-pass boilerplate pruning and main-content subtree selector.
+- `parse_html_dom(html: str) -> HtmlDom` — Error-tolerant O(N) HTML5 arena parser (512-depth cap, dead-subtree lexer elision, 64-attr cap/element, WHATWG implicit closures).
+- `select_main_content(dom: HtmlDom) -> (u64, Vec<bool>)` — Multi-pass boilerplate pruning, semantic/density scoring, and contiguous prose envelope selection.
 - `is_pruned_element(node: HtmlNode) -> bool` — Checks whether a node matches chrome/boilerplate pruning rules.
-- `decode_html_entities(s: str) -> str` — Decodes 132 HTML5 named entities plus decimal (`&#160;`) and hexadecimal (`&#x20AC;`) numeric character references.
+- `decode_html_entities(s: str) -> str` — Decodes 132 HTML5 named entities plus decimal/hex numeric references with Windows-1252 `0x80–0x9F` remapping and soft-hyphen/ZWS stripping.
 - `html_get_attr(node: HtmlNode, attr_name: str) -> Option<str>` / `html_has_attr(node: HtmlNode, attr_name: str) -> bool`.
 
 ---
 
-## Deterministic 4-Stage Architecture
-
-```text
-Raw HTML (&str)
-   │
-   ▼  1. html_dom.blood — Error-Tolerant Arena DOM Parser
-   │     • Single-pass flat arena (zero recursive stack overflow, 512-depth cap)
-   │     • O(1) first-byte dispatch over 132 HTML5 named entities + &#dec;/&#xhex;
-   │
-   ▼  2. html_clean.blood — Multi-Pass Boilerplate & Content Selection
-   │     • Strips <script>, <style>, <noscript>, nav/footer/cookie/ad chrome
-   │     • Preserves <aside><article> and <aside><main> containers
-   │     • Text/tag/link-density + sibling-entropy scoring
-   │     • Document-level Link-Hub / Aggregator fallback when prose < 220 chars
-   │
-   ▼  3. html_extract.blood — Structured Table, Code & Metadata Extraction
-   │     • Data-table vs legacy layout-table classifier
-   │     • Financial/SEC spacer & currency-cell coalescing
-   │     • Fenced code blocks preserving language class & indentation
-   │     • Metadata extraction (title, description, author, published date, price)
-   │
-   ▼  4. Markdown & Whitespace Normalization
-         • UTF-8 NBSP (0xC2 0xA0) normalization outside fenced code blocks
-         • Verbatim provenance (zero fabricated text or altered numbers)
-```
-
----
-
-## Capabilities & Security Model
+## Capabilities, Memory & Operational Guardrails
 
 - **`caps: []`** — Strictly pure computation. Zero filesystem, network, clock, environment, or subprocess access.
 - **Zero `unsafe`, zero FFI, zero third-party packages.**
-- **Untrusted input safety:** O(N) single-pass parser with a 512-level nesting cap handles malformed HTML, unclosed tags, and multi-megabyte minified DOMs without stack exhaustion.
-- **Note on `elapsed_us`:** `extract_html` keeps `caps: []` and leaves `elapsed_us` at `0` so callers never have to grant `.Clock`; callers that want wall-clock timing measure around the call with `std.perf.now_ns()`.
+- **Dense-DOM Memory Warning:** Because `parse_html_dom` materializes a flat DOM arena in memory, ultra-dense synthetic HTML expands to **~18.9× input size in Peak RSS** (`192.5 MB` for a `10 MB` dense-card page, `945.6 MB` for a `50 MB` page — still lower than all tested Rust/Go/Python baselines; see [`bench/BENCHMARK.md`](bench/BENCHMARK.md)). In memory-constrained containers or multi-tenant services, **enforce an upstream max-input-bytes limit** before calling `extract_html` / `extract_plain_text` (built-in `max_input_bytes` / `max_nodes` caps are planned for `v0.3.0`).
+- **Note on `elapsed_us`:** `extract_html` keeps `caps: []` and leaves `elapsed_us` at `0` so callers never have to grant `.Clock`.
 
 ---
 
-## Limitations
+## Known Limitations & Failure Modes (`v0.2.0`)
 
-Be aware of what `setaccio_html` intentionally does **not** do:
+We disclose observed blind-evaluation failure modes transparently:
 
-- **No JavaScript execution (static HTML input only):** If a website serves an empty client-side SPA shell (`<div id="root"></div><script src="app.js"></script>`), fetch the rendered DOM with a browser driver first (for example via Chromium/CDP or [`pharos`](https://github.com/tedin7/pharos) / [`bloodwright`](https://github.com/tedin7/bloodwright)), then pass the rendered HTML to `setaccio_html.extract_html`.
-- **Adjacent CSS-separated inline `<span>` elements:** Two adjacent `<span>a.</span><span>b</span>` elements separated only via CSS margins (with no HTML whitespace between them) are concatenated faithfully per HTML5 text rules (`a.b`), avoiding corrupted tokens inside `<code>` spans.
-- **Not a full WHATWG browser tree-builder:** Designed for fast, deterministic content and table extraction rather than pixel-identical browser adoption-agency tree construction on exotic foster-parented markup.
-- **UTF-8 input expected:** Assumes valid UTF-8 `str` input (non-UTF-8 pages should be decoded to UTF-8 before calling `extract_html`).
-- **Pre-alpha Blood toolchain:** Built and verified with Blood `0.0.28` (`blood check --all-errors`, `blood lint` with 0 findings, `blood test --release` 8/8 passing).
+- **No JavaScript execution (static HTML input only):** Client-side SPA shells must be rendered first via a browser driver before passing HTML to `setaccio_html`.
+- **Not a full WHATWG adoption-agency tree builder:** Designed for fast deterministic content/table extraction rather than pixel-identical browser DOM reconstruction on exotic misnested formatting markup.
+- **Tail collapse & boilerplate edge cases (tracked for `v0.3.0`):**
+  - On untouched CleanEval (`738` pages), `3` large documents collapsed silently to `6` characters (`pc = 6`, F1 `0.0`) and `1` returned empty (`emp = 1`); Dragnet (`1,379` pages) also had `1` empty output (`emp = 1`).
+  - On untouched `google-trends-2017` (`180` pages), `4` pages exhibited a repeated `~22.7 KB` boilerplate-hijack failure.
+  - On `sh_holdout_91`, the `N = 8` non-ASCII subset scored `0.8286` vs `0.91–0.92` for baselines (whereas on CleanEval's `N = 16` non-ASCII subset, `setaccio_plain` led all 8 engines at `0.9293`). Broader multilingual/CJK/RTL evaluation (`N >= 100`) is planned for `v0.3.0`.
+  - `extract_html` (Markdown) retains `<header>`, `<figcaption>`, and inline links, causing lower precision than `extract_plain_text` on HTML4/CleanEval (`0.8723` vs `0.8957`) and ScrapingHub (`0.9412` vs `0.9524`), while outperforming `extract_plain_text` on Readability-115 (`0.9622` vs `0.9534`) and Dragnet-1379 (`0.8561` vs `0.8537`).
+- **UTF-8 input expected:** Decode non-UTF-8 byte streams to UTF-8 before calling the library.
+- **Pre-alpha Blood toolchain:** Built and verified with Blood `0.0.28` (`#de7e0ab5`; `blood check --all-errors`, `blood lint` with `0` findings, `blood test --release` `28/28` passing).
 
 ---
 
-## Reproducing the Benchmark
+## Reproducing Verification & Benchmarks
 
 ```sh
-# 1. Verify library tests and lints
+# 1. Verify library checks, lints, and release tests (28/28)
 blood load . && blood check --all-errors && blood lint && blood test --release
 
 # 2. Run the live-web benchmark (fetches 19 public pages into /tmp/setaccio_bench_pages)

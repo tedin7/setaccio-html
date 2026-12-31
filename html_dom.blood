@@ -56,7 +56,7 @@ priv fn is_void_tag(tag: str) -> bool {
 }
 
 priv fn is_raw_text_tag(tag: str) -> bool {
-    tag == "script" || tag == "style" || tag == "textarea" || tag == "title"
+    tag == "script" || tag == "style" || tag == "textarea" || tag == "title" || tag == "noscript"
 }
 
 priv fn is_ws_byte(b: u8) -> bool {
@@ -64,7 +64,7 @@ priv fn is_ws_byte(b: u8) -> bool {
 }
 
 priv fn push_utf8_codepoint(mut out: std.bytes.Bytes, cp: u64) {
-    if cp == 0 || cp > 0x10FFFF {
+    if cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) || (cp < 0x20 && cp != 0x09 && cp != 0x0A && cp != 0x0D) {
         return
     }
     if cp < 0x80 {
@@ -379,7 +379,7 @@ priv fn find_close_raw_tag(html: str, start: u64, tag: str) -> u64 {
             }
             p += 1
         }
-        if matched && (cand_end == n || is_ws_byte(html.byte(cand_end)) || html.byte(cand_end) == '>') {
+        if matched && (cand_end == n || is_ws_byte(html.byte(cand_end)) || html.byte(cand_end) == '>' || html.byte(cand_end) == '/') {
             return pos
         }
         i = pos + 2
@@ -438,13 +438,35 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
         if html.byte(i) == '<' {
             // Comment <!-- ... --> (byte checks avoid UTF-8 slice boundary panics)
             if i + 4 <= n && html.byte(i + 1) == '!' && html.byte(i + 2) == '-' && html.byte(i + 3) == '-' {
-                let end_c: u64 = html.find_from("-->", i + 4) catch { NotFound => n }
-                i = if end_c + 3 <= n { end_c + 3 } else { n }
+                let end_c: u64 = if i + 4 < n {
+                    html.find_from("-->", i + 4) catch { NotFound => n }
+                } else {
+                    n
+                }
+                i = if end_c < n && end_c + 3 <= n { end_c + 3 } else { n }
+                continue
+            }
+            // CDATA section <![CDATA[ ... ]]> (byte checks avoid UTF-8 slice boundary panics)
+            if i + 9 <= n
+                && html.byte(i + 1) == '!' && html.byte(i + 2) == '['
+                && html.byte(i + 3) == 'C' && html.byte(i + 4) == 'D'
+                && html.byte(i + 5) == 'A' && html.byte(i + 6) == 'T'
+                && html.byte(i + 7) == 'A' && html.byte(i + 8) == '[' {
+                let end_cd: u64 = if i + 9 < n {
+                    html.find_from("]]>", i + 9) catch { NotFound => n }
+                } else {
+                    n
+                }
+                i = if end_cd < n && end_cd + 3 <= n { end_cd + 3 } else { n }
                 continue
             }
             // Doctype / Processing Instruction <! ... > or <? ... >
             if i + 1 < n && (html.byte(i + 1) == '!' || html.byte(i + 1) == '?') {
-                let gt: u64 = html.find_from(">", i + 2) catch { NotFound => n }
+                let gt: u64 = if i + 2 < n {
+                    html.find_from(">", i + 2) catch { NotFound => n }
+                } else {
+                    n
+                }
                 i = if gt < n { gt + 1 } else { n }
                 continue
             }
@@ -455,7 +477,11 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
                 let t_st: u64 = j
                 while j < n && (is_ident_char(html.byte(j)) || html.byte(j) == '-') { j += 1 }
                 let close_tag: str = ascii_lower(html[t_st..j].clone())
-                let gt: u64 = html.find_from(">", j) catch { NotFound => n }
+                let gt: u64 = if j < n {
+                    html.find_from(">", j) catch { NotFound => n }
+                } else {
+                    n
+                }
                 i = if gt < n { gt + 1 } else { n }
                 // Pop up to matching tag if present in top 48 stack frames (strict O(N) worst-case)
                 let min_k: u64 = if stack.len() > max_close_scan + 1 { stack.len() - max_close_scan } else { 1 }
@@ -523,7 +549,7 @@ pub fn parse_html_dom(html: str) -> HtmlDom {
                     }
                     if !aname.is_empty() {
                         attrs.push(HtmlAttr { name: move aname, value: move aval })
-                    } else if j < n {
+                    } else if j == a_st && j < n {
                         j += 1
                     }
                 }

@@ -102,3 +102,259 @@ test "extraction is bit-exact deterministic across repeated runs" {
     assert r1.tables.len() == r2.tables.len()
     assert r1.headings.len() == r2.headings.len()
 }
+
+test "strips noscript rawtext tracking pixels in head and body" {
+    let html_head: str = "<html><head><title>News</title><noscript><img height=\"1\" width=\"1\" src=\"https://tracker.example/p.gif\"></noscript></head><body><article><h1>Headline</h1><p>First real article paragraph with enough prose to score above boilerplate.</p><p>Second real article paragraph ensuring extraction succeeds cleanly.</p></article></body></html>"
+    let r_head: HtmlResult = extract_html(html_head)
+    let p_head: str = extract_plain_text(html_head)
+    assert r_head.markdown.contains("First real article paragraph")
+    assert p_head.contains("First real article paragraph")
+    assert !r_head.markdown.contains("<img")
+    assert !r_head.markdown.contains("tracker.example")
+    assert !p_head.contains("<img")
+    assert !p_head.contains("tracker.example")
+
+    let html_body: str = "<html><body><noscript><img height=\"1\" width=\"1\" src=\"https://tracker.example/p.gif\"></noscript><article><h1>Headline</h1><p>First real article paragraph with enough prose to score above boilerplate.</p><p>Second real article paragraph ensuring extraction succeeds cleanly.</p></article></body></html>"
+    let r_body: HtmlResult = extract_html(html_body)
+    let p_body: str = extract_plain_text(html_body)
+    assert r_body.markdown.contains("First real article paragraph")
+    assert p_body.contains("First real article paragraph")
+    assert !r_body.markdown.contains("<img")
+    assert !r_body.markdown.contains("tracker.example")
+    assert !p_body.contains("<img")
+    assert !p_body.contains("tracker.example")
+}
+
+test "strips entity-escaped tracking pixels in body while preserving code blocks" {
+    let escaped_pixel: str = "<html><body class=\"ArticlePage-body\">&lt;img height=\"1\" width=\"1\" style=\"display:none\" src=\"http://tracker.example/p\"&gt;<article><h1>Title</h1><p>Real article paragraph one with enough prose to score cleanly.</p><p>Second paragraph of real prose.</p></article></body></html>"
+    let res: HtmlResult = extract_html(escaped_pixel)
+    let plain: str = extract_plain_text(escaped_pixel)
+    assert res.markdown.contains("Real article paragraph one")
+    assert res.markdown.contains("Second paragraph of real prose")
+    assert plain.contains("Real article paragraph one")
+    assert plain.contains("Second paragraph of real prose")
+    assert !res.markdown.contains("<img")
+    assert !res.markdown.contains("tracker.example")
+    assert !plain.contains("<img")
+    assert !plain.contains("tracker.example")
+
+    let code_html: str = "<html><body><article><p>Example HTML:</p><pre><code class=\"language-html\">&lt;img src=\"demo.png\" style=\"display:none\"&gt;</code></pre></article></body></html>"
+    let code_res: HtmlResult = extract_html(code_html)
+    assert code_res.markdown.contains("Example HTML:")
+    assert code_res.markdown.contains("<img src=\"demo.png\"")
+}
+
+test "preserves article inside ASP.NET WebForms root form while pruning inner forms" {
+    let html: str = "<html><body><form id=\"aspnetForm\" method=\"post\"><nav><a href=\"/\">Home</a></nav><article><h1>Commercial Moon Shot</h1><p>First long paragraph of real news article wrapped inside an ASP.NET WebForms root form tag.</p><p>Second long paragraph confirming the article body survives intact.</p></article><form class=\"newsletter\"><input type=\"email\"><button>Subscribe</button></form></form></body></html>"
+    let res: HtmlResult = extract_html(html)
+    let plain: str = extract_plain_text(html)
+    assert res.markdown.contains("First long paragraph of real news article")
+    assert res.markdown.contains("Second long paragraph confirming the article body")
+    assert plain.contains("First long paragraph of real news article")
+    assert plain.contains("Second long paragraph confirming the article body")
+    assert !res.markdown.contains("Subscribe")
+    assert !plain.contains("Subscribe")
+}
+
+test "modern SSR clickable-card list preserves all card headlines" {
+    let html: str = "<html><head><title>Transit Status</title></head><body><main><h1>Service Updates</h1><p>Real-time disruptions</p><div class=\"divide-y\"><a class=\"block\" href=\"/news/1\"><div data-slot=\"card\"><h2>Line A: normal service resumed after signal check</h2><span>Low</span></div></a><a class=\"block\" href=\"/news/2\"><div data-slot=\"card\"><h2>Line B: planned maintenance between Central and North</h2><span>Medium</span></div></a><a class=\"block\" href=\"/news/3\"><div data-slot=\"card\"><h2>Regional rail: regular operations across all corridors</h2><span>Info</span></div></a></div></main></body></html>"
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("Line A: normal service resumed after signal check")
+    assert res.markdown.contains("Line B: planned maintenance between Central and North")
+    assert res.markdown.contains("Regional rail: regular operations across all corridors")
+    assert res.clean_bytes > 200
+}
+
+test "prunes comments, related-stories, social-share, and preserves article body" {
+    let html: str = "<html><body><div class=\"article-page\"><div class=\"article-header\"><h1>Breaking Systems Analysis</h1><div class=\"byline\">By Jane Reporter</div><div class=\"social-share\"><a href=\"/tw\">Tweet</a><a href=\"/fb\">Share</a></div></div><div class=\"article-body\"><p>First substantive paragraph discussing deterministic arena allocators and linear-time DOM scoring in detail.</p><p>Second substantive paragraph explaining how single-pass parsing eliminates garbage collection pauses.</p><p>Third substantive paragraph validating memory bounds across heterogeneous documents.</p></div><div class=\"related-stories\"><h3>Related Stories</h3><a href=\"/r1\">Other Story One</a><a href=\"/r2\">Other Story Two</a></div><div id=\"comments\" class=\"comments-section\"><p>User123: Great post! I totally agree with this take on systems languages.</p><p>User456: Thanks for sharing, I had the same experience last week.</p></div></div></body></html>"
+    let res: HtmlResult = extract_html(html)
+    let plain: str = extract_plain_text(html)
+    assert res.markdown.contains("First substantive paragraph discussing deterministic arena allocators")
+    assert res.markdown.contains("Second substantive paragraph explaining how single-pass parsing")
+    assert res.markdown.contains("Third substantive paragraph validating memory bounds")
+    assert plain.contains("First substantive paragraph discussing deterministic arena allocators")
+    assert plain.contains("Second substantive paragraph explaining how single-pass parsing")
+    assert plain.contains("Third substantive paragraph validating memory bounds")
+    assert !res.markdown.contains("User123")
+    assert !res.markdown.contains("User456")
+    assert !res.markdown.contains("Other Story One")
+    assert !res.markdown.contains("Tweet")
+    assert !plain.contains("User123")
+    assert !plain.contains("User456")
+    assert !plain.contains("Other Story One")
+    assert !plain.contains("Tweet")
+}
+
+test "extract_plain_text contract omits h1, strips markdown prefixes, and is deterministic" {
+    let html: str = "<html><head><title>Engine Report</title></head><body><nav><a href=\"/\">Home</a><a href=\"/docs\">Docs</a></nav><article><h1>Top Level Article Headline</h1><p>Opening paragraph explaining linear-time HTML parsing and extraction guarantees.</p><h2>Architecture Details</h2><p>Closing paragraph confirming zero Markdown syntax leaks into plain text mode.</p></article><footer>Copyright 2026 Example Corp</footer></body></html>"
+    let p1: str = extract_plain_text(html)
+    let p2: str = extract_plain_text(html)
+    assert p1 == p2
+    assert !p1.contains("# ")
+    assert !p1.contains("Top Level Article Headline")
+    assert p1.contains("Architecture Details")
+    assert p1.contains("Opening paragraph explaining linear-time HTML parsing")
+    assert p1.contains("Closing paragraph confirming zero Markdown syntax leaks")
+    assert !p1.contains("Copyright 2026")
+
+    let minimal: str = extract_plain_text("<h1>Only Heading</h1>")
+    assert minimal == "Only Heading"
+}
+
+test "torture: 10000-deep nested divs stay linear without panicking" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><body>")
+    let i: u64 = 0
+    while i < 10000 {
+        buf.push_str("<div>")
+        i += 1
+    }
+    buf.push_str("<p>Deep payload survives 10000 nesting.</p>")
+    let html: str = bytes_to_str_safe(buf)
+    let res: HtmlResult = extract_html(html)
+    let plain: str = extract_plain_text(html)
+    assert res.markdown.contains("Deep payload survives 10000 nesting.")
+    assert plain.contains("Deep payload survives 10000 nesting.")
+}
+
+test "torture: unclosed script, style, noscript, comment, and CDATA stay safe" {
+    let cases: Vec<str> = [
+        "<html><body><article><p>Safe paragraph before unclosed script.</p></article><script>let x = 'leak_marker';",
+        "<html><body><article><p>Safe paragraph before unclosed style.</p></article><style>body { color: red; } /* leak_marker */",
+        "<html><body><article><p>Safe paragraph before unclosed noscript.</p></article><noscript><img src=\"https://tracker.example/leak_marker.gif\">",
+        "<html><body><article><p>Safe paragraph before unclosed comment.</p></article><!-- leak_marker",
+        "<html><body><article><p>Safe paragraph before unclosed cdata.</p></article><![CDATA[leak_marker"
+    ]
+    let i: u64 = 0
+    while i < cases.len() {
+        let html: str = cases[i]
+        let res: HtmlResult = extract_html(html)
+        let plain: str = extract_plain_text(html)
+        assert res.markdown.contains("Safe paragraph before unclosed")
+        assert plain.contains("Safe paragraph before unclosed")
+        assert !res.markdown.contains("leak_marker")
+        assert !plain.contains("leak_marker")
+        i += 1
+    }
+    assert i == 5
+
+    let bare_unclosed: Vec<str> = [
+        "<script>",
+        "<style>",
+        "<noscript>",
+        "<!--",
+        "<![CDATA["
+    ]
+    let j: u64 = 0
+    while j < bare_unclosed.len() {
+        let _ = extract_html(bare_unclosed[j])
+        let _ = extract_plain_text(bare_unclosed[j])
+        j += 1
+    }
+    assert j == 5
+}
+
+test "torture: entity bombs, numeric overflows, surrogates, and NUL stay safe" {
+    // Lone ampersand followed by 2,000 non-semicolon chars
+    let bomb_buf = std.bytes.Bytes.new()
+    bomb_buf.push_str("&")
+    let i: u64 = 0
+    while i < 2000 {
+        bomb_buf.push_str("a")
+        i += 1
+    }
+    let bomb: str = bytes_to_str_safe(bomb_buf)
+    let bomb_dec: str = decode_html_entities(bomb)
+    assert bomb_dec.len() == 2001
+    let bomb_html_buf = std.bytes.Bytes.new()
+    bomb_html_buf.push_str("<html><body><article><p>")
+    bomb_html_buf.push_str(bomb)
+    bomb_html_buf.push_str("</p></article></body></html>")
+    let bomb_html: str = bytes_to_str_safe(bomb_html_buf)
+    let _ = extract_html(bomb_html)
+    let _ = extract_plain_text(bomb_html)
+
+    // Repeated &amp; 1,000 times
+    let amps_buf = std.bytes.Bytes.new()
+    let k: u64 = 0
+    while k < 1000 {
+        amps_buf.push_str("&amp;")
+        k += 1
+    }
+    let amps: str = bytes_to_str_safe(amps_buf)
+    let amps_dec: str = decode_html_entities(amps)
+    assert amps_dec.len() == 1000
+    assert !amps_dec.contains("&amp;")
+    let amps_html_buf = std.bytes.Bytes.new()
+    amps_html_buf.push_str("<html><body><article><p>")
+    amps_html_buf.push_str(amps)
+    amps_html_buf.push_str("</p></article></body></html>")
+    let amps_html: str = bytes_to_str_safe(amps_html_buf)
+    let ar: HtmlResult = extract_html(amps_html)
+    let ap: str = extract_plain_text(amps_html)
+    assert !ar.markdown.contains("&amp;")
+    assert !ap.contains("&amp;")
+
+    // Overflow, out-of-range, UTF-16 lone surrogate, and NUL numeric entities
+    let edge_entities: str = "A&#999999999999999999999;B&#xFFFFFFFF;C&#55296;D&#0;E"
+    let edge_dec: str = decode_html_entities(edge_entities)
+    assert edge_dec.contains("A")
+    assert edge_dec.contains("B")
+    assert edge_dec.contains("C")
+    assert edge_dec.contains("D")
+    assert edge_dec.contains("E")
+    let b: u64 = 0
+    while b < edge_dec.len() {
+        assert edge_dec.byte(b) != 0u8
+        if b + 1 < edge_dec.len() {
+            assert !(edge_dec.byte(b) == 0xEDu8 && edge_dec.byte(b + 1) >= 0xA0u8)
+        }
+        b += 1
+    }
+
+    let edge_html: str = "<html><body><article><p>A&#999999999999999999999;B&#xFFFFFFFF;C&#55296;D&#0;E</p></article></body></html>"
+    let er: HtmlResult = extract_html(edge_html)
+    let ep: str = extract_plain_text(edge_html)
+    assert er.markdown.contains("A")
+    assert ep.contains("A")
+    let mb: u64 = 0
+    while mb < er.markdown.len() {
+        assert er.markdown.byte(mb) != 0u8
+        if mb + 1 < er.markdown.len() {
+            assert !(er.markdown.byte(mb) == 0xEDu8 && er.markdown.byte(mb + 1) >= 0xA0u8)
+        }
+        mb += 1
+    }
+    let eb: u64 = 0
+    while eb < ep.len() {
+        assert ep.byte(eb) != 0u8
+        if eb + 1 < ep.len() {
+            assert !(ep.byte(eb) == 0xEDu8 && ep.byte(eb + 1) >= 0xA0u8)
+        }
+        eb += 1
+    }
+}
+
+test "torture: malformed tags and UTF-8 boundaries next to delimiters" {
+    let malformed: Vec<str> = [
+        "<<<<<div a=\"unclosed",
+        "</p></div></body>",
+        "🚀<div a=\"unclosed&à日本語</p></div></body>🎉"
+    ]
+    let i: u64 = 0
+    while i < malformed.len() {
+        let _ = extract_html(malformed[i])
+        let _ = extract_plain_text(malformed[i])
+        i += 1
+    }
+
+    let multi_html: str = "<html><body><article><p>🚀èàü日本語&amp;<b>Caffè</b><br>中文测试&lt;3🎉</p></article></body></html>"
+    let res: HtmlResult = extract_html(multi_html)
+    let plain: str = extract_plain_text(multi_html)
+    assert res.markdown.contains("🚀èàü日本語&")
+    assert res.markdown.contains("Caffè")
+    assert res.markdown.contains("中文测试<3🎉")
+    assert plain.contains("🚀èàü日本語&")
+    assert plain.contains("Caffè")
+    assert plain.contains("中文测试<3🎉")
+}

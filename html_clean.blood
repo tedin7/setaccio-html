@@ -14,15 +14,33 @@ priv fn strip_ws_lower(s: str) -> str {
     out.to_str() catch { std.Malformed { .. } => ascii_lower(s) }
 }
 
-/// Internal prune check; `allow_aside` preserves `<aside>` wrappers that hold `<article>`/`<main>`.
-priv fn is_pruned_element_inner(node: HtmlNode, allow_aside: bool) -> bool {
+/// Lowercase ASCII string with attribute delimiters normalized to single ASCII spaces.
+priv fn normalize_attr_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if is_attr_delim(b) {
+            out.push_byte(' ')
+        } else {
+            out.push_byte(to_lower_ascii(b))
+        }
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => ascii_lower(s) }
+}
+
+/// Internal prune check; `allow_aside` preserves `<aside>` wrappers that hold `<article>`/`<main>`,
+/// and `allow_form` preserves page-level ASP.NET WebForms `<form>` wrappers.
+priv fn is_pruned_element_inner(node: HtmlNode, allow_aside: bool, allow_form: bool) -> bool {
     if node.kind != .Element {
         return false
     }
     let t: str = node.tag
     if t == "script" || t == "style" || t == "noscript" || t == "svg"
         || t == "iframe" || t == "template" || t == "head" || t == "nav"
-        || t == "footer" || (!allow_aside && t == "aside") || t == "button" || t == "form"
+        || t == "footer" || (!allow_aside && t == "aside") || t == "button"
+        || (!allow_form && t == "form")
         || t == "input" || t == "select" || t == "option" || t == "textarea"
         || t == "dialog" || t == "canvas" || t == "menu" || t == "optgroup"
         || t == "datalist"
@@ -63,7 +81,7 @@ priv fn is_pruned_element_inner(node: HtmlNode, allow_aside: bool) -> bool {
 
 /// Check whether an element should be unconditionally pruned (scripts, styles, hidden, chrome).
 pub fn is_pruned_element(node: HtmlNode) -> bool {
-    is_pruned_element_inner(node, false)
+    is_pruned_element_inner(node, false, false)
 }
 
 /// Elements whose descendants should not contribute to button/text/stat scans.
@@ -192,6 +210,13 @@ priv fn str_boilerplate_level(raw: str) -> u64 {
         || low.contains("action-bar") || low.contains("post-actions")
         || low.contains("sign-in") || low.contains("log-in")
         || low.contains("cookie consent") || low.contains("related articles")
+        || low.contains("article-meta") || low.contains("post-meta")
+        || low.contains("entry-meta") || low.contains("social-share")
+        || low.contains("author-bio") || low.contains("related-stories")
+        || low.contains("related-posts") || low.contains("more-stories")
+        || low.contains("read-more") || low.contains("most-popular")
+        || low.contains("most-read") || low.contains("reprints")
+        || low.contains("copyright-notice") || low.contains("breaking-news")
     {
         return 2
     }
@@ -227,6 +252,7 @@ priv fn str_boilerplate_level(raw: str) -> u64 {
                 || tok == "toolbar" || tok == "actions" || tok == "pagination" || tok == "pager"
                 || tok == "widget" || tok == "carousel" || tok == "banner" || tok == "legal"
                 || tok == "copyright" || tok == "disclaimer" || tok == "colophon"
+                || tok == "byline" || tok == "dateline" || tok == "meta"
             {
                 level = 1
             }
@@ -268,6 +294,107 @@ priv fn node_boilerplate_attr_level(node: HtmlNode) -> u64 {
         }
     }
     best
+}
+
+/// Detect unmistakable multi-paragraph boilerplate sections (comments, recirculation,
+/// author bio, share tools, tags, article footers, breadcrumbs, newsletter/paywall boxes).
+priv fn str_heavy_boilerplate_section(raw: str) -> bool {
+    if raw.is_empty() {
+        return false
+    }
+    let low: str = normalize_attr_lower(raw)
+    if low.contains("comment section") || low.contains("comment list")
+        || low.contains("comment box") || low.contains("comment area")
+        || low.contains("comment wrapper") || low.contains("comment container")
+        || low.contains("comments area") || low.contains("comments section")
+        || low.contains("comments wrapper") || low.contains("disqus thread")
+        || low.contains("coral talk") || low.contains("user comments")
+        || low.contains("reader comments")
+        || low.contains("related posts") || low.contains("related stories")
+        || low.contains("related articles") || low.contains("related news")
+        || low.contains("related content") || low.contains("related links")
+        || low.contains("related box") || low.contains("related items")
+        || low.contains("more stories") || low.contains("more articles")
+        || low.contains("more news") || low.contains("recommended stories")
+        || low.contains("recommended articles") || low.contains("recommended posts")
+        || low.contains("most popular") || low.contains("most read")
+        || low.contains("trending stories") || low.contains("also read")
+        || low.contains("read next") || low.contains("up next")
+        || low.contains("author bio") || low.contains("author box")
+        || low.contains("author card") || low.contains("author info")
+        || low.contains("about author") || low.contains("about the author")
+        || low.contains("article tags") || low.contains("post tags")
+        || low.contains("entry tags") || low.contains("tag list")
+        || low.contains("tags list") || low.contains("share tools")
+        || low.contains("share links") || low.contains("share box")
+        || low.contains("share buttons") || low.contains("social share")
+        || low.contains("social links") || low.contains("social bar")
+        || low.contains("article share") || low.contains("post share")
+        || low.contains("article footer") || low.contains("entry footer")
+        || low.contains("post footer") || low.contains("post navigation")
+        || low.contains("article navigation") || low.contains("newsletter signup")
+        || low.contains("newsletter box") || low.contains("email signup")
+        || low.contains("subscribe box") || low.contains("subscription box")
+        || low.contains("paywall banner")
+    {
+        return true
+    }
+    let n: u64 = low.len()
+    let i: u64 = 0
+    let prev_is_guard: bool = false
+    while i < n {
+        while i < n && low.byte(i) == ' ' {
+            i += 1
+        }
+        let st: u64 = i
+        while i < n && low.byte(i) != ' ' {
+            i += 1
+        }
+        if i > st {
+            let tok: str = low[st..i]
+            if tok == "commentlist" || tok == "disqus" || tok == "livefyre"
+                || tok == "spotim" || tok == "viafoura"
+                || tok == "outbrain" || tok == "taboola" || tok == "recirculation"
+                || tok == "revcontent" || tok == "mgid" || tok == "zergnet"
+                || tok == "reprints" || tok == "breadcrumb" || tok == "breadcrumbs"
+            {
+                return true
+            }
+            if (tok == "comments" || tok == "respond") && !prev_is_guard {
+                return true
+            }
+            prev_is_guard = tok == "no" || tok == "has" || tok == "with"
+                || tok == "allow" || tok == "disable" || tok == "enable"
+        }
+    }
+    false
+}
+
+priv fn node_is_heavy_boilerplate_section(node: HtmlNode) -> bool {
+    if node.kind != .Element {
+        return false
+    }
+    if html_get_attr(node, "class") is .Some(cls) {
+        if str_heavy_boilerplate_section(cls) {
+            return true
+        }
+    }
+    if html_get_attr(node, "id") is .Some(idv) {
+        if str_heavy_boilerplate_section(idv) {
+            return true
+        }
+    }
+    if html_get_attr(node, "aria-label") is .Some(al) {
+        if str_heavy_boilerplate_section(al) {
+            return true
+        }
+    }
+    if html_get_attr(node, "data-testid") is .Some(dt) {
+        if str_heavy_boilerplate_section(dt) {
+            return true
+        }
+    }
+    false
 }
 
 /// Iteratively collect bounded text from surviving nodes (no recursion, safe at depth 128).
@@ -555,6 +682,24 @@ priv fn has_disclosure_boilerplate_text(low: str) -> bool {
         || low.contains("todos los derechos reservados")
         || low.contains("accedi per")
         || low.contains("iscriviti alla")
+        || low.contains("to read the full story")
+        || low.contains("sign up for our")
+        || low.contains("email newsletters")
+        || low.contains("personal, non-commercial use")
+        || low.contains("for reprints")
+        || low.contains("visit our affiliate")
+        || low.contains("ad choices")
+        || low.contains("all comments")
+        || low.contains("leave a reply")
+        || low.contains("leave a comment")
+        || low.contains("post a comment")
+        || low.contains("add a comment")
+        || low.contains("join the conversation")
+        || low.contains("related stories")
+        || low.contains("most popular")
+        || low.contains("most read")
+        || low.contains("more stories")
+        || low.contains("also read")
 }
 
 priv fn has_combo_boilerplate_text(low: str) -> bool {
@@ -751,7 +896,8 @@ priv fn is_hub_root_candidate_tag(tag: str) -> bool {
 }
 
 /// Fallback selector for link-hub / news-aggregator / blog-index pages where link-density
-/// pruning wipes almost all body text. Runs only when `surviving_chars < 220 && raw_body_chars >= 600`.
+/// pruning wipes almost all body text. Runs only when
+/// `surviving_chars < 220 && raw_body_chars >= 200 && raw_body_chars > surviving_chars * 2`.
 priv fn run_link_hub_fallback(
     dom: HtmlDom,
     pass1_keep: [bool],
@@ -884,7 +1030,7 @@ priv fn run_link_hub_fallback(
     let body_chars: u64 = if has_body { hub_chars[body_idx] } else { hub_chars[0] }
 
     // Pick cleanest hub root:
-    // 1. Best <main> with >= 400 chars and >= 40% of body_chars
+    // 1. Best <main> with >= 150 chars and >= 25% of body_chars
     // 2. Else tightest section/table/ol/ul/article/div with >= 600 chars and >= 65% of body_chars
     // 3. Else body_idx (or 0 if no <body>)
     let best_main_found: bool = false
@@ -903,7 +1049,7 @@ priv fn run_link_hub_fallback(
             if nd.kind == .Element {
                 let hc: u64 = hub_chars[r]
                 let ht: u64 = hub_tags[r]
-                if nd.tag == "main" && hc >= 400 && hc * 100 >= body_chars * 40 {
+                if nd.tag == "main" && hc >= 150 && hc * 100 >= body_chars * 25 {
                     if !best_main_found || hc > best_main_chars
                         || (hc == best_main_chars && ht < best_main_tags)
                         || (hc == best_main_chars && ht == best_main_tags && r > best_main_idx)
@@ -949,8 +1095,10 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         return (0, [])
     }
 
-    // Pre-Pass 0: Bottom-up check for <aside> wrappers containing <article> or <main>
+    // Pre-Pass 0: Bottom-up check for <aside>/<form> wrappers holding main content
     let has_article_or_main: Vec<bool> = Vec.filled(n, false)
+    let has_table_or_h1: Vec<bool> = Vec.filled(n, false)
+    let p_desc_count: Vec<u64> = Vec.filled(n, 0)
     let i0: u64 = n
     while i0 > 0 {
         i0 -= 1
@@ -959,19 +1107,30 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             if is_raw_skip_tag(nd0.tag) {
                 continue
             }
-            if nd0.tag == "article" || nd0.tag == "main" {
-                has_article_or_main[i0] = true
-            } else {
-                let c0: u64 = 0
-                while c0 < nd0.children.len() {
-                    let ch0: u64 = nd0.children[c0]
-                    if ch0 < n && ch0 > i0 && has_article_or_main[ch0] {
-                        has_article_or_main[i0] = true
-                        break
+            let art_m: bool = nd0.tag == "article" || nd0.tag == "main"
+            let tbl_h1: bool = nd0.tag == "table" || nd0.tag == "h1"
+            let pc0: u64 = if nd0.tag == "p" { 1 } else { 0 }
+            let c0: u64 = 0
+            while c0 < nd0.children.len() {
+                let ch0: u64 = nd0.children[c0]
+                if ch0 < n && ch0 > i0 {
+                    if has_article_or_main[ch0] {
+                        art_m = true
                     }
-                    c0 += 1
+                    if has_table_or_h1[ch0] {
+                        tbl_h1 = true
+                    }
+                    pc0 += p_desc_count[ch0]
                 }
+                c0 += 1
             }
+            if art_m {
+                has_article_or_main[i0] = true
+            }
+            if tbl_h1 {
+                has_table_or_h1[i0] = true
+            }
+            p_desc_count[i0] = pc0
         }
     }
 
@@ -979,6 +1138,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
     let keep: Vec<bool> = Vec.filled(n, true)
     let is_btn: Vec<bool> = Vec.filled(n, false)
     let in_header: Vec<bool> = Vec.filled(n, false)
+    let in_main: Vec<bool> = Vec.filled(n, false)
 
     // Pass 1: Top-down hard pruning + button & raw-skip detection (O(N), non-recursive)
     let i1: u64 = 0
@@ -995,15 +1155,23 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             if in_header[p] {
                 in_header[i1] = true
             }
+            if in_main[p] {
+                in_main[i1] = true
+            }
         }
         if nd.kind == .Element && nd.tag == "header" {
             in_header[i1] = true
+        }
+        if nd.kind == .Element && nd.tag == "main" {
+            in_main[i1] = true
         }
         if !raw_skip[i1] && nd.kind == .Element && is_raw_skip_tag(nd.tag) {
             raw_skip[i1] = true
         }
         let allow_aside: bool = nd.kind == .Element && nd.tag == "aside" && has_article_or_main[i1]
-        if keep[i1] && is_pruned_element_inner(nd, allow_aside) {
+        let allow_form: bool = nd.kind == .Element && nd.tag == "form"
+            && (has_article_or_main[i1] || has_table_or_h1[i1] || p_desc_count[i1] >= 2)
+        if keep[i1] && is_pruned_element_inner(nd, allow_aside, allow_form) {
             keep[i1] = false
         }
         if !raw_skip[i1] && nd.kind == .Element {
@@ -1195,7 +1363,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             if tag == "h1" {
                 h1c += 1
                 hc += 1
-            } else if tag == "h2" || tag == "h3" {
+            } else if tag == "h2" || tag == "h3" || tag == "h4" {
                 hc += 1
             }
         }
@@ -1233,25 +1401,29 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     should_prune = true
                 }
             } else if codec == 0 && tblc == 0 {
+                let protect_main_cards: bool = false
+                if in_main[i2] && hc >= 2 {
+                    protect_main_cards = node_boilerplate_attr_level(nd) == 0
+                }
                 // Rule A: Sticky navbar / header with tiny brand <h1><a>Logo</a></h1> + many links
-                if pc == 0 && lcnt >= 3 && tc > 0 && lc * 100 >= tc * 75 {
+                if !protect_main_cards && pc == 0 && lcnt >= 3 && tc > 0 && lc * 100 >= tc * 75 {
                     should_prune = true
                 }
                 // Rule B: High link-density lists, navs, sidebars, upsells, navboxes (>= 55%)
-                if !should_prune && h1c == 0 && lcnt >= 2 && tc > 0 && lc * 100 >= tc * 55 {
+                if !should_prune && !protect_main_cards && h1c == 0 && lcnt >= 2 && tc > 0 && lc * 100 >= tc * 55 {
                     should_prune = true
                     if (tag == "ul" || tag == "ol") && lc * 100 >= tc * 60 {
                         has_dense_list[i2] = true
                     }
                 }
                 // Rule B2: Link-farm card column with short labels (e.g. "Recommended" + 3 cards + "2 min")
-                if !should_prune && h1c == 0 && pc <= 1 && lcnt >= 3
+                if !should_prune && !protect_main_cards && h1c == 0 && pc <= 1 && lcnt >= 3
                     && non_link < 160 && tc > 0 && lc * 100 >= tc * 40
                 {
                     should_prune = true
                 }
                 // Rule B1 (DR #1 Mechanism B1): Repeated-link-card / low sibling-entropy sieve
-                if !should_prune && h1c == 0 && pc <= 1 && lcnt >= 4
+                if !should_prune && !protect_main_cards && h1c == 0 && pc <= 1 && lcnt >= 4
                     && tc > 0 && lc * 100 >= tc * 50
                     && (tag == "div" || tag == "ul" || tag == "ol" || tag == "section")
                     && has_repeated_link_cards(dom, keep, link_count, i2)
@@ -1338,6 +1510,16 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     }
                 }
             }
+        }
+
+        // Heavy multi-paragraph boilerplate sections (comments, related stories, bio, share, tags, reprints)
+        if !should_prune && tc > 0
+            && (tag == "div" || tag == "section" || tag == "ul" || tag == "ol" || tag == "header" || tag == "dl")
+            && h1c == 0 && tblc == 0 && codec == 0
+            && tc * 100 < raw_body_chars * 65
+            && node_is_heavy_boilerplate_section(nd)
+        {
+            should_prune = true
         }
 
         // General real-world web chrome (Wikipedia [edit], GitHub reactions/actions, breadcrumbs, etc.)
@@ -1445,6 +1627,10 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             let cur_h1: u64 = h1_count[cur]
             let cur_tags: u64 = tag_count[cur]
             let cur_tc: u64 = total_chars[cur]
+            let cur_non_link: u64 = if cur_tc > link_chars[cur] { cur_tc - link_chars[cur] } else { 0 }
+            let cur_p: u64 = p_count[cur]
+            let cur_tbl: u64 = table_count[cur]
+            let cur_code: u64 = code_count[cur]
             let cur_dens: f64 = node_text_density(cur_tc, link_chars[cur], cur_tags)
             let threshold: f64 = cur_score * 0.92
 
@@ -1457,9 +1643,15 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                         let ch_h1: u64 = h1_count[ch]
                         let ch_tags: u64 = tag_count[ch]
                         let ch_tc: u64 = total_chars[ch]
+                        let ch_non_link: u64 = if ch_tc > link_chars[ch] { ch_tc - link_chars[ch] } else { 0 }
                         let tighter: bool = ch_tags < cur_tags || ch_tc < cur_tc
                         let keeps_h1: bool = ch_h1 > 0 || cur_h1 == 0
-                        if tighter && keeps_h1 {
+                        let keeps_body: bool = p_count[ch] >= 2
+                            && p_count[ch] * 100 >= cur_p * 85
+                            && ch_non_link * 100 >= cur_non_link * 80
+                            && table_count[ch] == cur_tbl
+                            && code_count[ch] == cur_code
+                        if tighter && (keeps_h1 || keeps_body) {
                             let ch_sc: f64 = node_prose_score(
                                 ch_tc,
                                 link_chars[ch],
@@ -1492,7 +1684,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
     }
 
     let surviving_chars: u64 = count_surviving_chars(dom, keep, cur)
-    if surviving_chars < 220 && raw_body_chars >= 600 {
+    if surviving_chars < 220 && raw_body_chars >= 200 && raw_body_chars > surviving_chars * 2 {
         return run_link_hub_fallback(dom, pass1_keep, raw_skip, raw_body_chars)
     }
 

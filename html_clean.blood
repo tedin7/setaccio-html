@@ -30,6 +30,101 @@ priv fn normalize_attr_lower(s: str) -> str {
     out.to_str() catch { std.Malformed { .. } => ascii_lower(s) }
 }
 
+/// Zero-alloc single-pass byte check for `starts_with_related_heading` triggers:
+/// returns true if `s` contains any UTF-8 lead byte (`>= 0xC0`) or any
+/// case-insensitive ASCII stem used by the multilingual related-heading list.
+priv fn may_be_related_heading_text(s: str) -> bool {
+    let n: u64 = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b: u8 = s.byte(i)
+        if b >= 0xC0u8 {
+            return true
+        }
+        let lb: u8 = to_lower_ascii(b)
+        let rem: u64 = n - i
+        if lb == 'r' && rem >= 5 {
+            let b1: u8 = to_lower_ascii(s.byte(i + 1))
+            let b2: u8 = to_lower_ascii(s.byte(i + 2))
+            let b3: u8 = to_lower_ascii(s.byte(i + 3))
+            let b4: u8 = to_lower_ascii(s.byte(i + 4))
+            if (b1 == 'e' && b2 == 'l' && b3 == 'a' && b4 == 't')
+                || (b1 == 'e' && b2 == 'c' && b3 == 'o' && b4 == 'm')
+            {
+                return true
+            }
+        } else if lb == 'm' && rem >= 5 {
+            if to_lower_ascii(s.byte(i + 1)) == 'a'
+                && to_lower_ascii(s.byte(i + 2)) == 'y'
+                && s.byte(i + 3) == ' '
+                && to_lower_ascii(s.byte(i + 4)) == 'a'
+            {
+                return true
+            }
+        } else if lb == 'c' && rem >= 6 {
+            if to_lower_ascii(s.byte(i + 1)) == 'o'
+                && to_lower_ascii(s.byte(i + 2)) == 'r'
+                && to_lower_ascii(s.byte(i + 3)) == 'r'
+                && to_lower_ascii(s.byte(i + 4)) == 'e'
+                && to_lower_ascii(s.byte(i + 5)) == 'l'
+            {
+                return true
+            }
+        } else if lb == 'i' && rem >= 7 {
+            if to_lower_ascii(s.byte(i + 1)) == 'n'
+                && to_lower_ascii(s.byte(i + 2)) == 't'
+                && to_lower_ascii(s.byte(i + 3)) == 'e'
+                && to_lower_ascii(s.byte(i + 4)) == 'r'
+                && to_lower_ascii(s.byte(i + 5)) == 'e'
+                && to_lower_ascii(s.byte(i + 6)) == 's'
+            {
+                return true
+            }
+        } else if lb == 'v' && rem >= 4 {
+            let b1: u8 = to_lower_ascii(s.byte(i + 1))
+            let b2: u8 = to_lower_ascii(s.byte(i + 2))
+            let b3: u8 = to_lower_ascii(s.byte(i + 3))
+            if b1 == 'o' && ((b2 == 'c' && b3 == 'e') || (b2 == 'u' && b3 == 's')) {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+/// True when an `<aside>` carries a strong unambiguous article/blog-post `class`/`id` cue
+/// and no boilerplate attribute cues (e.g. `<aside class="blogPost">`).
+priv fn is_positive_article_aside(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.attr_len == 0u16 || node_boilerplate_attr_level(dom, nd) > 0 {
+        return false
+    }
+    if has_positive_article_attr(dom, nd) {
+        return true
+    }
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" {
+            let av: str = dom.attrs_pool[ai].value
+            if !av.is_empty() {
+                let low: str = normalize_attr_lower(av)
+                if low.contains("blogpost") || low.contains("blog post")
+                    || low.contains("blogcontent") || low.contains("blog content")
+                    || low.contains("article post") || low.contains("entry post")
+                    || low.contains("single post")
+                {
+                    return true
+                }
+            }
+        }
+        ai += 1
+    }
+    false
+}
+
 /// Zero-allocation check equivalent to `strip_ws_lower(s) == target_lower`.
 priv fn eq_strip_ws_lower(s: str, target_lower: str) -> bool {
     let i: u64 = 0
@@ -1157,36 +1252,15 @@ priv fn is_whitespace_only(s: str) -> bool {
     true
 }
 
-/// Zero-alloc case-insensitive scan for `"html"` or `"<ul>"` in a text slice.
+/// Vectorized substring pre-filter for `"html"`, `"<ul>"`, or `"blockquote"` in a text slice.
 priv fn ascii_contains_html_or_ul(s: str) -> bool {
-    let n: u64 = s.len()
-    if n < 4 {
-        return false
-    }
-    let i: u64 = 0
-    while i + 4 <= n {
-        let b0: u8 = to_lower_ascii(s.byte(i))
-        if b0 == 'h'
-            && to_lower_ascii(s.byte(i + 1)) == 't'
-            && to_lower_ascii(s.byte(i + 2)) == 'm'
-            && to_lower_ascii(s.byte(i + 3)) == 'l'
-        {
-            return true
-        }
-        if b0 == '<'
-            && to_lower_ascii(s.byte(i + 1)) == 'u'
-            && to_lower_ascii(s.byte(i + 2)) == 'l'
-            && s.byte(i + 3) == '>'
-        {
-            return true
-        }
-        i += 1
-    }
-    false
+    s.len() >= 4
+        && (s.contains("HTML") || s.contains("html") || s.contains("Html")
+            || s.contains("<ul>") || s.contains("<UL>") || s.contains("blockquote"))
 }
 
 /// Zero-alloc pre-filter checking whether a `<p>` node has a direct text child
-/// or direct `strong`/`b`/`small`/`span` text child containing `"html"` or `"<ul>"`.
+/// or direct `strong`/`b`/`small`/`span`/`code`/`abbr` text child containing `"html"` or `"<ul>"`.
 priv fn p_may_be_allowed_html(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
     let n: u64 = dom.nodes.len()
     let ch: u64 = dom.nodes[idx].first_child.to_u64()
@@ -1198,7 +1272,8 @@ priv fn p_may_be_allowed_html(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
                     return true
                 }
             } else if cnd.kind == .Element
-                && (cnd.text == "strong" || cnd.text == "b" || cnd.text == "small" || cnd.text == "span")
+                && (cnd.text == "strong" || cnd.text == "b" || cnd.text == "small"
+                    || cnd.text == "span" || cnd.text == "code" || cnd.text == "abbr")
             {
                 let gc: u64 = cnd.first_child.to_u64()
                 while gc != 0 && gc < n {
@@ -1216,12 +1291,140 @@ priv fn p_may_be_allowed_html(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
     false
 }
 
+/// True when a `<p>` carries an explicit allowed-tags `class`/`id` attribute
+/// (e.g. WordPress `<p class="form-allowed-tags">`).
+priv fn p_has_allowed_tags_attr(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
+        return false
+    }
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" {
+            let av: str = dom.attrs_pool[ai].value
+            if av.len() >= 11 && (av.contains("allowed") || av.contains("Allowed")) {
+                let low: str = normalize_attr_lower(av)
+                if low.contains("allowed tags") || low.contains("allowedtags") {
+                    return true
+                }
+            }
+        }
+        ai += 1
+    }
+    false
+}
+
+/// Checks whether `s` begins with ASCII `"notify"` (case-insensitive) at byte offset `st`.
+priv fn bytes_start_with_notify_ci(s: str, st: u64) -> bool {
+    if st + 6 > s.len() {
+        return false
+    }
+    let b0: u8 = s.byte(st)
+    if b0 != 'n' && b0 != 'N' {
+        return false
+    }
+    let b1: u8 = s.byte(st + 1)
+    let b2: u8 = s.byte(st + 2)
+    let b3: u8 = s.byte(st + 3)
+    let b4: u8 = s.byte(st + 4)
+    let b5: u8 = s.byte(st + 5)
+    (b1 == 'o' || b1 == 'O')
+        && (b2 == 't' || b2 == 'T')
+        && (b3 == 'i' || b3 == 'I')
+        && (b4 == 'f' || b4 == 'F')
+        && (b5 == 'y' || b5 == 'Y')
+}
+
+/// Zero-alloc O(1) first-byte pre-filter checking whether the first non-whitespace
+/// text of an element (or direct `label`/`span` child) starts with `"notify"`.
+priv fn node_may_be_comment_notify(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
+    let n: u64 = dom.nodes.len()
+    let ch: u64 = dom.nodes[idx].first_child.to_u64()
+    while ch != 0 && ch < n {
+        if ch > idx && keep[ch] {
+            let cnd: HtmlNode = dom.nodes[ch]
+            if cnd.kind == .Text {
+                let t: str = cnd.text
+                let tn: u64 = t.len()
+                let i: u64 = 0
+                while i < tn && is_ascii_ws(t.byte(i)) {
+                    i += 1
+                }
+                if i < tn {
+                    return bytes_start_with_notify_ci(t, i)
+                }
+            } else if cnd.kind == .Element && (cnd.text == "label" || cnd.text == "span") {
+                let gc: u64 = cnd.first_child.to_u64()
+                while gc != 0 && gc < n {
+                    if gc > ch && keep[gc] && dom.nodes[gc].kind == .Text {
+                        let gt: str = dom.nodes[gc].text
+                        let gn: u64 = gt.len()
+                        let j: u64 = 0
+                        while j < gn && is_ascii_ws(gt.byte(j)) {
+                            j += 1
+                        }
+                        if j < gn {
+                            return bytes_start_with_notify_ci(gt, j)
+                        }
+                    }
+                    gc = dom.nodes[gc].next_sibling.to_u64()
+                }
+            }
+        }
+        ch = dom.nodes[ch].next_sibling.to_u64()
+    }
+    false
+}
+
 /// True when lowercased `<p>` text matches a comment-form allowed-HTML hint line.
 priv fn is_allowed_html_comment_p(low: str) -> bool {
     low.contains("allowed html:") || low.contains("allowed html tags")
-        || low.contains("you may use these html tags")
+        || (low.contains("you may use these") && (low.contains("html") || low.contains("tags")))
         || low.contains("html tags allowed")
         || low.contains("<ul> <ol> <li>")
+        || (low.contains("<blockquote") && low.contains("<cite>") && low.contains("<code>"))
+}
+
+/// Cold Pass 2 check for comment-form allowed-HTML hints (`<p>`) and email
+/// subscription prompts (`<p>`/`<label>`), kept out of `select_main_content`
+/// so LLVM preserves inlining on the hot DP loop.
+priv fn is_cold_comment_hint_node(
+    dom: HtmlDom,
+    keep: [bool],
+    stats: [NodeStats],
+    nd: HtmlNode,
+    tag: str,
+    i2: u64,
+    tc: u32,
+    h1c: u16,
+    tblc: u16,
+    codec: u16,
+    bqc: u16,
+) -> bool {
+    if h1c != 0u16 || tblc != 0u16 {
+        return false
+    }
+    if tag == "p"
+        && (p_has_allowed_tags_attr(dom, nd) || p_may_be_allowed_html(dom, keep, i2))
+    {
+        let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, i2, 480))
+        if is_allowed_html_comment_p(low_txt) {
+            return true
+        }
+    }
+    if codec == 0u16 && bqc == 0u16 && tc >= 28u32 && tc < 80u32
+        && node_may_be_comment_notify(dom, keep, i2)
+    {
+        let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, i2, 80))
+        if low_txt.contains("notify me of follow-up comments")
+            || low_txt.contains("notify me of new posts by email")
+        {
+            return true
+        }
+    }
+    false
 }
 
 /// True when a <div> wraps ONLY a single surviving <p> child (no headings/tables/code/lists/blockquote).
@@ -2230,28 +2433,41 @@ priv fn starts_with_related_heading(
         return false
     }
     let htc: u32 = stats[first_ch].total_chars
-    if htc == 0u32 || htc > 70u32 {
+    if htc < 6u32 || htc > 70u32 || stats[first_ch].tag_count > 6u32 {
         return false
     }
-    let a_st: u64 = hnd.attr_start.to_u64()
-    let a_en: u64 = a_st + hnd.attr_len.to_u64()
-    let ai: u64 = a_st
-    while ai < a_en && ai < dom.attrs_pool.len() {
-        let an: str = dom.attrs_pool[ai].name
-        if an == "class" || an == "id" {
-            let alow: str = ascii_lower(dom.attrs_pool[ai].value)
-            if alow.contains("relatedpost")
-                || alow.contains("related-post")
-                || alow.contains("related_post")
-            {
-                return true
+    if hnd.attr_len > 0u16 {
+        let a_st: u64 = hnd.attr_start.to_u64()
+        let a_en: u64 = a_st + hnd.attr_len.to_u64()
+        let ai: u64 = a_st
+        while ai < a_en && ai < dom.attrs_pool.len() {
+            let an: str = dom.attrs_pool[ai].name
+            if an == "class" || an == "id" {
+                let av: str = dom.attrs_pool[ai].value
+                if av.len() >= 11 && (av.contains("related") || av.contains("Related")) {
+                    let alow: str = ascii_lower(av)
+                    if alow.contains("relatedpost")
+                        || alow.contains("related-post")
+                        || alow.contains("related_post")
+                    {
+                        return true
+                    }
+                }
             }
+            ai += 1
         }
-        ai += 1
     }
-    let raw_t: str = collect_node_text_bounded(dom, keep, stats, first_ch, 70)
+    let fc: u64 = hnd.first_child.to_u64()
+    let raw_t: str = if fc != 0 && fc < n && keep[fc]
+        && dom.nodes[fc].kind == .Text
+        && dom.nodes[fc].next_sibling == 0u32
+    {
+        dom.nodes[fc].text
+    } else {
+        collect_node_text_bounded(dom, keep, stats, first_ch, 70)
+    }
     let trimmed: str = raw_t.trim()
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || !may_be_related_heading_text(trimmed) {
         return false
     }
     let pref: str = ascii_lower(trimmed)
@@ -2373,7 +2589,8 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                 f1 = f1 | F_RAW_SKIP
             }
         }
-        let allow_aside: bool = nd.kind == .Element && nd.text == "aside" && (f1 & F_ART_OR_MAIN) != 0u16
+        let allow_aside: bool = nd.kind == .Element && nd.text == "aside"
+            && ((f1 & F_ART_OR_MAIN) != 0u16 || is_positive_article_aside(dom, nd))
         let allow_form: bool = nd.kind == .Element && nd.text == "form"
             && ((f1 & (F_ART_OR_MAIN | F_TBL_OR_H1)) != 0u16 || stats[i1].p_count >= 2u16)
         if stats[i1].p_count != 0u16 {
@@ -2921,16 +3138,13 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
             }
         }
 
-        // Comment-form allowed-HTML hint <p> (e.g. "Allowed HTML: <a> <blockquote> ...")
-        if !protect_semantic && !should_prune && tag == "p"
-            && tc > 0u32 && tc < 280u32
-            && h1c == 0u16 && tblc == 0u16 && codec == 0u16
-            && p_may_be_allowed_html(dom, keep, i2)
+        // Comment-form allowed-HTML hint (<p>) and email subscription prompt (<p>/<label>)
+        if !protect_semantic && !should_prune
+            && (tag == "p" || tag == "label")
+            && tc > 0u32 && tc < 480u32 && h1c == 0u16 && tblc == 0u16
+            && is_cold_comment_hint_node(dom, keep, stats, nd, tag, i2, tc, h1c, tblc, codec, bqc)
         {
-            let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, i2, 280))
-            if is_allowed_html_comment_p(low_txt) {
-                should_prune = true
-            }
+            should_prune = true
         }
 
         // Standalone timestamp/dateline wrappers containing <time>
@@ -2990,14 +3204,14 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         // Multilingual related-content section pruning by leading heading label
         if !protect_semantic && !should_prune
             && (tag == "div" || tag == "section")
-            && h1c == 0u16 && tblc == 0u16 && codec == 0u16
+            && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && lcnt >= 2u16
             && tc >= 60u32 && tc <= 4500u32 && tc64 * 100 < raw_body_chars * 85
             && starts_with_related_heading(dom, keep, stats, i2)
         {
             should_prune = true
         }
         if !should_prune && tag == "article"
-            && h1c == 0u16 && tblc == 0u16 && codec == 0u16
+            && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && lcnt >= 2u16
             && tc >= 60u32 && tc <= 4500u32 && tc64 * 100 < raw_body_chars * 85
             && !is_article_body_attr(dom, nd)
             && starts_with_related_heading(dom, keep, stats, i2)

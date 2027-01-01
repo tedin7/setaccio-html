@@ -857,3 +857,39 @@ test "v040_100kb_prefix_attrs_no_fail_open" {
     assert !res.markdown.contains("CMP_TRAP")
     assert !res.markdown.contains("HIDDEN_TRAP")
 }
+
+test "v050_aside_blogpost_preserved_vs_sidebar_pruned" {
+    let html: str = "<html><body><aside class=\"sidebar\"><p>Popular widget links and sidebar promo blurb exceeding 150 characters so allow_aside fallback cannot rely on empty body detection at all.</p></aside><aside class=\"blogPost\"><div class=\"blogContent\"><p>Main editorial story paragraph one discussing deterministic systems engineering and parser invariants.</p><p>Second detailed paragraph with concrete analysis and benchmark methodology.</p></div></aside></body></html>"
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert plain.contains("Main editorial story paragraph")
+    assert plain.contains("Second detailed paragraph")
+    assert !plain.contains("Popular widget links")
+    assert res.markdown.contains("Main editorial story paragraph")
+    assert res.markdown.contains("Second detailed paragraph")
+    assert !res.markdown.contains("Popular widget links")
+}
+
+test "v050_wordpress_form_allowed_tags_and_notify_pruned" {
+    let html: str = "<html><body><article><p>First real article paragraph describing deterministic HTML extraction rules and invariant preservation across blog templates.</p><p>Second real article paragraph documenting predictable plain text and Markdown output with zero boilerplate leakage.</p><p class=\"form-allowed-tags\">You may use these <abbr title=\"HyperText Markup Language\">HTML</abbr> tags and attributes: <code>&lt;a href=\"\" title=\"\"&gt; &lt;blockquote cite=\"\"&gt; &lt;cite&gt; &lt;code&gt; &lt;strong&gt;</code></p><p>Notify me of follow-up comments by email.</p><p>Notify me of new posts by email.</p></article></body></html>"
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert plain.contains("First real article paragraph describing deterministic")
+    assert plain.contains("Second real article paragraph documenting predictable")
+    assert !plain.contains("You may use these")
+    assert !plain.contains("blockquote cite")
+    assert !plain.contains("Notify me of follow-up comments")
+    assert res.markdown.contains("First real article paragraph describing deterministic")
+    assert res.markdown.contains("Second real article paragraph documenting predictable")
+    assert !res.markdown.contains("You may use these")
+    assert !res.markdown.contains("blockquote cite")
+    assert !res.markdown.contains("Notify me of follow-up comments")
+}
+
+test "v050_related_heading_fastpath_preserves_cards_prunes_related" {
+    let html: str = "<html><body><main><article><p>Real article lead paragraph explaining flat arena DOM traversal in pure Blood without allocation.</p><p>Second paragraph proving linear scaling up to sixteen megabytes.</p></article><div class=\"card\"><h3>Card Title</h3><p>Card summary line with prose words and enough text to stay above sixty characters cleanly.</p></div><section><h3>You May Also Like</h3><ul><li><a href=\"/a\">Other Story One</a></li><li><a href=\"/b\">Other Story Two</a></li></ul></section></main></body></html>"
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Real article lead paragraph")
+    assert !plain.contains("You May Also Like")
+    assert !plain.contains("Other Story One")
+}

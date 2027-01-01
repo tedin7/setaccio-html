@@ -21,6 +21,15 @@
   <a href="#capabilities-memory--operational-guardrails"><img src="https://img.shields.io/badge/caps-%5B%5D%20zero%20I%2FO-2ea043.svg" alt="Capabilities"></a>
 </p>
 
+<p align="center">
+  <a href="https://tedin7.github.io/setaccio-html/">
+    <picture>
+      <source srcset="site/demo.webp" type="image/webp">
+      <img src="site/headline.png" width="800" alt="setaccio-html live demo preview">
+    </picture>
+  </a>
+</p>
+
 **Fast, 100% deterministic HTML-to-Markdown, plain-text, table, and metadata extractor written in pure [Blood](https://github.com/anomalyco/blood).**
 
 Zero neural networks, zero ML weights, zero external dependencies, zero `unsafe`, zero FFI, and **`caps: []`**. Compiles to a **`485.5 KiB` (x86_64)** / **`378.5 KiB` (aarch64)** stripped native binary designed for AI agents, crawlers, search indexing, and RAG pipelines.

@@ -1,0 +1,40 @@
+# setaccio-html
+
+> Pure-Blood (`caps: []`), zero-dependency, deterministic HTML-to-Markdown, plain-text, table, and metadata extractor.
+
+## Package
+
+- Repo: https://github.com/tedin7/setaccio-html
+- Package name: `setaccio_html` (`v0.4.0`)
+- Capabilities: `caps: []` (zero filesystem, network, process, FFI, or `unsafe`)
+- Dependencies: none (Blood stdlib only)
+- License: MIT
+- Toolchain: Blood `0.0.28`
+
+## Install
+
+```sh
+blood pkg add github:tedin7/setaccio-html@v0.4.0 --name setaccio_html
+```
+
+## Key API
+
+- `types.blood`: `HtmlResult`, `PlainTextResult`, `HtmlMeta`, `HtmlTable`, `HtmlLink`, `ExtractOptions`, `TruncationReason`, `default_extract_options()`, `extract_options_for_markdown()`, `truncation_reason_str(r)`
+- `html_dom.blood`: `parse_html_dom(html)`, `parse_html_dom_with(html, max_input_bytes, max_nodes)`, `decode_html_entities(s)`, `html_node_tag(node)`, `html_get_attr(dom, node_idx, attr_name)`, `html_has_attr(dom, node_idx, attr_name)`, `extract_safe_noscript_html(raw_html, max_input_bytes)`
+- `html_clean.blood`: `is_pruned_element(dom, node_idx)`, `select_main_content(dom)`
+- `html_extract.blood`: `extract_plain_text(raw_html)`, `extract_plain_text_with(raw_html, opts)`, `extract_plain_text_detailed(raw_html, opts)`, `extract_html(raw_html)`, `extract_html_with(raw_html, opts)`
+
+## Development
+
+```sh
+blood check --all-errors
+blood lint
+BLOOD_NO_VERDICT_CACHE=1 blood test
+```
+
+## Docs
+
+- [JOIN.md](JOIN.md): coding-agent onboarding and contributor workflow
+- [docs/ROADMAP.md](docs/ROADMAP.md): current capabilities and planned work
+- [CONTRIBUTING.md](CONTRIBUTING.md): contribution guidelines and PR checklist
+- [README.md](README.md): highlights, benchmarks, and security model

@@ -1,9 +1,12 @@
 # setaccio-html
 
+[![CI](https://github.com/tedin7/setaccio-html/actions/workflows/ci.yml/badge.svg)](https://github.com/tedin7/setaccio-html/actions/workflows/ci.yml)
 [![BloodPkg](https://img.shields.io/badge/BloodPkg-setaccio__html-c41e3a.svg)](https://bloodpkg.org/pkg/tedin7/setaccio-html/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Blood](https://img.shields.io/badge/blood-0.0.28%20pre--alpha-e3142b.svg)](https://github.com/anomalyco/blood)
 [![Capabilities](https://img.shields.io/badge/caps-%5B%5D%20zero%20I%2FO-2ea043.svg)](#capabilities--security-model)
+
+[Roadmap](docs/ROADMAP.md) · [Join with an agent](JOIN.md) · [Contributing](CONTRIBUTING.md) · [llms.txt](llms.txt)
 
 **Fast, 100% deterministic HTML-to-Markdown, plain-text, table, and metadata extractor written in pure [Blood](https://github.com/anomalyco/blood).**
 

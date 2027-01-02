@@ -2552,14 +2552,32 @@ priv fn eq_bytes_ci_at(s: str, st: u64, target_lower: str) -> bool {
     true
 }
 
-/// Zero-alloc case-insensitive pre-filter for attributes that may reference comments.
+/// Zero-alloc single-pass case-insensitive pre-filter for attributes that may reference comments.
 priv fn str_may_be_comment_attr(s: str) -> bool {
     let n: u64 = s.len()
     if n < 5 {
         return false
     }
     let bs: [u8] = s
-    bytes_pool_contains_ci_raw(bs, n, POOL_MAY_CMT_ATTR_ST, POOL_MAY_CMT_ATTR_EN)
+    let i: u64 = 0
+    let lim: u64 = n - 4
+    while i < lim {
+        let b0: u8 = to_lower_ascii(bs[i])
+        let may: bool = if b0 == 'c' {
+            to_lower_ascii(bs[i + 1]) == 'o'
+        } else if b0 == 'd' || b0 == 'l' || b0 == 'v' {
+            to_lower_ascii(bs[i + 1]) == 'i'
+        } else if b0 == 's' {
+            to_lower_ascii(bs[i + 1]) == 'p'
+        } else {
+            false
+        }
+        if may && bytes_pool_match_ci_at(bs, i, n, POOL_MAY_CMT_ATTR_ST, POOL_MAY_CMT_ATTR_EN) {
+            return true
+        }
+        i += 1
+    }
+    false
 }
 
 priv fn node_may_be_comment_attr(raw: str, sdom: SpanDom, nd: SpanNode) -> bool {
@@ -2948,9 +2966,9 @@ priv fn node_author_or_profile_attr_tier(raw: str, sdom: SpanDom, nd: SpanNode) 
             let vn: u64 = val.len()
             if vn >= 7 {
                 let bs: [u8] = val
-                let has_author: bool = bytes_contains_ci_raw(bs, vn, "author")
+                let has_author: bool = vn >= 9 && bytes_contains_ci_raw(bs, vn, "author")
                 let has_profile: bool = bytes_contains_ci_raw(bs, vn, "profile")
-                let has_bio: bool = bytes_contains_ci_raw(bs, vn, "bio")
+                let has_bio: bool = (has_author || vn >= 10) && bytes_contains_ci_raw(bs, vn, "bio")
                 if has_author || has_profile || has_bio {
                     if has_author && vn >= 9 {
                         if (has_bio && (bytes_contains_ci_raw(bs, vn, "author-bio")
@@ -3375,13 +3393,14 @@ priv fn is_pass3_chrome_container(raw: str, sdom: SpanDom, nd: SpanNode, f: u16)
     if tid == TAG_BODY || tid == TAG_ARTICLE || tid == TAG_MAIN {
         return false
     }
-    if (f & F_ART_OR_MAIN) != 0u16 || is_article_body_attr(raw, sdom, nd) || has_positive_article_attr(raw, sdom, nd) {
+    if (f & F_ART_OR_MAIN) != 0u16 {
         return false
     }
     let is_chrome: bool = false
     let has_widget: bool = false
     let has_profile: bool = false
     let has_profile_peer: bool = false
+    let has_long_attr: bool = false
     let a_st: u64 = nd.attr_or_tmeta.to_u64()
     let a_en: u64 = a_st + nd.attr_len.to_u64()
     let ai: u64 = a_st
@@ -3392,6 +3411,9 @@ priv fn is_pass3_chrome_container(raw: str, sdom: SpanDom, nd: SpanNode, f: u16)
             let val: view str = span_attr_val_view(raw, sdom, a)
             let vn: u64 = val.len()
             if vn >= 6 {
+                if vn >= 9 {
+                    has_long_attr = true
+                }
                 if str_has_article_body_cue(val) {
                     return false
                 }
@@ -3463,8 +3485,11 @@ priv fn is_pass3_chrome_container(raw: str, sdom: SpanDom, nd: SpanNode, f: u16)
     if !is_chrome && has_profile && (has_widget || has_profile_peer) {
         is_chrome = true
     }
-    if !is_chrome && node_author_or_profile_attr_tier(raw, sdom, nd) == 2u8 {
+    if !is_chrome && has_long_attr && node_author_or_profile_attr_tier(raw, sdom, nd) == 2u8 {
         is_chrome = true
+    }
+    if is_chrome && (is_article_body_attr(raw, sdom, nd) || has_positive_article_attr(raw, sdom, nd)) {
+        return false
     }
     is_chrome
 }
@@ -6666,6 +6691,18 @@ priv fn str_has_article_body_cue(raw: str) -> bool {
     if n < 4 {
         return false
     }
+    if n == 4 {
+        let b0: u8 = raw.byte(0)
+        return (b0 == 'k' || b0 == 'K') && eq_bytes_ci_at(raw, 0, "kiji")
+    }
+    if n == 5 {
+        let b0: u8 = raw.byte(0)
+        if (b0 == 'k' || b0 == 'K') && eq_bytes_ci_at(raw, 0, "kiji") {
+            return true
+        }
+        let b1: u8 = raw.byte(1)
+        return (b1 == 'k' || b1 == 'K') && eq_bytes_ci_at(raw, 1, "kiji")
+    }
     let bs: [u8] = raw
     if (bytes_scan_hot_attr(bs, n, HOT_OUT_ART_BODY) & HOT_OUT_ART_BODY) != 0u8 {
         return true
@@ -7245,7 +7282,8 @@ priv fn inspect_card_schema(
         if cur_depth > max_depth {
             max_depth = cur_depth
         }
-        let cur_st: NodeStats = elem_stat(sdom, slot, elem_stats, cur)
+        let cur_v: u32 = slot[cur]
+        let cur_is_inline: bool = (cur_v & SLOT_INLINE_BIT) != 0u32
         if is_media_img_tag(raw, sdom, cur_nd) {
             role_mask = role_mask | RM_ANY_IMG
             if cur_in_a != 0u8 {
@@ -7254,17 +7292,20 @@ priv fn inspect_card_schema(
         }
         if ctid == TAG_H2 || ctid == TAG_H3 || ctid == TAG_H4 || ctid == TAG_H5 || ctid == TAG_H6 {
             role_mask = role_mask | RM_ANY_HEADING
-            if cur_in_a != 0u8
-                || (cur_st.total_chars > 0u32 && cur_st.link_chars.to_u64() * 100 >= cur_st.total_chars.to_u64() * 70)
-            {
+            if cur_in_a != 0u8 {
                 role_mask = role_mask | RM_A_WRAPS_HEADING
+            } else if !cur_is_inline {
+                let h_st: NodeStats = elem_stats[cur_v.to_u64()]
+                if h_st.total_chars > 0u32 && h_st.link_chars.to_u64() * 100 >= h_st.total_chars.to_u64() * 70 {
+                    role_mask = role_mask | RM_A_WRAPS_HEADING
+                }
             }
         }
         let next_in_a: u8 = cur_in_a
         if ctid == TAG_A {
-            let a_tc: u32 = cur_st.total_chars
+            let a_tc: u32 = if cur_is_inline { cur_v & SLOT_INLINE_TC_MASK } else { elem_stats[cur_v.to_u64()].total_chars }
             if !is_citation_fragment_anchor(raw, sdom, cur_nd, a_tc) {
-                if cur_st.heading_count >= 1u8 {
+                if !cur_is_inline && elem_stats[cur_v.to_u64()].heading_count >= 1u8 {
                     role_mask = role_mask | RM_A_WRAPS_HEADING
                 }
                 if !seen_first_text && a_tc > 0u32 {
@@ -7279,9 +7320,12 @@ priv fn inspect_card_schema(
             }
         }
         if span_node_has_inline_text(cur_nd) {
-            if !seen_first_text && cur_st.total_chars > 0u32 && visited < 48 {
-                visited += 1
-                seen_first_text = true
+            if !seen_first_text && visited < 48 {
+                let cur_tc: u32 = if cur_is_inline { cur_v & SLOT_INLINE_TC_MASK } else { elem_stats[cur_v.to_u64()].total_chars }
+                if cur_tc > 0u32 {
+                    visited += 1
+                    seen_first_text = true
+                }
             }
             continue
         }
@@ -7291,8 +7335,8 @@ priv fn inspect_card_schema(
             let rc: u64 = 0
             let kch: u64 = span_first_child(cur_nd)
             while kch != 0 && kch < n && rc < avail {
+                let knd: SpanNode = span_node(sdom, kch)
                 if kch > cur && keep[kch] {
-                    let knd: SpanNode = span_node(sdom, kch)
                     if span_node_is_elem(knd) {
                         let ktid: u8 = span_node_tag_id(knd)
                         let k_inline: bool = ktid == TAG_B || ktid == TAG_I || ktid == TAG_S || ktid == TAG_U
@@ -7315,7 +7359,7 @@ priv fn inspect_card_schema(
                         rc += 1
                     }
                 }
-                kch = span_node(sdom, kch).next_sibling.to_u64()
+                kch = knd.next_sibling.to_u64()
             }
             let ri: u64 = rc
             while ri > 0 {
@@ -9914,8 +9958,8 @@ priv fn run_pass2_bottom_up(
         } else {
             let ch: u64 = span_first_child(nd)
             while ch != 0 && ch < n {
+                let cnd: SpanNode = span_node(sdom, ch)
                 if ch > i2 {
-                    let cnd: SpanNode = span_node(sdom, ch)
                     if span_node_is_text(cnd) {
                         if keep[ch] {
                             let tcp = text_char_punct(slot, text_ovf, ch)
@@ -9923,54 +9967,131 @@ priv fn run_pass2_bottom_up(
                             punc = sat_add_u24(punc, tcp.1)
                         }
                     } else {
-                        let cst: NodeStats = elem_stat(sdom, slot, elem_stats, ch)
+                        let ch_v: u32 = slot[ch]
                         let cf: u16 = flags[ch]
                         if keep[ch] {
-                            tc = sat_add_u32(tc, cst.total_chars)
-                            lc = sat_add_u32(lc, cst.link_chars)
-                            lcnt = sat_add_u16(lcnt, cst.link_count)
-                            teff10 = sat_add_u24(teff10, ns_teff10(cst))
-                            pc = sat_add_u16(pc, cst.p_count)
-                            hc = sat_add_u8(hc, cst.heading_count)
-                            h1c = sat_add_u8(h1c, ns_h1_count(cst))
-                            tblc = sat_add_u8(tblc, cst.table_count)
-                            codec = sat_add_u16(codec, cst.code_count)
-                            if ns_has_bq(cst) {
-                                has_bq = true
-                            }
-                            punc = sat_add_u24(punc, ns_punct_count(cst))
-                            pruned_wrapper_btnc = sat_add_u8_cap(pruned_wrapper_btnc, ns_btn_count(cst), 127u8)
-                            if is_cmt_box {
-                                if cst.total_chars == 0u32 {
-                                    if (cf & F_CTA_LINK_BOX) != 0u16 {
-                                        child_cmt_chrome = true
+                            if (ch_v & SLOT_INLINE_BIT) != 0u32 {
+                                let ch_tc: u32 = ch_v & SLOT_INLINE_TC_MASK
+                                let ch_punc: u32 = (ch_v >> SLOT_INLINE_PUNC_SHIFT) & SLOT_INLINE_PUNC_MASK
+                                let ch_tcode: u32 = (ch_v >> SLOT_INLINE_TEFF_SHIFT) & 3u32
+                                let ctid: u8 = span_node_tag_id(cnd)
+                                let ch_teff10: u32 = if ctid == TAG_TR {
+                                    (ch_tcode + 1u32) * 10u32
+                                } else if ch_tcode == 2u32 {
+                                    10u32
+                                } else if ch_tcode == 0u32 {
+                                    1u32
+                                } else if ch_tcode == 1u32 {
+                                    5u32
+                                } else {
+                                    20u32
+                                }
+                                tc = sat_add_u32(tc, ch_tc)
+                                punc = sat_add_u24(punc, ch_punc)
+                                teff10 = sat_add_u24(teff10, ch_teff10)
+                                if ctid == TAG_A {
+                                    if ch_tcode == 3u32 {
+                                        lc = sat_add_u32(lc, ch_tc)
+                                        lcnt = sat_add_u16(lcnt, 1u16)
                                     }
-                                    if (cf & F_DENSE_LIST) != 0u16 {
-                                        child_cmt_legend = true
+                                    if ch_tc > 0u32 && ch_tc <= 48u32 {
+                                        direct_cta_a = true
+                                    }
+                                } else if ctid == TAG_P {
+                                    if ch_tc >= 25u32 {
+                                        pc = sat_add_u16(pc, 1u16)
+                                    }
+                                } else if ctid == TAG_H2 || ctid == TAG_H3 || ctid == TAG_H4 {
+                                    hc = sat_add_u8(hc, 1u8)
+                                } else if ctid == TAG_H1 {
+                                    hc = sat_add_u8(hc, 1u8)
+                                    h1c = sat_add_u8(h1c, 1u8)
+                                } else if ctid == TAG_CODE {
+                                    codec = sat_add_u16(codec, 1u16)
+                                } else if ctid == TAG_PRE {
+                                    codec = sat_add_u16(codec, 1u16)
+                                    if ch_tc >= 20u32 {
+                                        pc = sat_add_u16(pc, 1u16)
+                                    }
+                                } else if ctid == TAG_BLOCKQUOTE {
+                                    has_bq = true
+                                    if ch_tc >= 25u32 {
+                                        pc = sat_add_u16(pc, 1u16)
                                     }
                                 }
-                            } else if !(include_comments && (cf & F_COMMENT_BOX) != 0u16) && (cf & F_DENSE_LIST) != 0u16 {
-                                child_dense_list = true
-                            }
-                            if (cf & F_P2_NL_FORM) != 0u16 && tid == TAG_TR {
-                                child_nl_form = true
-                            }
-                            if (cf & F_HAS_TIME) != 0u16 {
-                                child_has_time = true
-                            }
-                            if (cf & F_REF_LIST) != 0u16 {
-                                child_ref_list = true
-                            }
-                            if span_node_is_elem(cnd) {
-                                let ctid: u8 = span_node_tag_id(cnd)
-                                if ctid == TAG_A && cst.total_chars > 0u32 && cst.total_chars <= 48u32 {
-                                    direct_cta_a = true
-                                } else if (ctid == TAG_DIV || ctid == TAG_SPAN || ctid == TAG_P)
-                                    && cst.p_count == 0u16 && cst.heading_count == 0u8
-                                    && cst.link_count == 1u16 && cst.total_chars > 0u32 && cst.total_chars <= 48u32
-                                    && cst.link_chars.to_u64() * 100 >= cst.total_chars.to_u64() * 90
-                                {
-                                    direct_cta_a = true
+                                if (cf & (F_DENSE_LIST | F_P2_NL_FORM | F_HAS_TIME | F_REF_LIST | F_CTA_LINK_BOX)) != 0u16 {
+                                    if is_cmt_box {
+                                        if ch_tc == 0u32 {
+                                            if (cf & F_CTA_LINK_BOX) != 0u16 {
+                                                child_cmt_chrome = true
+                                            }
+                                            if (cf & F_DENSE_LIST) != 0u16 {
+                                                child_cmt_legend = true
+                                            }
+                                        }
+                                    } else if !(include_comments && (cf & F_COMMENT_BOX) != 0u16) && (cf & F_DENSE_LIST) != 0u16 {
+                                        child_dense_list = true
+                                    }
+                                    if (cf & F_P2_NL_FORM) != 0u16 && tid == TAG_TR {
+                                        child_nl_form = true
+                                    }
+                                    if (cf & F_HAS_TIME) != 0u16 {
+                                        child_has_time = true
+                                    }
+                                    if (cf & F_REF_LIST) != 0u16 {
+                                        child_ref_list = true
+                                    }
+                                }
+                            } else {
+                                let cst: NodeStats = elem_stats[ch_v.to_u64()]
+                                tc = sat_add_u32(tc, cst.total_chars)
+                                lc = sat_add_u32(lc, cst.link_chars)
+                                lcnt = sat_add_u16(lcnt, cst.link_count)
+                                teff10 = sat_add_u24(teff10, ns_teff10(cst))
+                                pc = sat_add_u16(pc, cst.p_count)
+                                hc = sat_add_u8(hc, cst.heading_count)
+                                h1c = sat_add_u8(h1c, ns_h1_count(cst))
+                                tblc = sat_add_u8(tblc, cst.table_count)
+                                codec = sat_add_u16(codec, cst.code_count)
+                                if ns_has_bq(cst) {
+                                    has_bq = true
+                                }
+                                punc = sat_add_u24(punc, ns_punct_count(cst))
+                                pruned_wrapper_btnc = sat_add_u8_cap(pruned_wrapper_btnc, ns_btn_count(cst), 127u8)
+                                if (cf & (F_DENSE_LIST | F_P2_NL_FORM | F_HAS_TIME | F_REF_LIST | F_CTA_LINK_BOX)) != 0u16 {
+                                    if is_cmt_box {
+                                        if cst.total_chars == 0u32 {
+                                            if (cf & F_CTA_LINK_BOX) != 0u16 {
+                                                child_cmt_chrome = true
+                                            }
+                                            if (cf & F_DENSE_LIST) != 0u16 {
+                                                child_cmt_legend = true
+                                            }
+                                        }
+                                    } else if !(include_comments && (cf & F_COMMENT_BOX) != 0u16) && (cf & F_DENSE_LIST) != 0u16 {
+                                        child_dense_list = true
+                                    }
+                                    if (cf & F_P2_NL_FORM) != 0u16 && tid == TAG_TR {
+                                        child_nl_form = true
+                                    }
+                                    if (cf & F_HAS_TIME) != 0u16 {
+                                        child_has_time = true
+                                    }
+                                    if (cf & F_REF_LIST) != 0u16 {
+                                        child_ref_list = true
+                                    }
+                                }
+                                if span_node_is_elem(cnd) {
+                                    let ctid: u8 = span_node_tag_id(cnd)
+                                    if ctid == TAG_A && cst.total_chars > 0u32 && cst.total_chars <= 48u32 {
+                                        direct_cta_a = true
+                                    } else if (ctid == TAG_DIV || ctid == TAG_SPAN || ctid == TAG_P)
+                                        && cst.p_count == 0u16 && cst.heading_count == 0u8
+                                        && cst.link_count == 1u16 && cst.total_chars > 0u32 && cst.total_chars <= 48u32
+                                        && cst.link_chars.to_u64() * 100 >= cst.total_chars.to_u64() * 90
+                                    {
+                                        direct_cta_a = true
+                                    }
                                 }
                             }
                         } else {
@@ -9979,34 +10100,39 @@ priv fn run_pass2_bottom_up(
                             // propagate btn_count to prune the enclosing prose container.
                             if (cf & F_IS_BTN) != 0u16 {
                                 direct_btnc = sat_add_u8_cap(direct_btnc, 1u8, 127u8)
-                            } else if cst.p_count == 0u16 && cst.heading_count == 0u8 {
-                                pruned_wrapper_btnc = sat_add_u8_cap(pruned_wrapper_btnc, ns_btn_count(cst), 127u8)
+                            } else if (ch_v & SLOT_INLINE_BIT) == 0u32 {
+                                let cst: NodeStats = elem_stats[ch_v.to_u64()]
+                                if cst.p_count == 0u16 && cst.heading_count == 0u8 {
+                                    pruned_wrapper_btnc = sat_add_u8_cap(pruned_wrapper_btnc, ns_btn_count(cst), 127u8)
+                                }
                             }
-                            if include_comments && (cf & F_COMMENT_BOX) != 0u16 {
-                                if is_cmt_box {
-                                    if (cf & F_CTA_LINK_BOX) != 0u16 {
-                                        child_cmt_chrome = true
+                            if (cf & (F_DENSE_LIST | F_P2_NL_FORM | F_CTA_LINK_BOX)) != 0u16 {
+                                if include_comments && (cf & F_COMMENT_BOX) != 0u16 {
+                                    if is_cmt_box {
+                                        if (cf & F_CTA_LINK_BOX) != 0u16 {
+                                            child_cmt_chrome = true
+                                        }
+                                        if (cf & F_DENSE_LIST) != 0u16 {
+                                            child_cmt_legend = true
+                                        }
                                     }
+                                } else {
+                                    // Propagate dense list / recirc-grid marker out of pruned child
                                     if (cf & F_DENSE_LIST) != 0u16 {
-                                        child_cmt_legend = true
+                                        child_dense_list = true
                                     }
-                                }
-                            } else {
-                                // Propagate dense list / recirc-grid marker out of pruned child
-                                if (cf & F_DENSE_LIST) != 0u16 {
-                                    child_dense_list = true
-                                }
-                                if (cf & F_P2_NL_FORM) != 0u16 {
-                                    child_nl_form = true
-                                }
-                                if (cf & F_CTA_LINK_BOX) != 0u16 {
-                                    direct_cta_a = true
+                                    if (cf & F_P2_NL_FORM) != 0u16 {
+                                        child_nl_form = true
+                                    }
+                                    if (cf & F_CTA_LINK_BOX) != 0u16 {
+                                        direct_cta_a = true
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                ch = span_node(sdom, ch).next_sibling.to_u64()
+                ch = cnd.next_sibling.to_u64()
             }
         }
         let btnc: u8 = sat_add_u8_cap(direct_btnc, pruned_wrapper_btnc, 127u8)
@@ -10302,14 +10428,15 @@ priv fn run_pass2_bottom_up(
                 // Rule D2: Sidebar / widget-profile / widget-text containers (even when pc >= 2 or tc in 420..3600)
                 if !should_prune && !is_cmt_box && h1c == 0u8
                     && (tid == TAG_DIV || tid == TAG_SECTION || tid == TAG_UL || tid == TAG_OL)
-                    && tc > 0u32 && raw_body_chars >= tc64 + 55
+                    && tc > 0u32 && nd.attr_len > 0u8 && raw_body_chars >= tc64 + 55
+                    && pos_art_state != 2u8
                 {
-                    if pos_art_state == 0u8 {
-                        pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
-                    }
-                    if pos_art_state != 2u8 {
-                        let sw: u8 = node_sidebar_or_widget_kind(raw, sdom, nd)
-                        if sw == 2u8 || (sw == 1u8 && (lc64 * 100 >= tc64 * 15 || (!has_bq && pc <= 12u16 && tc < 3600u32))) {
+                    let sw: u8 = node_sidebar_or_widget_kind(raw, sdom, nd)
+                    if sw == 2u8 || (sw == 1u8 && (lc64 * 100 >= tc64 * 15 || (!has_bq && pc <= 12u16 && tc < 3600u32))) {
+                        if pos_art_state == 0u8 {
+                            pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
+                        }
+                        if pos_art_state != 2u8 {
                             should_prune = true
                             if (f2 & F_IN_HEADER) == 0u16 {
                                 cmp_pruned_chars += tc64
@@ -10322,15 +10449,16 @@ priv fn run_pass2_bottom_up(
                     && (tid == TAG_DIV || tid == TAG_SECTION || tid == TAG_DL)
                     && tc > 0u32 && nd.attr_len > 0u8 && raw_body_chars >= tc64 + 120
                     && !(include_comments && (out_f2 & F_HAS_TIME) != 0u16)
+                    && pos_art_state != 2u8
                 {
-                    if pos_art_state == 0u8 {
-                        pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
-                    }
-                    if pos_art_state != 2u8 {
-                        let ap_tier: u8 = node_author_or_profile_attr_tier(raw, sdom, nd)
-                        if ap_tier == 2u8
-                            || (ap_tier == 1u8
-                                && has_profile_or_bio_child_corroboration(
+                    let ap_tier: u8 = node_author_or_profile_attr_tier(raw, sdom, nd)
+                    if ap_tier > 0u8 {
+                        if pos_art_state == 0u8 {
+                            pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
+                        }
+                        if pos_art_state != 2u8
+                            && (ap_tier == 2u8
+                                || has_profile_or_bio_child_corroboration(
                                     raw, sdom, keep, slot, elem_stats, text_ovf, i2,
                                 ))
                         {
@@ -10348,10 +10476,11 @@ priv fn run_pass2_bottom_up(
         if !protect_semantic && !is_cmt_box && !should_prune && tid == TAG_LI
             && tc > 0u32 && h1c == 0u8 && tblc == 0u8 && codec == 0u16 && !has_bq
             && nd.attr_len > 0u8 && raw_body_chars >= tc64 + 55
-            && !has_positive_article_attr(raw, sdom, nd)
         {
             let sw_li: u8 = node_sidebar_or_widget_kind(raw, sdom, nd)
-            if sw_li == 2u8 || (sw_li == 1u8 && (lc64 * 100 >= tc64 * 15 || tc < 3600u32)) {
+            if (sw_li == 2u8 || (sw_li == 1u8 && (lc64 * 100 >= tc64 * 15 || tc < 3600u32)))
+                && !has_positive_article_attr(raw, sdom, nd)
+            {
                 should_prune = true
                 if (f2 & F_IN_HEADER) == 0u16 {
                     cmp_pruned_chars += tc64
@@ -10380,17 +10509,13 @@ priv fn run_pass2_bottom_up(
         // Unbounded GDPR / IAB CMP consent modal, unbounded explicit comments (when include_comments == false),
         // and heavy multi-paragraph boilerplate sections (allows codec > 0 for plural/compound comment containers).
         if !protect_semantic && !is_cmt_box && !should_prune && tc > 0u32
+            && nd.attr_len > 0u8
             && (tid == TAG_DIV || tid == TAG_SECTION || (tf & TF_LIST) != 0u16 || tid == TAG_DL || tid == TAG_HEADER)
             && h1c == 0u8 && tblc == 0u8
         {
-            let check_unbounded_comments: bool = false
-            if !include_comments && (raw_body_chars >= tc64 + 100 || tc64 * 100 < raw_body_chars * 95) {
-                if pos_art_state == 0u8 {
-                    pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
-                }
-                check_unbounded_comments = pos_art_state != 2u8
-            }
-            let allow_singular_comment: bool = codec == 0u16
+            let want_unbounded_comments: bool = !include_comments
+                && pos_art_state != 2u8
+                && (raw_body_chars >= tc64 + 100 || tc64 * 100 < raw_body_chars * 95)
             let check_heavy: bool = codec == 0u16 && tc64 * 100 < raw_body_chars * 65
             let comments_only: bool = has_bq && (tid == TAG_DIV || tid == TAG_SECTION)
             if tid == TAG_HEADER {
@@ -10399,20 +10524,37 @@ priv fn run_pass2_bottom_up(
                 }
             } else if codec == 0u16 {
                 let m: u8 = node_match_cmp_or_heavy(
-                    raw, sdom, nd, check_heavy, comments_only, check_unbounded_comments, allow_singular_comment,
+                    raw, sdom, nd, check_heavy, comments_only, want_unbounded_comments, true,
                 )
-                if m == 2u8 || m == 3u8 {
+                if m == 2u8 {
                     should_prune = true
                     if (f2 & F_IN_HEADER) == 0u16 {
                         cmp_pruned_chars += tc64
                     }
+                } else if m == 3u8 {
+                    if pos_art_state == 0u8 {
+                        pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
+                    }
+                    if pos_art_state != 2u8 {
+                        should_prune = true
+                        if (f2 & F_IN_HEADER) == 0u16 {
+                            cmp_pruned_chars += tc64
+                        }
+                    } else if check_heavy && node_is_heavy_boilerplate_match(raw, sdom, nd, comments_only) {
+                        should_prune = true
+                    }
                 } else if m == 1u8 {
                     should_prune = true
                 }
-            } else if check_unbounded_comments && node_has_explicit_comment_attr(raw, sdom, nd, false) {
-                should_prune = true
-                if (f2 & F_IN_HEADER) == 0u16 {
-                    cmp_pruned_chars += tc64
+            } else if want_unbounded_comments && node_has_explicit_comment_attr(raw, sdom, nd, false) {
+                if pos_art_state == 0u8 {
+                    pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
+                }
+                if pos_art_state != 2u8 {
+                    should_prune = true
+                    if (f2 & F_IN_HEADER) == 0u16 {
+                        cmp_pruned_chars += tc64
+                    }
                 }
             }
             // Unambiguous short-post chrome (tag cloud / trackbacks / pingbacks / fat footer) up to 90%
@@ -10421,11 +10563,13 @@ priv fn run_pass2_bottom_up(
                 && !(tid != TAG_HEADER && check_heavy && !comments_only)
                 && ((tf & TF_LIST) != 0u16 || tid == TAG_DIV || tid == TAG_SECTION)
                 && (tc64 * 100 < raw_body_chars * 90 || raw_body_chars >= tc64 + 100)
+                && pos_art_state != 2u8
+                && node_is_unambiguous_chrome(raw, sdom, nd)
             {
                 if pos_art_state == 0u8 {
                     pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
                 }
-                if pos_art_state != 2u8 && node_is_unambiguous_chrome(raw, sdom, nd) {
+                if pos_art_state != 2u8 {
                     should_prune = true
                     if (f2 & F_IN_HEADER) == 0u16 {
                         cmp_pruned_chars += tc64
@@ -10439,8 +10583,8 @@ priv fn run_pass2_bottom_up(
             && tc > 0u32 && h1c == 0u8 && tblc == 0u8 && codec == 0u16
             && nd.attr_len > 0u8
             && (raw_body_chars >= tc64 + 100 || tc64 * 100 < raw_body_chars * 95)
-            && !has_positive_article_attr(raw, sdom, nd)
             && node_has_explicit_comment_attr_fast(raw, sdom, nd, true)
+            && !has_positive_article_attr(raw, sdom, nd)
         {
             should_prune = true
             if (f2 & F_IN_HEADER) == 0u16 {
@@ -11894,9 +12038,9 @@ priv fn run_pass3_select_root(
                     sc = sc * 0.15
                 }
                 let is_pass3_cmt: bool = !include_comments
+                    && node_may_be_comment_attr(raw, sdom, nd)
                     && !is_article_body_attr(raw, sdom, nd)
                     && !has_positive_article_attr(raw, sdom, nd)
-                    && node_may_be_comment_attr(raw, sdom, nd)
                     && is_pure_comment_container(raw, sdom, nd)
                 if is_pass3_cmt {
                     let better_cmt: bool = false

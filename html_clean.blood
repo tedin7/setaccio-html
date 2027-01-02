@@ -3,9 +3,10 @@ namespace setaccio_html
 /// Lowercase ASCII string with ASCII whitespace removed (zero-alloc fast-path when clean).
 priv fn strip_ws_lower(s: str) -> str {
     let n: u64 = s.len()
+    let bs: [u8] = s
     let i: u64 = 0
     while i < n {
-        let b: u8 = s.byte(i)
+        let b: u8 = bs[i]
         if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 12u8 || (b >= 'A' && b <= 'Z') {
             break
         }
@@ -15,28 +16,27 @@ priv fn strip_ws_lower(s: str) -> str {
         return s.clone()
     }
     let out = std.bytes.Bytes.with_capacity(n)
-    let k: u64 = 0
-    while k < i {
-        out.push_byte(s.byte(k))
-        k += 1
+    if i > 0 {
+        out.push_bytes(bs[0..i])
     }
     let j: u64 = i
     while j < n {
-        let b: u8 = s.byte(j)
+        let b: u8 = bs[j]
         if b != ' ' && b != '\t' && b != '\n' && b != '\r' && b != 12u8 {
             out.push_byte(to_lower_ascii(b))
         }
         j += 1
     }
-    out.to_str() catch { std.Malformed { .. } => ascii_lower(s) }
+    std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => ascii_lower(s) }
 }
 
 /// Lowercase ASCII string with attribute delimiters normalized to single ASCII spaces.
 priv fn normalize_attr_lower(s: str) -> str {
     let n: u64 = s.len()
+    let bs: [u8] = s
     let i: u64 = 0
     while i < n {
-        let b: u8 = s.byte(i)
+        let b: u8 = bs[i]
         if (b >= 'A' && b <= 'Z') || (b != ' ' && is_attr_delim(b)) {
             break
         }
@@ -46,14 +46,12 @@ priv fn normalize_attr_lower(s: str) -> str {
         return s.clone()
     }
     let out = std.bytes.Bytes.with_capacity(n)
-    let k: u64 = 0
-    while k < i {
-        out.push_byte(s.byte(k))
-        k += 1
+    if i > 0 {
+        out.push_bytes(bs[0..i])
     }
     let j: u64 = i
     while j < n {
-        let b: u8 = s.byte(j)
+        let b: u8 = bs[j]
         if is_attr_delim(b) {
             out.push_byte(' ')
         } else {
@@ -61,7 +59,7 @@ priv fn normalize_attr_lower(s: str) -> str {
         }
         j += 1
     }
-    out.to_str() catch { std.Malformed { .. } => ascii_lower(s) }
+    std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => ascii_lower(s) }
 }
 
 /// Zero-alloc single-pass byte check for `starts_with_related_heading` triggers:
@@ -369,7 +367,7 @@ priv fn is_container_tag(tag: str) -> bool {
 
 /// True when an element carries a layout/presentational ARIA role (`presentation` or `none`).
 priv fn is_layout_role(dom: HtmlDom, nd: HtmlNode) -> bool {
-    if nd.kind != .Element {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
         return false
     }
     let a_st: u64 = nd.attr_start.to_u64()
@@ -458,7 +456,7 @@ priv fn is_chrome_class_token(tok: str) -> bool {
 }
 
 priv fn has_chrome_class_token(dom: HtmlDom, nd: HtmlNode) -> bool {
-    if nd.kind != .Element {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
         return false
     }
     let a_st: u64 = nd.attr_start.to_u64()
@@ -562,25 +560,26 @@ priv fn count_non_ws_and_punct(s: str) -> (u64, u64) {
     let sneu4: u64 = 0
     let punct: u64 = 0
     let n: u64 = s.len()
+    let bs: [u8] = s
     let i: u64 = 0
     while i < n {
-        let b: u8 = s.byte(i)
+        let b: u8 = bs[i]
         if b < 0x80u8 {
             if b > ' ' {
                 sneu4 += 4
                 if b <= '?' {
                     if b == ',' {
                         let flanked: bool = i > 0 && i + 1 < n
-                            && is_ascii_digit(s.byte(i - 1))
-                            && is_ascii_digit(s.byte(i + 1))
+                            && is_ascii_digit(bs[i - 1])
+                            && is_ascii_digit(bs[i + 1])
                         if !flanked {
                             punct += 1
                         }
                     } else if b == '.' {
                         let flanked: bool = i > 0 && i + 1 < n
-                            && is_ascii_digit(s.byte(i - 1))
-                            && is_ascii_digit(s.byte(i + 1))
-                        let next_lower: bool = i + 1 < n && s.byte(i + 1) >= 'a' && s.byte(i + 1) <= 'z'
+                            && is_ascii_digit(bs[i - 1])
+                            && is_ascii_digit(bs[i + 1])
+                        let next_lower: bool = i + 1 < n && bs[i + 1] >= 'a' && bs[i + 1] <= 'z'
                         if !flanked && !next_lower {
                             punct += 1
                         }
@@ -596,14 +595,14 @@ priv fn count_non_ws_and_punct(s: str) -> (u64, u64) {
             let cp: u32 = 0u32
             let step: u64 = 1
             if (b & 0xE0u8) == 0xC0u8 && i + 1 < n {
-                let b1: u8 = s.byte(i + 1)
+                let b1: u8 = bs[i + 1]
                 if (b1 & 0xC0u8) == 0x80u8 {
                     cp = ((b & 0x1Fu8).to_u32() << 6) | (b1 & 0x3Fu8).to_u32()
                     step = 2
                 }
             } else if (b & 0xF0u8) == 0xE0u8 && i + 2 < n {
-                let b1: u8 = s.byte(i + 1)
-                let b2: u8 = s.byte(i + 2)
+                let b1: u8 = bs[i + 1]
+                let b2: u8 = bs[i + 2]
                 if (b1 & 0xC0u8) == 0x80u8 && (b2 & 0xC0u8) == 0x80u8 {
                     cp = ((b & 0x0Fu8).to_u32() << 12)
                         | ((b1 & 0x3Fu8).to_u32() << 6)
@@ -611,9 +610,9 @@ priv fn count_non_ws_and_punct(s: str) -> (u64, u64) {
                     step = 3
                 }
             } else if (b & 0xF8u8) == 0xF0u8 && i + 3 < n {
-                let b1: u8 = s.byte(i + 1)
-                let b2: u8 = s.byte(i + 2)
-                let b3: u8 = s.byte(i + 3)
+                let b1: u8 = bs[i + 1]
+                let b2: u8 = bs[i + 2]
+                let b3: u8 = bs[i + 3]
                 if (b1 & 0xC0u8) == 0x80u8
                     && (b2 & 0xC0u8) == 0x80u8
                     && (b3 & 0xC0u8) == 0x80u8
@@ -848,7 +847,7 @@ priv fn str_boilerplate_level(raw: str) -> u64 {
 }
 
 priv fn node_boilerplate_attr_level(dom: HtmlDom, nd: HtmlNode) -> u64 {
-    if nd.kind != .Element {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
         return 0
     }
     let best: u64 = 0
@@ -1130,7 +1129,7 @@ priv fn node_is_heavy_boilerplate_match(dom: HtmlDom, nd: HtmlNode, comments_onl
 /// Returns `2u8` for CMP consent modal, `1u8` for heavy boilerplate (when `check_heavy`
 /// is true), or `0u8` otherwise.
 priv fn node_match_cmp_or_heavy(dom: HtmlDom, nd: HtmlNode, check_heavy: bool, comments_only: bool) -> u8 {
-    if nd.kind != .Element {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
         return 0u8
     }
     let is_div_or_sec: bool = nd.text == "div" || nd.text == "section"
@@ -1277,7 +1276,7 @@ priv fn is_meta_credit_class(raw: str) -> bool {
 }
 
 priv fn node_is_meta_credit(dom: HtmlDom, nd: HtmlNode) -> bool {
-    if nd.kind != .Element {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
         return false
     }
     let a_st: u64 = nd.attr_start.to_u64()
@@ -1744,7 +1743,7 @@ priv fn str_has_callout_utility(raw: str) -> bool {
 }
 
 priv fn has_callout_utility_class(dom: HtmlDom, nd: HtmlNode) -> bool {
-    if nd.kind != .Element {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
         return false
     }
     let a_st: u64 = nd.attr_start.to_u64()
@@ -2355,7 +2354,7 @@ priv fn str_is_strong_article_body_cue(raw: str) -> bool {
 /// True when an element carries a strong unambiguous article-body `class`/`id` cue
 /// (e.g. `id="article-body"`, `class="bodyCopy"`).
 priv fn has_positive_article_attr(dom: HtmlDom, nd: HtmlNode) -> bool {
-    if nd.kind != .Element {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
         return false
     }
     let a_st: u64 = nd.attr_start.to_u64()
@@ -2375,7 +2374,7 @@ priv fn has_positive_article_attr(dom: HtmlDom, nd: HtmlNode) -> bool {
 
 /// True when an element carries semantic `itemprop="articleBody"` or `itemprop="mainEntityOfPage"`.
 priv fn is_article_body_attr(dom: HtmlDom, nd: HtmlNode) -> bool {
-    if nd.kind != .Element || nd.text == "p" {
+    if nd.kind != .Element || nd.attr_len == 0u16 || nd.text == "p" {
         return false
     }
     let a_st: u64 = nd.attr_start.to_u64()
@@ -2422,6 +2421,15 @@ priv fn str_has_article_body_cue(raw: str) -> bool {
 /// Semantic multiplier for Pass 3 root selection to prevent additive-parent `<body>` traps.
 priv fn node_semantic_multiplier(dom: HtmlDom, nd: HtmlNode) -> f64 {
     if nd.kind != .Element {
+        return 1.0
+    }
+    if nd.attr_len == 0u16 {
+        if nd.text == "article" || nd.text == "main" {
+            return 1.65
+        }
+        if nd.text == "body" {
+            return 0.50
+        }
         return 1.0
     }
     let has_body_cue: bool = false
@@ -2771,19 +2779,19 @@ priv fn container_shingle_novelty_pct(
         visited += 1
         let nd: HtmlNode = dom.nodes[cur]
         if nd.kind == .Text {
-            let s: str = nd.text
-            let sn: u64 = s.len()
+            let bs: [u8] = nd.text
+            let sn: u64 = bs.len()
             let si: u64 = 0
             while si < sn && words_seen < 600 {
-                while si < sn && is_ascii_ws(s.byte(si)) {
+                while si < sn && is_ascii_ws(bs[si]) {
                     si += 1
                 }
                 if si >= sn {
                     break
                 }
                 let w_hash: u64 = 0xCBF29CE484222325u64
-                while si < sn && !is_ascii_ws(s.byte(si)) {
-                    w_hash = fnv1a_mix_byte(w_hash, to_lower_ascii(s.byte(si)))
+                while si < sn && !is_ascii_ws(bs[si]) {
+                    w_hash = fnv1a_mix_byte(w_hash, to_lower_ascii(bs[si]))
                     si += 1
                 }
                 w0 = w1
@@ -3320,7 +3328,10 @@ priv fn run_pass1_mark_and_prune(
     }
 
     // Pass 1: Top-down hard pruning + button & raw-skip detection (O(N), non-recursive)
+    // Also fuses Pass 1 survivor marking and single-pass .Text stat/raw_body_chars computation.
     let has_any_fizz_template: bool = false
+    let raw_body_chars: u64 = 0
+    let fizz_suspense_chars: u64 = 0
     let i1: u64 = 0
     while i1 < n {
         let nd: HtmlNode = dom.nodes[i1]
@@ -3444,27 +3455,39 @@ priv fn run_pass1_mark_and_prune(
                 }
             }
         }
+        if keep[i1] {
+            f1 = f1 | F_PASS1_KEEP
+            if (f1 & F_RAW_SKIP) == 0u16 && nd.kind == .Text {
+                let cp = count_non_ws_and_punct(nd.text)
+                stats[i1] = NodeStats {
+                    total_chars: sat_u64_to_u32(cp.0),
+                    link_chars: 0u32,
+                    tag_count: 0u32,
+                    punct_count: sat_u64_to_u32(cp.1),
+                    link_count: 0u16,
+                    p_count: 0u16,
+                    heading_count: 0u16,
+                    h1_count: 0u16,
+                    table_count: 0u16,
+                    code_count: 0u16,
+                    bq_count: 0u16,
+                    btn_count: 0u16,
+                }
+                if (f1 & (F_IN_HEADER | F_HIDDEN_MAIN)) == 0u16 {
+                    if (f1 & F_FIZZ_SUSPENSE) != 0u16 {
+                        fizz_suspense_chars += cp.0
+                    } else {
+                        raw_body_chars += cp.0
+                    }
+                }
+            }
+        }
         flags[i1] = f1
         i1 += 1
     }
 
-    // Snapshot Pass 1 survivors and raw non-header body text count for link-hub fallback
-    let raw_body_chars: u64 = 0
-    let s1: u64 = 0
-    while s1 < n {
-        if keep[s1] {
-            let fs1: u16 = flags[s1]
-            flags[s1] = fs1 | F_PASS1_KEEP
-            if (fs1 & (F_IN_HEADER | F_HIDDEN_MAIN)) == 0u16
-                && (has_any_fizz_template || (fs1 & F_FIZZ_SUSPENSE) == 0u16)
-            {
-                let snd: HtmlNode = dom.nodes[s1]
-                if snd.kind == .Text {
-                    raw_body_chars += count_non_ws_and_punct(snd.text).0
-                }
-            }
-        }
-        s1 += 1
+    if has_any_fizz_template {
+        raw_body_chars += fizz_suspense_chars
     }
 
     (raw_body_chars, has_any_fizz_template)
@@ -3484,6 +3507,7 @@ priv fn run_pass2_bottom_up(
 ) -> u64 {
     let n: u64 = dom.nodes.len()
     let cmp_pruned_chars: u64 = 0
+    let any_pruned_p2: bool = false
 
     let i2: u64 = n
     while i2 > 0 {
@@ -3514,21 +3538,7 @@ priv fn run_pass2_bottom_up(
             continue
         }
         if nd.kind == .Text {
-            let cp = count_non_ws_and_punct(nd.text)
-            stats[i2] = NodeStats {
-                total_chars: sat_u64_to_u32(cp.0),
-                link_chars: 0u32,
-                tag_count: 0u32,
-                punct_count: sat_u64_to_u32(cp.1),
-                link_count: 0u16,
-                p_count: 0u16,
-                heading_count: 0u16,
-                h1_count: 0u16,
-                table_count: 0u16,
-                code_count: 0u16,
-                bq_count: 0u16,
-                btn_count: 0u16,
-            }
+            // stats[i2] already computed once in Pass 1 for surviving non-raw-skip .Text nodes
             continue
         }
         if nd.kind != .Element {
@@ -3729,8 +3739,8 @@ priv fn run_pass2_bottom_up(
 
         // Structural / density boilerplate pruning (class-name & language agnostic)
         let is_pres_table: bool = tag == "table" && is_layout_role(dom, nd)
-        let protect_semantic: bool = is_article_body_attr(dom, nd)
-            || ((f2 & F_ART_OR_MAIN) != 0u16 && tag != "header")
+        let protect_semantic: bool = (f2 & F_ART_OR_MAIN) != 0u16
+            && (tag != "header" || is_article_body_attr(dom, nd))
         let protect_ref_list: bool = !protect_semantic
             && (tag == "ol" || tag == "ul" || (child_ref_list && (tag == "div" || tag == "section")))
             && non_link >= 600u32 && punc >= 20u32 && lc64 * 100 < tc64 * 70
@@ -3911,7 +3921,6 @@ priv fn run_pass2_bottom_up(
         if !protect_semantic && !protect_ref_list && !is_cmt_box && !should_prune && tc >= 3500u32
             && (tag == "div" || tag == "section" || tag == "ul" || tag == "ol")
             && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
-            && !is_article_body_attr(dom, nd)
         {
             let nov_pct: u64 = container_shingle_novelty_pct(dom, keep, stats, i2)
             if nov_pct < 30 {
@@ -4035,6 +4044,7 @@ priv fn run_pass2_bottom_up(
 
         if should_prune {
             keep[i2] = false
+            any_pruned_p2 = true
             // Propagate dense list from pure wrapper containers
             if child_dense_list && pc == 0u16 && hc == 0u16 {
                 out_f2 = out_f2 | F_DENSE_LIST
@@ -4066,13 +4076,15 @@ priv fn run_pass2_bottom_up(
     }
 
     // Pass 2b: Propagate keep=false top-down to all descendants of newly pruned nodes
-    let i2b: u64 = 0
-    while i2b < n {
-        let p: u64 = dom.nodes[i2b].parent.to_u64()
-        if i2b > 0 && p < i2b && !keep[p] {
-            keep[i2b] = false
+    if any_pruned_p2 {
+        let i2b: u64 = 0
+        while i2b < n {
+            let p: u64 = dom.nodes[i2b].parent.to_u64()
+            if i2b > 0 && p < i2b && !keep[p] {
+                keep[i2b] = false
+            }
+            i2b += 1
         }
-        i2b += 1
     }
 
     cmp_pruned_chars
@@ -4271,7 +4283,7 @@ priv fn run_pass3_select_and_trim(
     let i3: u64 = 0
     while i3 < n {
         let nd: HtmlNode = dom.nodes[i3]
-        if nd.kind == .Element && keep[i3] && (is_main_candidate_tag(nd.text) || is_article_body_attr(dom, nd)) {
+        if nd.kind == .Element && keep[i3] && (is_main_candidate_tag(nd.text) || ((flags[i3] & F_ART_OR_MAIN) != 0u16 && is_article_body_attr(dom, nd))) {
             if nd.text == "body" && !has_body {
                 body_idx = i3
                 has_body = true
@@ -4307,7 +4319,7 @@ priv fn run_pass3_select_and_trim(
                         let anc_st: NodeStats = stats[anc_cur]
                         if anc_nd.kind == .Element && keep[anc_cur]
                             && anc_nd.text != "body"
-                            && (is_main_candidate_tag(anc_nd.text) || is_article_body_attr(dom, anc_nd))
+                            && (is_main_candidate_tag(anc_nd.text) || ((flags[anc_cur] & F_ART_OR_MAIN) != 0u16 && is_article_body_attr(dom, anc_nd)))
                             && anc_st.tag_count > st3.tag_count
                             && tc * 100 < anc_st.total_chars.to_u64() * 70
                         {

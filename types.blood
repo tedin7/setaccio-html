@@ -123,7 +123,7 @@ pub fn to_lower_ascii(b: u8) -> u8 {
     if b >= 'A' && b <= 'Z' { b + 32 } else { b }
 }
 
-pub fn ascii_lower(s: str) -> str {
+priv fn ascii_lower_view(s: view str) -> str {
     let n: u64 = s.len()
     let bs: [u8] = s
     let i: u64 = 0
@@ -139,11 +139,15 @@ pub fn ascii_lower(s: str) -> str {
                 out.push_byte(to_lower_ascii(bs[j]))
                 j += 1
             }
-            return out.to_str() catch { std.Malformed { .. } => s.clone() }
+            return std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => s.to_owned() }
         }
         i += 1
     }
-    s.clone()
+    s.to_owned()
+}
+
+pub fn ascii_lower(s: str) -> str {
+    ascii_lower_view(s)
 }
 
 pub fn bytes_to_str_safe(b: std.bytes.Bytes) -> str {

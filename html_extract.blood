@@ -150,9 +150,9 @@ priv fn match_danger_tag_len(s: str, pos: u64) -> u64 {
 }
 
 /// Strip literal embedded `<iframe`, `<script`, `<noscript`, `<style` tags (and closing tags) from non-code text in O(N).
-priv fn strip_embedded_danger_tags(s: str) -> str {
+priv fn strip_embedded_danger_tags(s: view str) -> str {
     if !s.contains("<") {
-        return s.clone()
+        return s.to_owned()
     }
     let n: u64 = s.len()
     let out = std.bytes.Bytes.with_capacity(n)
@@ -176,7 +176,7 @@ priv fn strip_embedded_danger_tags(s: str) -> str {
         }
     }
     if !changed {
-        return s.clone()
+        return s.to_owned()
     }
     bytes_to_str_safe(out)
 }
@@ -374,7 +374,8 @@ priv fn emit_plain_code_text(s: str, st: PlainState, mut out: std.bytes.Bytes) -
 }
 
 priv fn collect_plain_text(
-    dom: HtmlDom,
+    raw: str,
+    sdom: SpanDom,
     keep: [bool],
     idx: u64,
     br_as_nl: bool,
@@ -384,21 +385,22 @@ priv fn collect_plain_text(
     if !keep[idx] {
         return
     }
-    let nd: HtmlNode = dom.nodes[idx]
+    let nd: SpanNode = sdom.nodes[idx]
     if nd.kind == .Text {
+        let txt: view str = span_text_view(raw, sdom, nd)
         if !in_pre {
-            if nd.text.contains("<") {
-                if is_leaked_html_tag_text(nd.text) {
+            if txt.contains("<") {
+                if is_leaked_html_tag_text(txt) {
                     return
                 }
-                let clean: str = strip_embedded_danger_tags(nd.text)
+                let clean: str = strip_embedded_danger_tags(txt)
                 out.push_str(clean)
             } else {
-                out.push_str(nd.text)
+                out.push_str(txt)
             }
             return
         }
-        out.push_str(nd.text)
+        out.push_str(txt)
         return
     }
     if nd.kind == .Element && nd.tag_id == TAG_BR {
@@ -410,42 +412,43 @@ priv fn collect_plain_text(
         return
     }
     let next_in_pre: bool = in_pre || (nd.kind == .Element && nd.tag_id == TAG_PRE)
-    let ch: u64 = nd.first_child.to_u64()
+    let ch: u64 = span_first_child(nd)
     while ch != 0 {
-        collect_plain_text(dom, keep, ch, br_as_nl, next_in_pre, mut out)
-        ch = dom.nodes[ch].next_sibling.to_u64()
+        collect_plain_text(raw, sdom, keep, ch, br_as_nl, next_in_pre, mut out)
+        ch = sdom.nodes[ch].next_sibling.to_u64()
     }
 }
 
-priv fn collect_plain_text_unmasked(dom: HtmlDom, idx: u64, mut out: std.bytes.Bytes) {
-    let nd: HtmlNode = dom.nodes[idx]
+priv fn collect_plain_text_unmasked(raw: str, sdom: SpanDom, idx: u64, mut out: std.bytes.Bytes) {
+    let nd: SpanNode = sdom.nodes[idx]
     if nd.kind == .Text {
-        out.push_str(nd.text)
+        let txt: view str = span_text_view(raw, sdom, nd)
+        out.push_str(txt)
         return
     }
-    let ch: u64 = nd.first_child.to_u64()
+    let ch: u64 = span_first_child(nd)
     while ch != 0 {
-        collect_plain_text_unmasked(dom, ch, mut out)
-        ch = dom.nodes[ch].next_sibling.to_u64()
+        collect_plain_text_unmasked(raw, sdom, ch, mut out)
+        ch = sdom.nodes[ch].next_sibling.to_u64()
     }
 }
 
-priv fn extract_node_text(dom: HtmlDom, keep: [bool], idx: u64) -> str {
+priv fn extract_node_text(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> str {
     let buf = std.bytes.Bytes.with_capacity(64)
-    collect_plain_text(dom, keep, idx, false, false, mut buf)
-    let raw: str = bytes_to_str_safe(buf)
-    if raw.contains("<") {
-        let clean: str = strip_embedded_danger_tags(raw)
+    collect_plain_text(raw, sdom, keep, idx, false, false, mut buf)
+    let raw_txt: str = bytes_to_str_safe(buf)
+    if raw_txt.contains("<") {
+        let clean: str = strip_embedded_danger_tags(raw_txt)
         return collapse_ws(clean)
     }
-    collapse_ws(raw)
+    collapse_ws(raw_txt)
 }
 
-priv fn extract_node_text_unmasked(dom: HtmlDom, idx: u64) -> str {
+priv fn extract_node_text_unmasked(raw: str, sdom: SpanDom, idx: u64) -> str {
     let buf = std.bytes.Bytes.with_capacity(64)
-    collect_plain_text_unmasked(dom, idx, mut buf)
-    let raw: str = bytes_to_str_safe(buf)
-    collapse_ws(raw)
+    collect_plain_text_unmasked(raw, sdom, idx, mut buf)
+    let raw_txt: str = bytes_to_str_safe(buf)
+    collapse_ws(raw_txt)
 }
 
 priv fn trim_code_blank_edges(s: str) -> str {
@@ -461,14 +464,15 @@ priv fn trim_code_blank_edges(s: str) -> str {
     if st == 0 && en == n {
         return s.clone()
     }
-    s[st..en].clone()
+    let sliced: view str = s[st..en]
+    sliced.to_owned()
 }
 
-priv fn extract_raw_pre_text(dom: HtmlDom, keep: [bool], idx: u64) -> str {
+priv fn extract_raw_pre_text(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> str {
     let buf = std.bytes.Bytes.with_capacity(128)
-    collect_plain_text(dom, keep, idx, true, true, mut buf)
-    let raw: str = bytes_to_str_safe(buf)
-    let trimmed: str = trim_code_blank_edges(raw)
+    collect_plain_text(raw, sdom, keep, idx, true, true, mut buf)
+    let raw_txt: str = bytes_to_str_safe(buf)
+    let trimmed: str = trim_code_blank_edges(raw_txt)
     let n: u64 = trimmed.len()
     let has_special: bool = false
     let k: u64 = 0
@@ -562,25 +566,29 @@ priv fn parse_code_lang_from_class(cls: str) -> str {
             i += 1
         }
         if i > st {
-            let tok: str = ascii_lower(cls[st..i].clone())
-            let lang: str = if tok.starts_with("language-") {
-                tok[9..tok.len()].clone()
+            let raw_tok: view str = cls[st..i]
+            let tok: str = ascii_lower_view(raw_tok)
+            let prefix_len: u64 = if tok.starts_with("language-") {
+                9
             } else if tok.starts_with("lang-") {
-                tok[5..tok.len()].clone()
+                5
             } else {
-                ""
+                0
             }
-            if lang.len() >= 1 && lang.len() <= 20 && !is_generic_code_class(lang) {
-                let valid: bool = is_ascii_lower(lang.byte(0)) || is_ascii_digit(lang.byte(0))
-                let j: u64 = 1
-                while valid && j < lang.len() {
-                    if !is_valid_code_lang_char(lang.byte(j)) {
-                        valid = false
+            if prefix_len > 0 {
+                let lang: view str = tok[prefix_len..tok.len()]
+                if lang.len() >= 1 && lang.len() <= 20 && !is_generic_code_class(lang) {
+                    let valid: bool = is_ascii_lower(lang.byte(0)) || is_ascii_digit(lang.byte(0))
+                    let j: u64 = 1
+                    while valid && j < lang.len() {
+                        if !is_valid_code_lang_char(lang.byte(j)) {
+                            valid = false
+                        }
+                        j += 1
                     }
-                    j += 1
-                }
-                if valid {
-                    return lang
+                    if valid {
+                        return lang.to_owned()
+                    }
                 }
             }
         }
@@ -588,20 +596,22 @@ priv fn parse_code_lang_from_class(cls: str) -> str {
     ""
 }
 
-priv fn detect_pre_code_lang(dom: HtmlDom, keep: [bool], idx: u64) -> str {
-    let pre_nd: HtmlNode = dom.nodes[idx]
-    if html_get_attr(dom, idx, "class") is .Some(cls) {
+priv fn detect_pre_code_lang(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> str {
+    let pre_nd: SpanNode = sdom.nodes[idx]
+    let cls: view str = span_get_attr_view(raw, sdom, pre_nd, ATTR_CLASS)
+    if !cls.is_empty() {
         let found: str = parse_code_lang_from_class(cls)
         if !found.is_empty() {
             return found
         }
     }
-    let cidx: u64 = pre_nd.first_child.to_u64()
+    let cidx: u64 = span_first_child(pre_nd)
     while cidx != 0 {
         if keep[cidx] {
-            let cnd: HtmlNode = dom.nodes[cidx]
+            let cnd: SpanNode = sdom.nodes[cidx]
             if cnd.kind == .Element && cnd.tag_id == TAG_CODE {
-                if html_get_attr(dom, cidx, "class") is .Some(ccls) {
+                let ccls: view str = span_get_attr_view(raw, sdom, cnd, ATTR_CLASS)
+                if !ccls.is_empty() {
                     let found: str = parse_code_lang_from_class(ccls)
                     if !found.is_empty() {
                         return found
@@ -609,7 +619,7 @@ priv fn detect_pre_code_lang(dom: HtmlDom, keep: [bool], idx: u64) -> str {
                 }
             }
         }
-        cidx = dom.nodes[cidx].next_sibling.to_u64()
+        cidx = sdom.nodes[cidx].next_sibling.to_u64()
     }
     ""
 }
@@ -624,7 +634,7 @@ priv fn starts_with_currency(s: str) -> bool {
     s.starts_with("$") || s.starts_with("€") || s.starts_with("£")
 }
 
-priv fn extract_price_text_bounded(dom: HtmlDom, idx: u64) -> str {
+priv fn extract_price_text_bounded(raw: str, sdom: SpanDom, idx: u64) -> str {
     let buf = std.bytes.Bytes.with_capacity(32)
     let stack: Vec<u64> = []
     let tmp_ch: Vec<u64> = []
@@ -636,21 +646,22 @@ priv fn extract_price_text_bounded(dom: HtmlDom, idx: u64) -> str {
         }
         let cur: u64 = stack.pop() catch { NotFound => break }
         visited += 1
-        let nd: HtmlNode = dom.nodes[cur]
+        let nd: SpanNode = sdom.nodes[cur]
         if nd.kind == .Text {
-            if buf.len() + nd.text.len() > 128 {
+            let txt: view str = span_text_view(raw, sdom, nd)
+            if buf.len() + txt.len() > 128 {
                 return ""
             }
-            buf.push_str(nd.text)
+            buf.push_str(txt)
         } else if nd.kind == .Element && !is_price_skip_tag(nd.tag_id) {
             tmp_ch.clear()
-            let ch: u64 = nd.first_child.to_u64()
+            let ch: u64 = span_first_child(nd)
             while ch != 0 {
                 if tmp_ch.len() >= 24 {
                     return ""
                 }
                 tmp_ch.push(ch)
-                ch = dom.nodes[ch].next_sibling.to_u64()
+                ch = sdom.nodes[ch].next_sibling.to_u64()
             }
             let k: u64 = tmp_ch.len()
             while k > 0 {
@@ -659,8 +670,8 @@ priv fn extract_price_text_bounded(dom: HtmlDom, idx: u64) -> str {
             }
         }
     }
-    let raw: str = bytes_to_str_safe(buf)
-    collapse_ws(raw)
+    let raw_txt: str = bytes_to_str_safe(buf)
+    collapse_ws(raw_txt)
 }
 
 priv fn make_str_vec(n: u64) -> Vec<str> {
@@ -673,9 +684,10 @@ priv fn make_str_vec(n: u64) -> Vec<str> {
     v
 }
 
-priv fn parse_span_attr(dom: HtmlDom, node_idx: u64, attr_name: str) -> u64 {
-    if html_get_attr(dom, node_idx, attr_name) is .Some(raw) {
-        let trimmed: str = raw.trim()
+priv fn parse_span_attr(raw: str, sdom: SpanDom, nd: SpanNode, aid: u8) -> u64 {
+    let val: view str = span_get_attr_view(raw, sdom, nd, aid)
+    if !val.is_empty() {
+        let trimmed: str = val.trim()
         let v: u64 = std.num.parse_u64(trimmed) catch {
             std.Malformed { .. } => 1
             std.Overflow => 32
@@ -691,15 +703,16 @@ priv fn parse_span_attr(dom: HtmlDom, node_idx: u64, attr_name: str) -> u64 {
     1
 }
 
-priv fn scan_cell_link_text(dom: HtmlDom, keep: [bool], idx: u64, in_link: bool) -> (bool, bool) {
+priv fn scan_cell_link_text(raw: str, sdom: SpanDom, keep: [bool], idx: u64, in_link: bool) -> (bool, bool) {
     if !keep[idx] {
         return (false, false)
     }
-    let nd: HtmlNode = dom.nodes[idx]
+    let nd: SpanNode = sdom.nodes[idx]
     if nd.kind == .Text {
+        let txt: view str = span_text_view(raw, sdom, nd)
         let i: u64 = 0
-        while i < nd.text.len() {
-            let b: u8 = nd.text.byte(i)
+        while i < txt.len() {
+            let b: u8 = txt.byte(i)
             if b != ' ' && b != '\t' && b != '\n' && b != '\r' {
                 if in_link {
                     return (true, false)
@@ -713,21 +726,21 @@ priv fn scan_cell_link_text(dom: HtmlDom, keep: [bool], idx: u64, in_link: bool)
     let next_in_link: bool = in_link || (nd.kind == .Element && nd.tag_id == TAG_A)
     let has_link: bool = false
     let has_non_link: bool = false
-    let ch: u64 = nd.first_child.to_u64()
+    let ch: u64 = span_first_child(nd)
     while ch != 0 {
-        let sub = scan_cell_link_text(dom, keep, ch, next_in_link)
+        let sub = scan_cell_link_text(raw, sdom, keep, ch, next_in_link)
         if sub.0 { has_link = true }
         if sub.1 { has_non_link = true }
         if has_link && has_non_link {
             return (true, true)
         }
-        ch = dom.nodes[ch].next_sibling.to_u64()
+        ch = sdom.nodes[ch].next_sibling.to_u64()
     }
     (has_link, has_non_link)
 }
 
-priv fn is_pure_link_cell(dom: HtmlDom, keep: [bool], cell_idx: u64) -> bool {
-    let res = scan_cell_link_text(dom, keep, cell_idx, false)
+priv fn is_pure_link_cell(raw: str, sdom: SpanDom, keep: [bool], cell_idx: u64) -> bool {
+    let res = scan_cell_link_text(raw, sdom, keep, cell_idx, false)
     res.0 && !res.1
 }
 
@@ -851,15 +864,15 @@ priv fn col_has_digit(
     false
 }
 
-priv fn scan_cell_structure(dom: HtmlDom, keep: [bool], cell_idx: u64, want_prose: bool) -> CellScan {
+priv fn scan_cell_structure(sdom: SpanDom, keep: [bool], cell_idx: u64, want_prose: bool) -> CellScan {
     let has_block_prose: bool = false
-    let root: HtmlNode = dom.nodes[cell_idx]
+    let root: SpanNode = sdom.nodes[cell_idx]
     let stack: Vec<u64> = []
     let tmp_ch: Vec<u64> = []
-    let rch: u64 = root.first_child.to_u64()
+    let rch: u64 = span_first_child(root)
     while rch != 0 {
         tmp_ch.push(rch)
-        rch = dom.nodes[rch].next_sibling.to_u64()
+        rch = sdom.nodes[rch].next_sibling.to_u64()
     }
     let k: u64 = tmp_ch.len()
     while k > 0 && stack.len() < 512 {
@@ -873,7 +886,7 @@ priv fn scan_cell_structure(dom: HtmlDom, keep: [bool], cell_idx: u64, want_pros
             continue
         }
         visited += 1
-        let nd: HtmlNode = dom.nodes[cur]
+        let nd: SpanNode = sdom.nodes[cur]
         if nd.kind != .Element {
             continue
         }
@@ -887,10 +900,10 @@ priv fn scan_cell_structure(dom: HtmlDom, keep: [bool], cell_idx: u64, want_pros
             has_block_prose = true
         }
         tmp_ch.clear()
-        let ch: u64 = nd.first_child.to_u64()
+        let ch: u64 = span_first_child(nd)
         while ch != 0 {
             tmp_ch.push(ch)
-            ch = dom.nodes[ch].next_sibling.to_u64()
+            ch = sdom.nodes[ch].next_sibling.to_u64()
         }
         let ci: u64 = tmp_ch.len()
         while ci > 0 && stack.len() < 512 {
@@ -902,9 +915,10 @@ priv fn scan_cell_structure(dom: HtmlDom, keep: [bool], cell_idx: u64, want_pros
 }
 
 /// HTML5 2D occupancy-grid table extractor supporting colspan/rowspan and layout-table filtering.
-priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<HtmlTable> {
+priv fn extract_table(raw: str, sdom: SpanDom, keep: [bool], table_idx: u64) -> Option<HtmlTable> {
     // Skip layout / presentation tables
-    if html_get_attr(dom, table_idx, "role") is .Some(rl) {
+    let rl: view str = span_get_attr_view(raw, sdom, sdom.nodes[table_idx], ATTR_ROLE)
+    if !rl.is_empty() {
         let rlow: str = ascii_lower(rl)
         if rlow == "presentation" || rlow == "none" {
             return .None
@@ -933,22 +947,22 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
         if !keep[cur] {
             continue
         }
-        let nd: HtmlNode = dom.nodes[cur]
+        let nd: SpanNode = sdom.nodes[cur]
         // Reject outer layout tables containing any surviving nested <table> so caller recurses cleanly
         if nd.kind == .Element && nd.tag_id == TAG_TABLE && cur != table_idx {
             return .None
         }
         if nd.kind == .Element && nd.tag_id == TAG_CAPTION && caption.is_empty() {
-            caption = extract_node_text(dom, keep, cur)
+            caption = extract_node_text(raw, sdom, keep, cur)
             continue
         }
         if nd.kind == .Element && nd.tag_id == TAG_TR {
             let cell_idxs: Vec<u64> = []
             let th_count: u64 = 0
-            let cidx_walk: u64 = nd.first_child.to_u64()
+            let cidx_walk: u64 = span_first_child(nd)
             while cidx_walk != 0 {
                 if keep[cidx_walk] {
-                    let cnd: HtmlNode = dom.nodes[cidx_walk]
+                    let cnd: SpanNode = sdom.nodes[cidx_walk]
                     if cnd.kind == .Element && (cnd.tag_id == TAG_TD || cnd.tag_id == TAG_TH) {
                         cell_idxs.push(cidx_walk)
                         if cnd.tag_id == TAG_TH {
@@ -956,7 +970,7 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
                         }
                     }
                 }
-                cidx_walk = dom.nodes[cidx_walk].next_sibling.to_u64()
+                cidx_walk = sdom.nodes[cidx_walk].next_sibling.to_u64()
             }
             if cell_idxs.len() == 0 {
                 continue
@@ -984,12 +998,13 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
             let ki: u64 = 0
             while ki < cell_idxs.len() {
                 let cidx: u64 = cell_idxs[ki]
-                let is_td: bool = dom.nodes[cidx].tag_id == TAG_TD
-                let scan: CellScan = scan_cell_structure(dom, keep, cidx, is_td)
+                let cnd: SpanNode = sdom.nodes[cidx]
+                let is_td: bool = cnd.tag_id == TAG_TD
+                let scan: CellScan = scan_cell_structure(sdom, keep, cidx, is_td)
                 if scan.has_nested_table {
                     return .None
                 }
-                let cell_text: str = extract_node_text(dom, keep, cidx)
+                let cell_text: str = extract_node_text(raw, sdom, keep, cidx)
                 if cell_text.len() > max_cell_len {
                     max_cell_len = cell_text.len()
                 }
@@ -998,12 +1013,12 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
                 }
                 if !cell_text.is_empty() {
                     total_nonempty_cells += 1
-                    if is_pure_link_cell(dom, keep, cidx) {
+                    if is_pure_link_cell(raw, sdom, keep, cidx) {
                         pure_link_cells += 1
                     }
                 }
-                let cs: u64 = parse_span_attr(dom, cidx, "colspan")
-                let rs: u64 = parse_span_attr(dom, cidx, "rowspan")
+                let cs: u64 = parse_span_attr(raw, sdom, cnd, ATTR_COLSPAN)
+                let rs: u64 = parse_span_attr(raw, sdom, cnd, ATTR_ROWSPAN)
 
                 while c < cap_cols && flat_occ[r * cap_cols + c] {
                     c += 1
@@ -1112,10 +1127,10 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
             }
             // Push children in reverse so pop visits in document order
             tmp_ch.clear()
-            let ch: u64 = nd.first_child.to_u64()
+            let ch: u64 = span_first_child(nd)
             while ch != 0 {
                 tmp_ch.push(ch)
-                ch = dom.nodes[ch].next_sibling.to_u64()
+                ch = sdom.nodes[ch].next_sibling.to_u64()
             }
             let k: u64 = tmp_ch.len()
             while k > 0 {
@@ -1453,11 +1468,11 @@ priv fn normalize_markdown(raw: str) -> str {
     res.trim()
 }
 
-priv fn subtree_has_rich_figure_content_depth(dom: HtmlDom, keep: [bool], idx: u64, depth: u64) -> bool {
+priv fn subtree_has_rich_figure_content_depth(sdom: SpanDom, keep: [bool], idx: u64, depth: u64) -> bool {
     if depth > 64 || !keep[idx] {
         return false
     }
-    let nd: HtmlNode = dom.nodes[idx]
+    let nd: SpanNode = sdom.nodes[idx]
     if nd.kind != .Element {
         return false
     }
@@ -1465,18 +1480,18 @@ priv fn subtree_has_rich_figure_content_depth(dom: HtmlDom, keep: [bool], idx: u
     if tid == TAG_TABLE || tid == TAG_PRE || tid == TAG_BLOCKQUOTE {
         return true
     }
-    let ch: u64 = nd.first_child.to_u64()
+    let ch: u64 = span_first_child(nd)
     while ch != 0 {
-        if subtree_has_rich_figure_content_depth(dom, keep, ch, depth + 1) {
+        if subtree_has_rich_figure_content_depth(sdom, keep, ch, depth + 1) {
             return true
         }
-        ch = dom.nodes[ch].next_sibling.to_u64()
+        ch = sdom.nodes[ch].next_sibling.to_u64()
     }
     false
 }
 
-priv fn subtree_has_rich_figure_content(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
-    subtree_has_rich_figure_content_depth(dom, keep, idx, 0)
+priv fn subtree_has_rich_figure_content(sdom: SpanDom, keep: [bool], idx: u64) -> bool {
+    subtree_has_rich_figure_content_depth(sdom, keep, idx, 0)
 }
 
 priv fn count_non_ws_chars_bounded(s: str, limit: u64) -> u64 {
@@ -1504,7 +1519,8 @@ priv fn count_non_ws_chars_bounded(s: str, limit: u64) -> u64 {
 }
 
 priv fn count_node_non_ws_bounded(
-    dom: HtmlDom,
+    raw: str,
+    sdom: SpanDom,
     keep: [bool],
     idx: u64,
     limit: u64,
@@ -1514,32 +1530,34 @@ priv fn count_node_non_ws_bounded(
     if limit == 0 || depth > 64 || !keep[idx] {
         return 0
     }
-    let nd: HtmlNode = dom.nodes[idx]
+    let nd: SpanNode = sdom.nodes[idx]
     if nd.kind == .Text {
-        if !in_code && nd.text.contains("<") && is_leaked_html_tag_text(nd.text) {
+        let txt: view str = span_text_view(raw, sdom, nd)
+        if !in_code && txt.contains("<") && is_leaked_html_tag_text(txt) {
             return 0
         }
-        return count_non_ws_chars_bounded(nd.text, limit)
+        return count_non_ws_chars_bounded(txt, limit)
     }
     if nd.kind != .Element {
         return 0
     }
     let next_in_code: bool = in_code || nd.tag_id == TAG_CODE || nd.tag_id == TAG_PRE
     let total: u64 = 0
-    let ch: u64 = nd.first_child.to_u64()
+    let ch: u64 = span_first_child(nd)
     while ch != 0 {
-        let got: u64 = count_node_non_ws_bounded(dom, keep, ch, limit - total, depth + 1, next_in_code)
+        let got: u64 = count_node_non_ws_bounded(raw, sdom, keep, ch, limit - total, depth + 1, next_in_code)
         total += got
         if total >= limit {
             return total
         }
-        ch = dom.nodes[ch].next_sibling.to_u64()
+        ch = sdom.nodes[ch].next_sibling.to_u64()
     }
     total
 }
 
 priv fn header_scan_prose_depth(
-    dom: HtmlDom,
+    raw: str,
+    sdom: SpanDom,
     keep: [bool],
     idx: u64,
     depth: u64,
@@ -1548,7 +1566,7 @@ priv fn header_scan_prose_depth(
     if st.found || depth > 64 || !keep[idx] {
         return st
     }
-    let nd: HtmlNode = dom.nodes[idx]
+    let nd: SpanNode = sdom.nodes[idx]
     if nd.kind != .Element {
         return st
     }
@@ -1562,37 +1580,318 @@ priv fn header_scan_prose_depth(
         if next_p >= 2 {
             return HeaderScan { p_count: next_p, found: true }
         }
-        if count_node_non_ws_bounded(dom, keep, idx, 80, depth, false) >= 80 {
+        if count_node_non_ws_bounded(raw, sdom, keep, idx, 80, depth, false) >= 80 {
             return HeaderScan { p_count: next_p, found: true }
         }
         cur = HeaderScan { p_count: next_p, found: false }
     }
-    let ch: u64 = nd.first_child.to_u64()
+    let ch: u64 = span_first_child(nd)
     while ch != 0 {
-        cur = header_scan_prose_depth(dom, keep, ch, depth + 1, cur)
+        cur = header_scan_prose_depth(raw, sdom, keep, ch, depth + 1, cur)
         if cur.found {
             return cur
         }
-        ch = dom.nodes[ch].next_sibling.to_u64()
+        ch = sdom.nodes[ch].next_sibling.to_u64()
     }
     cur
 }
 
-priv fn header_has_prose_body(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
+priv fn header_has_prose_body(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> bool {
     let init = HeaderScan { p_count: 0, found: false }
-    let res: HeaderScan = header_scan_prose_depth(dom, keep, idx, 0, init)
+    let res: HeaderScan = header_scan_prose_depth(raw, sdom, keep, idx, 0, init)
     res.found
 }
 
-priv fn is_block_layout_cell(dom: HtmlDom, keep: [bool], td_idx: u64) -> bool {
+priv fn extract_eq_strip_ws_lower(s: str, target_lower: str) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    let sn: u64 = s.len()
+    let tn: u64 = target_lower.len()
+    while i < sn {
+        let b: u8 = s.byte(i)
+        if b != ' ' && b != '\t' && b != '\n' && b != '\r' && b != 12u8 {
+            if j >= tn || to_lower_ascii(b) != target_lower.byte(j) {
+                return false
+            }
+            j += 1
+        }
+        i += 1
+    }
+    j == tn
+}
+
+priv fn extract_is_layout_block_tag(tid: u8, tf: u16) -> bool {
+    tid == TAG_P || tid == TAG_DIV || tid == TAG_H1 || tid == TAG_H2 || tid == TAG_H3
+        || tid == TAG_H4 || tid == TAG_BLOCKQUOTE || tid == TAG_PRE || (tf & TF_LIST) != 0u16
+        || tid == TAG_SECTION || tid == TAG_ARTICLE || tid == TAG_MAIN
+}
+
+priv fn extract_is_structural_layout_table(raw: str, sdom: SpanDom, tbl_idx: u64, tbl_chars: u64) -> bool {
+    let n: u64 = sdom.nodes.len()
+    if tbl_idx >= n {
+        return false
+    }
+    let tnd: SpanNode = sdom.nodes[tbl_idx]
+    if tnd.kind != .Element || tnd.tag_id != TAG_TABLE {
+        return false
+    }
+    if tnd.attr_len > 0u16 {
+        let a_st: u64 = tnd.attr_or_tmeta.to_u64()
+        let a_en: u64 = a_st + tnd.attr_len.to_u64()
+        // 1. Explicit layout ARIA role (matches first `role` attribute)
+        let ai: u64 = a_st
+        while ai < a_en && ai < sdom.attrs_pool.len() {
+            let a: SpanAttr = sdom.attrs_pool[ai]
+            if span_attr_id(a) == ATTR_ROLE {
+                let rv: view str = span_attr_val_view(raw, sdom, a)
+                if extract_eq_strip_ws_lower(rv, "presentation") || extract_eq_strip_ws_lower(rv, "none") {
+                    return true
+                }
+                break
+            }
+            ai += 1
+        }
+        // 2. Explicit data-table ARIA role
+        let ai2: u64 = a_st
+        while ai2 < a_en && ai2 < sdom.attrs_pool.len() {
+            let a: SpanAttr = sdom.attrs_pool[ai2]
+            if span_attr_id(a) == ATTR_ROLE {
+                let rv: view str = span_attr_val_view(raw, sdom, a)
+                if extract_eq_strip_ws_lower(rv, "table")
+                    || extract_eq_strip_ws_lower(rv, "grid")
+                    || extract_eq_strip_ws_lower(rv, "treegrid")
+                {
+                    return false
+                }
+            }
+            ai2 += 1
+        }
+    }
+
+    let has_thead: bool = false
+    let th_count: u64 = 0
+    let tr_count: u64 = 0
+    let max_row_cols: u64 = 0
+    let has_any_block_tag: bool = false
+    let td_with_h1_h4: u64 = 0
+    let max_p_in_single_td: u64 = 0
+    let max_br_in_single_td: u64 = 0
+    let visited: u64 = 0
+    let truncated: bool = false
+
+    let stack: Vec<u64> = []
+    let td_stack: Vec<u64> = []
+    let tmp_ch: Vec<u64> = []
+    stack.push(tbl_idx)
+
+    while stack.len() > 0 {
+        if visited >= 512 {
+            truncated = true
+            break
+        }
+        let cur: u64 = stack.pop() catch { NotFound => break }
+        if cur >= n {
+            continue
+        }
+        let cnd: SpanNode = sdom.nodes[cur]
+        if cnd.kind != .Element {
+            continue
+        }
+        let ctid: u8 = cnd.tag_id
+        let ctf: u16 = cnd.tag_flags
+        if cur != tbl_idx && (ctf & TF_RAW_SKIP) != 0u16 {
+            continue
+        }
+        // 3. Nested <table> element immediately signals an outer layout wrapper
+        if cur != tbl_idx && ctid == TAG_TABLE {
+            return true
+        }
+        visited += 1
+        if ctid == TAG_THEAD {
+            has_thead = true
+        } else if ctid == TAG_TH {
+            th_count += 1
+        } else if ctid == TAG_TR {
+            tr_count += 1
+            let cols: u64 = 0
+            let rch: u64 = span_first_child(cnd)
+            let rscan: u64 = 0
+            while rch != 0 && rch < n && rscan < 2048 {
+                rscan += 1
+                let rnd: SpanNode = sdom.nodes[rch]
+                if rnd.kind == .Element && (rnd.tag_flags & TF_RAW_SKIP) == 0u16 {
+                    if rnd.tag_id == TAG_TD || rnd.tag_id == TAG_TH {
+                        cols += 1
+                    }
+                }
+                rch = rnd.next_sibling.to_u64()
+            }
+            if cols > max_row_cols {
+                max_row_cols = cols
+            }
+        } else if ctid == TAG_TD {
+            let p_in_td: u64 = 0
+            let br_in_td: u64 = 0
+            let h_in_td: bool = false
+            td_stack.clear()
+            tmp_ch.clear()
+            let tch: u64 = span_first_child(cnd)
+            let tscan: u64 = 0
+            while tch != 0 && tch < n && tscan < 2048 {
+                tscan += 1
+                if sdom.nodes[tch].kind == .Element {
+                    tmp_ch.push(tch)
+                }
+                tch = sdom.nodes[tch].next_sibling.to_u64()
+            }
+            let tk: u64 = tmp_ch.len()
+            while tk > 0 {
+                tk -= 1
+                td_stack.push(tmp_ch[tk])
+            }
+            while td_stack.len() > 0 {
+                if visited >= 512 {
+                    truncated = true
+                    break
+                }
+                let gcur: u64 = td_stack.pop() catch { NotFound => break }
+                if gcur >= n {
+                    continue
+                }
+                let gnd: SpanNode = sdom.nodes[gcur]
+                if gnd.kind != .Element {
+                    continue
+                }
+                let gtid: u8 = gnd.tag_id
+                let gtf: u16 = gnd.tag_flags
+                if (gtf & TF_RAW_SKIP) != 0u16 {
+                    continue
+                }
+                if gtid == TAG_TABLE {
+                    return true
+                }
+                visited += 1
+                if gtid == TAG_THEAD {
+                    has_thead = true
+                } else if gtid == TAG_TH {
+                    th_count += 1
+                } else if gtid == TAG_TR {
+                    tr_count += 1
+                    let gcols: u64 = 0
+                    let grch: u64 = span_first_child(gnd)
+                    let grscan: u64 = 0
+                    while grch != 0 && grch < n && grscan < 2048 {
+                        grscan += 1
+                        let grnd: SpanNode = sdom.nodes[grch]
+                        if grnd.kind == .Element && (grnd.tag_flags & TF_RAW_SKIP) == 0u16 {
+                            if grnd.tag_id == TAG_TD || grnd.tag_id == TAG_TH {
+                                gcols += 1
+                            }
+                        }
+                        grch = grnd.next_sibling.to_u64()
+                    }
+                    if gcols > max_row_cols {
+                        max_row_cols = gcols
+                    }
+                } else if gtid == TAG_P {
+                    p_in_td += 1
+                    has_any_block_tag = true
+                } else if gtid == TAG_BR {
+                    br_in_td += 1
+                } else if gtid == TAG_H1 || gtid == TAG_H2 || gtid == TAG_H3 || gtid == TAG_H4 {
+                    h_in_td = true
+                    has_any_block_tag = true
+                } else if extract_is_layout_block_tag(gtid, gtf) {
+                    has_any_block_tag = true
+                }
+                tmp_ch.clear()
+                let gch: u64 = span_first_child(gnd)
+                let gscan: u64 = 0
+                while gch != 0 && gch < n && gscan < 2048 {
+                    gscan += 1
+                    if sdom.nodes[gch].kind == .Element {
+                        tmp_ch.push(gch)
+                    }
+                    gch = sdom.nodes[gch].next_sibling.to_u64()
+                }
+                let gtk: u64 = tmp_ch.len()
+                while gtk > 0 {
+                    gtk -= 1
+                    td_stack.push(tmp_ch[gtk])
+                }
+            }
+            if p_in_td > max_p_in_single_td {
+                max_p_in_single_td = p_in_td
+            }
+            if br_in_td > max_br_in_single_td {
+                max_br_in_single_td = br_in_td
+            }
+            if h_in_td {
+                td_with_h1_h4 += 1
+            }
+            if truncated {
+                break
+            }
+            continue
+        } else if extract_is_layout_block_tag(ctid, ctf) {
+            has_any_block_tag = true
+        }
+
+        tmp_ch.clear()
+        let ch: u64 = span_first_child(cnd)
+        let ch_scanned: u64 = 0
+        while ch != 0 && ch < n && ch_scanned < 2048 {
+            ch_scanned += 1
+            if sdom.nodes[ch].kind == .Element {
+                tmp_ch.push(ch)
+            }
+            ch = sdom.nodes[ch].next_sibling.to_u64()
+        }
+        let ck: u64 = tmp_ch.len()
+        while ck > 0 {
+            ck -= 1
+            stack.push(tmp_ch[ck])
+        }
+    }
+
+    // 4. Truncated scan fallback
+    if truncated {
+        return max_p_in_single_td >= 2 || td_with_h1_h4 >= 1
+    }
+    // 5. Degenerate table with no rows or columns
+    if tr_count == 0 || max_row_cols == 0 {
+        return true
+    }
+    // 6. Data table fortress
+    if has_thead || th_count >= 2 {
+        return false
+    }
+    // 7. Single-row or single-column wrapper
+    if (tr_count <= 1 || max_row_cols <= 1)
+        && (has_any_block_tag || max_br_in_single_td >= 1 || tbl_chars >= 120)
+    {
+        return true
+    }
+    // 8. Multi-row/col layout with prose blocks
+    if max_p_in_single_td >= 2
+        || td_with_h1_h4 >= 1
+        || (max_br_in_single_td >= 3 && tr_count <= 5 && max_row_cols <= 4)
+    {
+        return true
+    }
+    // 9. Default: preserve as DATA table
+    false
+}
+
+priv fn is_block_layout_cell(raw: str, sdom: SpanDom, keep: [bool], td_idx: u64) -> bool {
     let stack: Vec<u64> = []
     let tmp_ch: Vec<u64> = []
-    let rch: u64 = dom.nodes[td_idx].first_child.to_u64()
+    let rch: u64 = span_first_child(sdom.nodes[td_idx])
     while rch != 0 && tmp_ch.len() < 128 {
         if keep[rch] {
             tmp_ch.push(rch)
         }
-        rch = dom.nodes[rch].next_sibling.to_u64()
+        rch = sdom.nodes[rch].next_sibling.to_u64()
     }
     let k: u64 = tmp_ch.len()
     while k > 0 {
@@ -1608,7 +1907,7 @@ priv fn is_block_layout_cell(dom: HtmlDom, keep: [bool], td_idx: u64) -> bool {
             continue
         }
         visited += 1
-        let nd: HtmlNode = dom.nodes[cur]
+        let nd: SpanNode = sdom.nodes[cur]
         if nd.kind != .Element {
             continue
         }
@@ -1636,12 +1935,12 @@ priv fn is_block_layout_cell(dom: HtmlDom, keep: [bool], td_idx: u64) -> bool {
             continue
         }
         tmp_ch.clear()
-        let ch: u64 = nd.first_child.to_u64()
+        let ch: u64 = span_first_child(nd)
         while ch != 0 && tmp_ch.len() < rem {
             if keep[ch] {
                 tmp_ch.push(ch)
             }
-            ch = dom.nodes[ch].next_sibling.to_u64()
+            ch = sdom.nodes[ch].next_sibling.to_u64()
         }
         let ci: u64 = tmp_ch.len()
         while ci > 0 {
@@ -1652,13 +1951,13 @@ priv fn is_block_layout_cell(dom: HtmlDom, keep: [bool], td_idx: u64) -> bool {
     if !has_div {
         return false
     }
-    let p: u64 = dom.nodes[td_idx].parent.to_u64()
+    let p: u64 = sdom.nodes[td_idx].parent.to_u64()
     let steps: u64 = 0
     while p != 0 && steps < 3 {
-        let pnd: HtmlNode = dom.nodes[p]
+        let pnd: SpanNode = sdom.nodes[p]
         if pnd.kind == .Element && pnd.tag_id == TAG_TABLE {
-            let tbl_chars: u64 = count_node_non_ws_bounded(dom, keep, p, 400, 0, false)
-            return is_structural_layout_table(dom, p, tbl_chars)
+            let tbl_chars: u64 = count_node_non_ws_bounded(raw, sdom, keep, p, 400, 0, false)
+            return extract_is_structural_layout_table(raw, sdom, p, tbl_chars)
         }
         p = pnd.parent.to_u64()
         steps += 1
@@ -1667,7 +1966,8 @@ priv fn is_block_layout_cell(dom: HtmlDom, keep: [bool], td_idx: u64) -> bool {
 }
 
 priv fn emit_plain_text_node(
-    dom: HtmlDom,
+    raw: str,
+    sdom: SpanDom,
     keep: [bool],
     idx: u64,
     skip_h1: bool,
@@ -1679,16 +1979,17 @@ priv fn emit_plain_text_node(
     if !keep[idx] {
         return st
     }
-    let nd: HtmlNode = dom.nodes[idx]
+    let nd: SpanNode = sdom.nodes[idx]
     if nd.kind == .Text {
-        if nd.text.is_empty() {
+        let txt: view str = span_text_view(raw, sdom, nd)
+        if txt.is_empty() {
             return st
         }
-        if nd.text.contains("<") {
-            if is_leaked_html_tag_text(nd.text) {
+        if txt.contains("<") {
+            if is_leaked_html_tag_text(txt) {
                 return st
             }
-            let clean: str = strip_embedded_danger_tags(nd.text)
+            let clean: str = strip_embedded_danger_tags(txt)
             if clean.is_empty() {
                 return st
             }
@@ -1698,21 +1999,21 @@ priv fn emit_plain_text_node(
             return emit_plain_code_text(clean, st, mut out)
         }
         if !in_code {
-            return emit_plain_text_collapsed(nd.text, st, mut out)
+            return emit_plain_text_collapsed(txt, st, mut out)
         }
-        return emit_plain_code_text(nd.text, st, mut out)
+        return emit_plain_code_text(txt, st, mut out)
     }
     let tid: u8 = if nd.kind == .Element { nd.tag_id } else { TAG_OTHER }
     let tf: u16 = if nd.kind == .Element { nd.tag_flags } else { 0u16 }
     if tid == TAG_FIGURE {
-        if skip_figure && !subtree_has_rich_figure_content(dom, keep, idx) {
+        if skip_figure && !subtree_has_rich_figure_content(sdom, keep, idx) {
             return st
         }
         let cur: PlainState = emit_plain_nl(st, mut out)
-        let ch: u64 = nd.first_child.to_u64()
+        let ch: u64 = span_first_child(nd)
         while ch != 0 {
-            cur = emit_plain_text_node(dom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
-            ch = dom.nodes[ch].next_sibling.to_u64()
+            cur = emit_plain_text_node(raw, sdom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
+            ch = sdom.nodes[ch].next_sibling.to_u64()
         }
         return emit_plain_nl(cur, mut out)
     }
@@ -1721,15 +2022,15 @@ priv fn emit_plain_text_node(
             return st
         }
         let cur: PlainState = emit_plain_nl(st, mut out)
-        let ch: u64 = nd.first_child.to_u64()
+        let ch: u64 = span_first_child(nd)
         while ch != 0 {
-            cur = emit_plain_text_node(dom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
-            ch = dom.nodes[ch].next_sibling.to_u64()
+            cur = emit_plain_text_node(raw, sdom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
+            ch = sdom.nodes[ch].next_sibling.to_u64()
         }
         return emit_plain_nl(cur, mut out)
     }
     if tid == TAG_HEADER {
-        if skip_h1 && !header_has_prose_body(dom, keep, idx) {
+        if skip_h1 && !header_has_prose_body(raw, sdom, keep, idx) {
             return st
         }
     }
@@ -1741,15 +2042,15 @@ priv fn emit_plain_text_node(
             return st
         }
         let cur: PlainState = emit_plain_nl(st, mut out)
-        let ch: u64 = nd.first_child.to_u64()
+        let ch: u64 = span_first_child(nd)
         while ch != 0 {
-            cur = emit_plain_text_node(dom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
-            ch = dom.nodes[ch].next_sibling.to_u64()
+            cur = emit_plain_text_node(raw, sdom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
+            ch = sdom.nodes[ch].next_sibling.to_u64()
         }
         return emit_plain_nl(cur, mut out)
     }
     if tid == TAG_PRE {
-        let code: str = extract_raw_pre_text(dom, keep, idx)
+        let code: str = extract_raw_pre_text(raw, sdom, keep, idx)
         if !code.trim().is_empty() {
             let s1: PlainState = emit_plain_nl(st, mut out)
             let _ = emit_plain_nl(s1, mut out)
@@ -1767,10 +2068,10 @@ priv fn emit_plain_text_node(
     if tid == TAG_TR || tid == TAG_LI {
         let before: u64 = out.len()
         let cur: PlainState = st
-        let ch: u64 = nd.first_child.to_u64()
+        let ch: u64 = span_first_child(nd)
         while ch != 0 {
-            cur = emit_plain_text_node(dom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
-            ch = dom.nodes[ch].next_sibling.to_u64()
+            cur = emit_plain_text_node(raw, sdom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
+            ch = sdom.nodes[ch].next_sibling.to_u64()
         }
         if out.len() > before {
             return emit_plain_nl(cur, mut out)
@@ -1778,16 +2079,16 @@ priv fn emit_plain_text_node(
         return cur
     }
     if tid == TAG_TD || tid == TAG_TH {
-        if tid == TAG_TD && is_block_layout_cell(dom, keep, idx) {
+        if tid == TAG_TD && is_block_layout_cell(raw, sdom, keep, idx) {
             let cur: PlainState = emit_plain_nl(st, mut out)
-            let ch: u64 = nd.first_child.to_u64()
+            let ch: u64 = span_first_child(nd)
             while ch != 0 {
-                cur = emit_plain_text_node(dom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
-                ch = dom.nodes[ch].next_sibling.to_u64()
+                cur = emit_plain_text_node(raw, sdom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
+                ch = sdom.nodes[ch].next_sibling.to_u64()
             }
             return emit_plain_nl(cur, mut out)
         }
-        let cell: str = extract_node_text(dom, keep, idx)
+        let cell: str = extract_node_text(raw, sdom, keep, idx)
         if !cell.is_empty() {
             return emit_plain_text_collapsed(cell, st, mut out)
         }
@@ -1795,26 +2096,27 @@ priv fn emit_plain_text_node(
     }
     if (tf & TF_PLAIN_BLOCK) != 0u16 {
         let cur: PlainState = emit_plain_nl(st, mut out)
-        let ch: u64 = nd.first_child.to_u64()
+        let ch: u64 = span_first_child(nd)
         while ch != 0 {
-            cur = emit_plain_text_node(dom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
-            ch = dom.nodes[ch].next_sibling.to_u64()
+            cur = emit_plain_text_node(raw, sdom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
+            ch = sdom.nodes[ch].next_sibling.to_u64()
         }
         return emit_plain_nl(cur, mut out)
     }
 
     let next_in_code: bool = in_code || tid == TAG_CODE
     let cur: PlainState = st
-    let ch: u64 = nd.first_child.to_u64()
+    let ch: u64 = span_first_child(nd)
     while ch != 0 {
-        cur = emit_plain_text_node(dom, keep, ch, skip_h1, skip_figure, next_in_code, cur, mut out)
-        ch = dom.nodes[ch].next_sibling.to_u64()
+        cur = emit_plain_text_node(raw, sdom, keep, ch, skip_h1, skip_figure, next_in_code, cur, mut out)
+        ch = sdom.nodes[ch].next_sibling.to_u64()
     }
     cur
 }
 
 priv fn emit_markdown_node(
-    dom: HtmlDom,
+    raw: str,
+    sdom: SpanDom,
     keep: [bool],
     idx: u64,
     in_pre: bool,
@@ -1828,14 +2130,15 @@ priv fn emit_markdown_node(
     if !keep[idx] {
         return
     }
-    let nd: HtmlNode = dom.nodes[idx]
+    let nd: SpanNode = sdom.nodes[idx]
     if nd.kind == .Text {
+        let txt: view str = span_text_view(raw, sdom, nd)
         if !in_pre {
-            if nd.text.contains("<") {
-                if is_leaked_html_tag_text(nd.text) {
+            if txt.contains("<") {
+                if is_leaked_html_tag_text(txt) {
                     return
                 }
-                let clean: str = strip_embedded_danger_tags(nd.text)
+                let clean: str = strip_embedded_danger_tags(txt)
                 let t: str = collapse_ws(clean)
                 if !t.is_empty() {
                     out.push_str(t)
@@ -1844,7 +2147,7 @@ priv fn emit_markdown_node(
                 return
             }
         }
-        let t: str = collapse_ws(nd.text)
+        let t: str = collapse_ws(txt)
         if !t.is_empty() {
             out.push_str(t)
             out.push_str(" ")
@@ -1859,7 +2162,7 @@ priv fn emit_markdown_node(
         return
     }
     if tid == TAG_H1 || tid == TAG_H2 || tid == TAG_H3 || tid == TAG_H4 {
-        let txt: str = extract_node_text(dom, keep, idx)
+        let txt: str = extract_node_text(raw, sdom, keep, idx)
         if !txt.is_empty() {
             headings.push(txt.clone())
             out.push_str("\n\n")
@@ -1873,7 +2176,7 @@ priv fn emit_markdown_node(
         return
     }
     if tid == TAG_P {
-        let txt: str = extract_node_text(dom, keep, idx)
+        let txt: str = extract_node_text(raw, sdom, keep, idx)
         if !txt.is_empty() {
             out.push_str("\n\n")
             out.push_str(txt)
@@ -1882,7 +2185,7 @@ priv fn emit_markdown_node(
         return
     }
     if tid == TAG_BLOCKQUOTE {
-        let txt: str = extract_node_text(dom, keep, idx)
+        let txt: str = extract_node_text(raw, sdom, keep, idx)
         if !txt.is_empty() {
             out.push_str("\n\n> ")
             out.push_str(txt)
@@ -1891,9 +2194,9 @@ priv fn emit_markdown_node(
         return
     }
     if tid == TAG_PRE {
-        let code: str = extract_raw_pre_text(dom, keep, idx)
+        let code: str = extract_raw_pre_text(raw, sdom, keep, idx)
         if !code.trim().is_empty() {
-            let lang: str = detect_pre_code_lang(dom, keep, idx)
+            let lang: str = detect_pre_code_lang(raw, sdom, keep, idx)
             let fence: str = make_code_fence(code)
             out.push_str("\n\n")
             out.push_str(fence)
@@ -1909,7 +2212,7 @@ priv fn emit_markdown_node(
         return
     }
     if tid == TAG_LI {
-        let txt: str = extract_node_text(dom, keep, idx)
+        let txt: str = extract_node_text(raw, sdom, keep, idx)
         if !txt.is_empty() {
             out.push_str("\n- ")
             out.push_str(txt)
@@ -1917,7 +2220,7 @@ priv fn emit_markdown_node(
         return
     }
     if tid == TAG_TABLE {
-        if extract_table(dom, keep, idx) is .Some(tbl) {
+        if extract_table(raw, sdom, keep, idx) is .Some(tbl) {
             out.push_str("\n\n")
             if tbl.headers.len() > 0 {
                 out.push_str("| ")
@@ -1954,10 +2257,10 @@ priv fn emit_markdown_node(
     }
     if tid == TAG_TR {
         let before_len: u64 = out.len()
-        let ch: u64 = nd.first_child.to_u64()
+        let ch: u64 = span_first_child(nd)
         while ch != 0 {
-            emit_markdown_node(dom, keep, ch, in_pre, include_h1, include_figures, mut out, mut headings, mut links, mut tables)
-            ch = dom.nodes[ch].next_sibling.to_u64()
+            emit_markdown_node(raw, sdom, keep, ch, in_pre, include_h1, include_figures, mut out, mut headings, mut links, mut tables)
+            ch = sdom.nodes[ch].next_sibling.to_u64()
         }
         if out.len() > before_len {
             out.push_byte('\n')
@@ -1965,10 +2268,10 @@ priv fn emit_markdown_node(
         return
     }
     if tid == TAG_A {
-        let txt: str = extract_node_text(dom, keep, idx)
-        let href: str = html_get_attr(dom, idx, "href") ?? ""
+        let txt: str = extract_node_text(raw, sdom, keep, idx)
+        let href: view str = span_get_attr_view(raw, sdom, nd, ATTR_HREF)
         if !txt.is_empty() && !href.is_empty() {
-            links.push(HtmlLink { text: txt.clone(), href: href.clone() })
+            links.push(HtmlLink { text: txt.clone(), href: href.to_owned() })
         }
         if !txt.is_empty() {
             out.push_str(txt)
@@ -1978,22 +2281,22 @@ priv fn emit_markdown_node(
     }
 
     let next_in_pre: bool = in_pre || tid == TAG_PRE
-    let ch: u64 = nd.first_child.to_u64()
+    let ch: u64 = span_first_child(nd)
     while ch != 0 {
-        emit_markdown_node(dom, keep, ch, next_in_pre, include_h1, include_figures, mut out, mut headings, mut links, mut tables)
-        ch = dom.nodes[ch].next_sibling.to_u64()
+        emit_markdown_node(raw, sdom, keep, ch, next_in_pre, include_h1, include_figures, mut out, mut headings, mut links, mut tables)
+        ch = sdom.nodes[ch].next_sibling.to_u64()
     }
 }
 
 /// Extract clean main-body plain text from raw HTML with truncation and size metadata.
 pub fn extract_plain_text_detailed(raw_html: str, opts: ExtractOptions) -> PlainTextResult {
-    let dom: HtmlDom = parse_html_dom_with(raw_html, opts.max_input_bytes, opts.max_nodes)
-    let truncated: bool = dom.truncated
-    let trunc_str: str = truncation_reason_str(dom.truncation_reason)
-    let bytes_scanned: u64 = dom.bytes_scanned
-    let nodes_allocated: u64 = dom.nodes.len()
+    let sdom: SpanDom = parse_span_dom_with(raw_html, opts)
+    let truncated: bool = sdom.truncated
+    let trunc_str: str = truncation_reason_str(sdom.truncation_reason)
+    let bytes_scanned: u64 = sdom.bytes_scanned
+    let nodes_allocated: u64 = sdom.nodes.len()
 
-    let sel = select_main_content_opts(dom, opts.include_comments, !opts.include_figures)
+    let sel = select_main_content_span_opts(raw_html, sdom, opts.include_comments, !opts.include_figures)
     let root_idx: u64 = sel.0
     let keep: Vec<bool> = sel.1
 
@@ -2006,14 +2309,14 @@ pub fn extract_plain_text_detailed(raw_html: str, opts: ExtractOptions) -> Plain
     let skip_h1: bool = !opts.include_h1
     let skip_figure: bool = !opts.include_figures
     let buf = std.bytes.Bytes.with_capacity(raw_html.len() / 4 + 256)
-    let _ = emit_plain_text_node(dom, keep, root_idx, skip_h1, skip_figure, false, init, mut buf)
+    let _ = emit_plain_text_node(raw_html, sdom, keep, root_idx, skip_h1, skip_figure, false, init, mut buf)
     let raw_text: str = bytes_to_str_safe(buf)
     let text: str = raw_text.trim()
 
     // Fallback 1: if skipping <h1> produced empty text (e.g. heading-only page), include <h1>
     if text.is_empty() && skip_h1 {
         let buf2 = std.bytes.Bytes.with_capacity(128)
-        let _ = emit_plain_text_node(dom, keep, root_idx, false, skip_figure, false, init, mut buf2)
+        let _ = emit_plain_text_node(raw_html, sdom, keep, root_idx, false, skip_figure, false, init, mut buf2)
         let raw_text2: str = bytes_to_str_safe(buf2)
         text = raw_text2.trim()
     }
@@ -2021,7 +2324,7 @@ pub fn extract_plain_text_detailed(raw_html: str, opts: ExtractOptions) -> Plain
     // Fallback 2: if page only had <figure>/<figcaption> text, include figures and captions rather than returning empty
     if text.is_empty() && skip_figure {
         let buf3 = std.bytes.Bytes.with_capacity(128)
-        let _ = emit_plain_text_node(dom, keep, root_idx, false, false, false, init, mut buf3)
+        let _ = emit_plain_text_node(raw_html, sdom, keep, root_idx, false, false, false, init, mut buf3)
         let raw_text3: str = bytes_to_str_safe(buf3)
         text = raw_text3.trim()
     }
@@ -2030,7 +2333,7 @@ pub fn extract_plain_text_detailed(raw_html: str, opts: ExtractOptions) -> Plain
     if text.len() < 80 && !truncated && raw_html.len() >= 200 && contains_noscript_ci(raw_html) {
         let ns_html: str = extract_safe_noscript_html(raw_html, opts.max_input_bytes)
         if !ns_html.is_empty() {
-            let ns_dom: HtmlDom = parse_html_dom_with(ns_html, opts.max_input_bytes, opts.max_nodes)
+            let ns_dom: SpanDom = parse_span_dom_with(ns_html, opts)
             let ns_bytes: u64 = bytes_scanned + ns_dom.bytes_scanned
             let ns_nodes: u64 = nodes_allocated + ns_dom.nodes.len()
             let ns_trunc: bool = truncated || ns_dom.truncated
@@ -2039,23 +2342,23 @@ pub fn extract_plain_text_detailed(raw_html: str, opts: ExtractOptions) -> Plain
             } else {
                 trunc_str.clone()
             }
-            let ns_sel = select_main_content_opts(ns_dom, opts.include_comments, !opts.include_figures)
+            let ns_sel = select_main_content_span_opts(ns_html, ns_dom, opts.include_comments, !opts.include_figures)
             let ns_root_idx: u64 = ns_sel.0
             let ns_keep: Vec<bool> = ns_sel.1
 
             let ns_buf = std.bytes.Bytes.with_capacity(ns_html.len() / 2 + 128)
-            let _ = emit_plain_text_node(ns_dom, ns_keep, ns_root_idx, skip_h1, skip_figure, false, init, mut ns_buf)
+            let _ = emit_plain_text_node(ns_html, ns_dom, ns_keep, ns_root_idx, skip_h1, skip_figure, false, init, mut ns_buf)
             let ns_raw: str = bytes_to_str_safe(ns_buf)
             let ns_text: str = ns_raw.trim()
             if ns_text.is_empty() && skip_h1 {
                 let ns_buf2 = std.bytes.Bytes.with_capacity(128)
-                let _ = emit_plain_text_node(ns_dom, ns_keep, ns_root_idx, false, skip_figure, false, init, mut ns_buf2)
+                let _ = emit_plain_text_node(ns_html, ns_dom, ns_keep, ns_root_idx, false, skip_figure, false, init, mut ns_buf2)
                 let ns_raw2: str = bytes_to_str_safe(ns_buf2)
                 ns_text = ns_raw2.trim()
             }
             if ns_text.is_empty() && skip_figure {
                 let ns_buf3 = std.bytes.Bytes.with_capacity(128)
-                let _ = emit_plain_text_node(ns_dom, ns_keep, ns_root_idx, false, false, false, init, mut ns_buf3)
+                let _ = emit_plain_text_node(ns_html, ns_dom, ns_keep, ns_root_idx, false, false, false, init, mut ns_buf3)
                 let ns_raw3: str = bytes_to_str_safe(ns_buf3)
                 ns_text = ns_raw3.trim()
             }
@@ -2074,7 +2377,7 @@ pub fn extract_plain_text_detailed(raw_html: str, opts: ExtractOptions) -> Plain
     // Fallback 4: rescue photo-gallery / <figure>-dominated articles where prose lives in <figcaption>
     if !opts.include_figures && text.len() < 400 {
         let fig_buf = std.bytes.Bytes.with_capacity(raw_html.len() / 4 + 256)
-        let _ = emit_plain_text_node(dom, keep, root_idx, skip_h1, false, false, init, mut fig_buf)
+        let _ = emit_plain_text_node(raw_html, sdom, keep, root_idx, skip_h1, false, false, init, mut fig_buf)
         let fig_raw: str = bytes_to_str_safe(fig_buf)
         let fig_text: str = fig_raw.trim()
         if fig_text.len() >= 900 && fig_text.len() >= text.len() * 2 + 400 {
@@ -2104,8 +2407,8 @@ pub fn extract_plain_text(raw_html: str) -> str {
 /// Extract clean Markdown, tables, headings, links, and metadata from raw HTML with explicit extraction options.
 pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
     let t0: u64 = std.perf.now_ns()
-    let dom: HtmlDom = parse_html_dom_with(raw_html, opts.max_input_bytes, opts.max_nodes)
-    let dom_truncated: bool = dom.truncated
+    let sdom: SpanDom = parse_span_dom_with(raw_html, opts)
+    let dom_truncated: bool = sdom.truncated
 
     // Extract title, description, author, published, and price in a single O(N) DOM pass
     let title: str = ""
@@ -2114,86 +2417,101 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
     let published: str = ""
     let price: str = ""
     let i: u64 = 0
-    while i < dom.nodes.len() {
-        let nd: HtmlNode = dom.nodes[i]
+    while i < sdom.nodes.len() {
+        let nd: SpanNode = sdom.nodes[i]
         if nd.kind == .Element {
             let tid: u8 = nd.tag_id
             if tid == TAG_TITLE && title.is_empty() {
-                title = extract_node_text_unmasked(dom, i)
+                title = extract_node_text_unmasked(raw_html, sdom, i)
             } else if tid == TAG_META {
-                if html_get_attr(dom, i, "name") is .Some(nm) {
+                let nm: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_NAME)
+                if !nm.is_empty() {
                     let nlow: str = ascii_lower(nm)
                     if nlow == "description" && desc.is_empty() {
-                        desc = html_get_attr(dom, i, "content") ?? ""
+                        let cval: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_CONTENT)
+                        if !cval.is_empty() {
+                            desc = cval.to_owned()
+                        }
                     } else if nlow == "author" && author.is_empty() {
-                        let raw_a: str = html_get_attr(dom, i, "content") ?? ""
-                        let at: str = raw_a.trim()
-                        if !at.is_empty() {
-                            author = at.clone()
+                        let raw_a: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_CONTENT)
+                        if !raw_a.is_empty() {
+                            let at: str = raw_a.trim()
+                            if !at.is_empty() {
+                                author = move at
+                            }
                         }
                     } else if nlow == "date" && published.is_empty() {
-                        let raw_d: str = html_get_attr(dom, i, "content") ?? ""
-                        let dt: str = raw_d.trim()
-                        if !dt.is_empty() {
-                            published = dt.clone()
+                        let raw_d: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_CONTENT)
+                        if !raw_d.is_empty() {
+                            let dt: str = raw_d.trim()
+                            if !dt.is_empty() {
+                                published = move dt
+                            }
                         }
                     }
                 }
-                if html_get_attr(dom, i, "property") is .Some(prop) {
+                let prop: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_PROPERTY)
+                if !prop.is_empty() {
                     let plow: str = ascii_lower(prop)
                     if plow == "article:author" && author.is_empty() {
-                        let raw_a: str = html_get_attr(dom, i, "content") ?? ""
-                        let at: str = raw_a.trim()
-                        if !at.is_empty() {
-                            author = at.clone()
+                        let raw_a: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_CONTENT)
+                        if !raw_a.is_empty() {
+                            let at: str = raw_a.trim()
+                            if !at.is_empty() {
+                                author = move at
+                            }
                         }
                     } else if plow == "article:published_time" && published.is_empty() {
-                        let raw_d: str = html_get_attr(dom, i, "content") ?? ""
-                        let dt: str = raw_d.trim()
-                        if !dt.is_empty() {
-                            published = dt.clone()
+                        let raw_d: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_CONTENT)
+                        if !raw_d.is_empty() {
+                            let dt: str = raw_d.trim()
+                            if !dt.is_empty() {
+                                published = move dt
+                            }
                         }
                     } else if plow == "product:price:amount" && price.is_empty() {
-                        let raw_p: str = html_get_attr(dom, i, "content") ?? ""
-                        let pt: str = raw_p.trim()
-                        if !pt.is_empty() && pt.len() <= 24 {
-                            price = pt.clone()
+                        let raw_p: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_CONTENT)
+                        if !raw_p.is_empty() {
+                            let pt: str = raw_p.trim()
+                            if !pt.is_empty() && pt.len() <= 24 {
+                                price = move pt
+                            }
                         }
                     }
                 }
             } else if tid == TAG_TIME && published.is_empty() {
-                if html_get_attr(dom, i, "datetime") is .Some(dt_attr) {
+                let dt_attr: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_DATETIME)
+                if !dt_attr.is_empty() {
                     let dtt: str = dt_attr.trim()
                     if !dtt.is_empty() {
-                        published = dtt.clone()
+                        published = move dtt
                     }
                 }
             }
 
-            if price.is_empty() {
-                let is_itemprop_price: bool = if html_get_attr(dom, i, "itemprop") is .Some(ip) {
-                    ascii_lower(ip) == "price"
-                } else {
-                    false
-                }
+            if price.is_empty() && nd.attr_len > 0u16 {
+                let ip: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_ITEMPROP)
+                let is_itemprop_price: bool = !ip.is_empty() && ascii_lower(ip) == "price"
                 if is_itemprop_price {
-                    if html_get_attr(dom, i, "content") is .Some(pc) {
+                    let pc: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_CONTENT)
+                    if !pc.is_empty() {
                         let pct: str = pc.trim()
                         if !pct.is_empty() && pct.len() <= 24 {
-                            price = pct.clone()
+                            price = move pct
                         }
                     }
                     if price.is_empty() {
-                        let ptxt: str = extract_price_text_bounded(dom, i)
+                        let ptxt: str = extract_price_text_bounded(raw_html, sdom, i)
                         if starts_with_currency(ptxt) && ptxt.len() <= 24 {
-                            price = ptxt
+                            price = move ptxt
                         }
                     }
-                } else if html_get_attr(dom, i, "class") is .Some(cls) {
-                    if ascii_lower(cls).contains("price-box") {
-                        let ptxt: str = extract_price_text_bounded(dom, i)
+                } else {
+                    let cls: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_CLASS)
+                    if !cls.is_empty() && ascii_lower(cls).contains("price-box") {
+                        let ptxt: str = extract_price_text_bounded(raw_html, sdom, i)
                         if starts_with_currency(ptxt) && ptxt.len() <= 24 {
-                            price = ptxt
+                            price = move ptxt
                         }
                     }
                 }
@@ -2206,7 +2524,7 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
         i += 1
     }
 
-    let sel = select_main_content_opts(dom, opts.include_comments, !opts.include_figures)
+    let sel = select_main_content_span_opts(raw_html, sdom, opts.include_comments, !opts.include_figures)
     let root_idx: u64 = sel.0
     let keep: Vec<bool> = sel.1
 
@@ -2215,7 +2533,7 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
     let links: Vec<HtmlLink> = []
     let tables: Vec<HtmlTable> = []
 
-    emit_markdown_node(dom, keep, root_idx, false, opts.include_h1, opts.include_figures, mut md_buf, mut headings, mut links, mut tables)
+    emit_markdown_node(raw_html, sdom, keep, root_idx, false, opts.include_h1, opts.include_figures, mut md_buf, mut headings, mut links, mut tables)
 
     let md_raw: str = bytes_to_str_safe(md_buf)
     let md_clean: str = normalize_markdown(md_raw)
@@ -2224,8 +2542,8 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
     if md_clean.len() < 80 && !dom_truncated && raw_html.len() >= 200 && contains_noscript_ci(raw_html) {
         let ns_html: str = extract_safe_noscript_html(raw_html, opts.max_input_bytes)
         if !ns_html.is_empty() {
-            let ns_dom: HtmlDom = parse_html_dom_with(ns_html, opts.max_input_bytes, opts.max_nodes)
-            let ns_sel = select_main_content_opts(ns_dom, opts.include_comments, !opts.include_figures)
+            let ns_dom: SpanDom = parse_span_dom_with(ns_html, opts)
+            let ns_sel = select_main_content_span_opts(ns_html, ns_dom, opts.include_comments, !opts.include_figures)
             let ns_root_idx: u64 = ns_sel.0
             let ns_keep: Vec<bool> = ns_sel.1
 
@@ -2234,7 +2552,7 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
             let ns_links: Vec<HtmlLink> = []
             let ns_tables: Vec<HtmlTable> = []
 
-            emit_markdown_node(ns_dom, ns_keep, ns_root_idx, false, opts.include_h1, opts.include_figures, mut ns_buf, mut ns_headings, mut ns_links, mut ns_tables)
+            emit_markdown_node(ns_html, ns_dom, ns_keep, ns_root_idx, false, opts.include_h1, opts.include_figures, mut ns_buf, mut ns_headings, mut ns_links, mut ns_tables)
 
             let ns_md_raw: str = bytes_to_str_safe(ns_buf)
             let ns_md_clean: str = normalize_markdown(ns_md_raw)

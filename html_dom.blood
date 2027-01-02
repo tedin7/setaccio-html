@@ -137,6 +137,75 @@ priv const TAG_TEXTAREA: u8 = 94u8
 // Len 10
 priv const TAG_BLOCKQUOTE: u8 = 95u8
 priv const TAG_FIGCAPTION: u8 = 96u8
+// Additional semantic tags
+priv const TAG_LEGEND: u8 = 97u8
+priv const TAG_CITE: u8 = 98u8
+
+priv const ATTR_NONE: u8 = 0u8
+priv const ATTR_ID: u8 = 1u8
+priv const ATTR_CLASS: u8 = 2u8
+priv const ATTR_HREF: u8 = 3u8
+priv const ATTR_STYLE: u8 = 4u8
+priv const ATTR_ROLE: u8 = 5u8
+priv const ATTR_TYPE: u8 = 6u8
+priv const ATTR_NAME: u8 = 7u8
+priv const ATTR_HIDDEN: u8 = 8u8
+priv const ATTR_ACTION: u8 = 9u8
+priv const ATTR_CONTENT: u8 = 10u8
+priv const ATTR_COLSPAN: u8 = 11u8
+priv const ATTR_ROWSPAN: u8 = 12u8
+priv const ATTR_DATA_AD: u8 = 13u8
+priv const ATTR_DATETIME: u8 = 14u8
+priv const ATTR_ITEMPROP: u8 = 15u8
+priv const ATTR_PROPERTY: u8 = 16u8
+priv const ATTR_ARIA_MODAL: u8 = 17u8
+priv const ATTR_ARIA_LABEL: u8 = 18u8
+priv const ATTR_ARIA_HIDDEN: u8 = 19u8
+priv const ATTR_DATA_TESTID: u8 = 20u8
+priv const ATTR_ARIA_CHECKED: u8 = 21u8
+priv const ATTR_DATA_AD_SLOT: u8 = 22u8
+priv const ATTR_DATA_AD_CLIENT: u8 = 23u8
+priv const ATTR_DATA_SPONSORED: u8 = 24u8
+
+priv const SPAN_DECODED_BIT: u32 = 0x80000000u32
+priv const SPAN_TEXT_LEN_MASK: u32 = 0x7FFFFFFFu32
+priv const SPAN_ATTR_LEN_MASK: u32 = 0x00FFFFFFu32
+priv const SPAN_ATTR_ID_SHIFT: u32 = 24u32
+
+@derive(Copy)
+priv struct SpanAttr {
+    val_start: u32
+    meta: u32
+}
+
+@derive(Copy)
+priv struct SpanSlice {
+    start: u32
+    meta: u32
+}
+
+@derive(Copy)
+priv struct SpanNode {
+    parent: u32
+    first_or_tstart: u32
+    next_sibling: u32
+    attr_or_tmeta: u32
+    tag_flags: u16
+    attr_len: u16
+    kind: HtmlNodeKind
+    tag_id: u8
+    other_tag_slot: u16
+}
+
+priv struct SpanDom {
+    nodes: Vec<SpanNode>
+    attrs_pool: Vec<SpanAttr>
+    other_tags: Vec<SpanSlice>
+    decoded_str: str
+    truncated: bool
+    truncation_reason: TruncationReason
+    bytes_scanned: u64
+}
 
 priv const TF_VOID: u16 = 1u16
 priv const TF_RAW_TEXT: u16 = 2u16
@@ -208,11 +277,220 @@ pub fn html_has_attr(dom: HtmlDom, node_idx: u64, attr_name: str) -> bool {
     false
 }
 
-priv fn link_top_child(mut nodes: Vec<HtmlNode>, mut stack: Vec<OpenFrame>, child_idx: u32) {
+priv fn tag_name_from_id(tid: u8) -> view str {
+    if tid == TAG_DIV { "div" }
+    else if tid == TAG_P { "p" }
+    else if tid == TAG_A { "a" }
+    else if tid == TAG_SPAN { "span" }
+    else if tid == TAG_LI { "li" }
+    else if tid == TAG_TD { "td" }
+    else if tid == TAG_TR { "tr" }
+    else if tid == TAG_BR { "br" }
+    else if tid == TAG_IMG { "img" }
+    else if tid == TAG_UL { "ul" }
+    else if tid == TAG_OL { "ol" }
+    else if tid == TAG_TABLE { "table" }
+    else if tid == TAG_TBODY { "tbody" }
+    else if tid == TAG_B { "b" }
+    else if tid == TAG_I { "i" }
+    else if tid == TAG_S { "s" }
+    else if tid == TAG_U { "u" }
+    else if tid == TAG_DD { "dd" }
+    else if tid == TAG_DL { "dl" }
+    else if tid == TAG_DT { "dt" }
+    else if tid == TAG_EM { "em" }
+    else if tid == TAG_H1 { "h1" }
+    else if tid == TAG_H2 { "h2" }
+    else if tid == TAG_H3 { "h3" }
+    else if tid == TAG_H4 { "h4" }
+    else if tid == TAG_H5 { "h5" }
+    else if tid == TAG_H6 { "h6" }
+    else if tid == TAG_HR { "hr" }
+    else if tid == TAG_TH { "th" }
+    else if tid == TAG_TT { "tt" }
+    else if tid == TAG_BIG { "big" }
+    else if tid == TAG_COL { "col" }
+    else if tid == TAG_DEL { "del" }
+    else if tid == TAG_INS { "ins" }
+    else if tid == TAG_NAV { "nav" }
+    else if tid == TAG_PRE { "pre" }
+    else if tid == TAG_SUB { "sub" }
+    else if tid == TAG_SUP { "sup" }
+    else if tid == TAG_SVG { "svg" }
+    else if tid == TAG_XMP { "xmp" }
+    else if tid == TAG_WBR { "wbr" }
+    else if tid == TAG_ABBR { "abbr" }
+    else if tid == TAG_AREA { "area" }
+    else if tid == TAG_BASE { "base" }
+    else if tid == TAG_BODY { "body" }
+    else if tid == TAG_CODE { "code" }
+    else if tid == TAG_FONT { "font" }
+    else if tid == TAG_FORM { "form" }
+    else if tid == TAG_HEAD { "head" }
+    else if tid == TAG_HTML { "html" }
+    else if tid == TAG_LINK { "link" }
+    else if tid == TAG_MAIN { "main" }
+    else if tid == TAG_MATH { "math" }
+    else if tid == TAG_MENU { "menu" }
+    else if tid == TAG_META { "meta" }
+    else if tid == TAG_NOBR { "nobr" }
+    else if tid == TAG_TIME { "time" }
+    else if tid == TAG_ASIDE { "aside" }
+    else if tid == TAG_EMBED { "embed" }
+    else if tid == TAG_INPUT { "input" }
+    else if tid == TAG_LABEL { "label" }
+    else if tid == TAG_PARAM { "param" }
+    else if tid == TAG_SMALL { "small" }
+    else if tid == TAG_STYLE { "style" }
+    else if tid == TAG_TFOOT { "tfoot" }
+    else if tid == TAG_THEAD { "thead" }
+    else if tid == TAG_TITLE { "title" }
+    else if tid == TAG_TRACK { "track" }
+    else if tid == TAG_BUTTON { "button" }
+    else if tid == TAG_CANVAS { "canvas" }
+    else if tid == TAG_DIALOG { "dialog" }
+    else if tid == TAG_FIGURE { "figure" }
+    else if tid == TAG_FOOTER { "footer" }
+    else if tid == TAG_HEADER { "header" }
+    else if tid == TAG_IFRAME { "iframe" }
+    else if tid == TAG_OBJECT { "object" }
+    else if tid == TAG_OPTION { "option" }
+    else if tid == TAG_SCRIPT { "script" }
+    else if tid == TAG_SELECT { "select" }
+    else if tid == TAG_SOURCE { "source" }
+    else if tid == TAG_STRIKE { "strike" }
+    else if tid == TAG_STRONG { "strong" }
+    else if tid == TAG_ADDRESS { "address" }
+    else if tid == TAG_ARTICLE { "article" }
+    else if tid == TAG_CAPTION { "caption" }
+    else if tid == TAG_DETAILS { "details" }
+    else if tid == TAG_SECTION { "section" }
+    else if tid == TAG_SUMMARY { "summary" }
+    else if tid == TAG_DATALIST { "datalist" }
+    else if tid == TAG_FIELDSET { "fieldset" }
+    else if tid == TAG_NOSCRIPT { "noscript" }
+    else if tid == TAG_OPTGROUP { "optgroup" }
+    else if tid == TAG_TEMPLATE { "template" }
+    else if tid == TAG_TEXTAREA { "textarea" }
+    else if tid == TAG_BLOCKQUOTE { "blockquote" }
+    else if tid == TAG_FIGCAPTION { "figcaption" }
+    else if tid == TAG_LEGEND { "legend" }
+    else if tid == TAG_CITE { "cite" }
+    else { "" }
+}
+
+priv fn attr_name_from_id(aid: u8) -> str {
+    if aid == ATTR_ID { "id" }
+    else if aid == ATTR_CLASS { "class" }
+    else if aid == ATTR_HREF { "href" }
+    else if aid == ATTR_STYLE { "style" }
+    else if aid == ATTR_ROLE { "role" }
+    else if aid == ATTR_TYPE { "type" }
+    else if aid == ATTR_NAME { "name" }
+    else if aid == ATTR_HIDDEN { "hidden" }
+    else if aid == ATTR_ACTION { "action" }
+    else if aid == ATTR_CONTENT { "content" }
+    else if aid == ATTR_COLSPAN { "colspan" }
+    else if aid == ATTR_ROWSPAN { "rowspan" }
+    else if aid == ATTR_DATA_AD { "data-ad" }
+    else if aid == ATTR_DATETIME { "datetime" }
+    else if aid == ATTR_ITEMPROP { "itemprop" }
+    else if aid == ATTR_PROPERTY { "property" }
+    else if aid == ATTR_ARIA_MODAL { "aria-modal" }
+    else if aid == ATTR_ARIA_LABEL { "aria-label" }
+    else if aid == ATTR_ARIA_HIDDEN { "aria-hidden" }
+    else if aid == ATTR_DATA_TESTID { "data-testid" }
+    else if aid == ATTR_ARIA_CHECKED { "aria-checked" }
+    else if aid == ATTR_DATA_AD_SLOT { "data-ad-slot" }
+    else if aid == ATTR_DATA_AD_CLIENT { "data-ad-client" }
+    else if aid == ATTR_DATA_SPONSORED { "data-sponsored" }
+    else { "" }
+}
+
+@inline
+priv fn span_first_child(nd: SpanNode) -> u64 {
+    if nd.kind == .Text { 0 } else { nd.first_or_tstart.to_u64() }
+}
+
+priv fn span_attr_id(a: SpanAttr) -> u8 {
+    ((a.meta >> SPAN_ATTR_ID_SHIFT) & 0x7Fu32).to_u8()
+}
+
+priv fn span_text_view(raw: str, sdom: SpanDom, nd: SpanNode) -> view str from { raw, sdom } {
+    let st: u64 = nd.first_or_tstart.to_u64()
+    let ln: u64 = (nd.attr_or_tmeta & SPAN_TEXT_LEN_MASK).to_u64()
+    if ln == 0 {
+        return ""
+    }
+    if (nd.attr_or_tmeta & SPAN_DECODED_BIT) != 0u32 {
+        sdom.decoded_str[st..st + ln]
+    } else {
+        raw[st..st + ln]
+    }
+}
+
+priv fn span_attr_val_view(raw: str, sdom: SpanDom, a: SpanAttr) -> view str from { raw, sdom } {
+    let st: u64 = a.val_start.to_u64()
+    let ln: u64 = (a.meta & SPAN_ATTR_LEN_MASK).to_u64()
+    if ln == 0 {
+        return ""
+    }
+    if (a.meta & SPAN_DECODED_BIT) != 0u32 {
+        sdom.decoded_str[st..st + ln]
+    } else {
+        raw[st..st + ln]
+    }
+}
+
+priv fn span_slice_view(raw: str, sdom: SpanDom, sl: SpanSlice) -> view str from { raw, sdom } {
+    let st: u64 = sl.start.to_u64()
+    let ln: u64 = (sl.meta & SPAN_TEXT_LEN_MASK).to_u64()
+    if ln == 0 {
+        return ""
+    }
+    if (sl.meta & SPAN_DECODED_BIT) != 0u32 {
+        sdom.decoded_str[st..st + ln]
+    } else {
+        raw[st..st + ln]
+    }
+}
+
+priv fn span_node_tag_view(raw: str, sdom: SpanDom, nd: SpanNode) -> view str from { raw, sdom } {
+    if nd.kind != .Element {
+        return ""
+    }
+    if nd.tag_id != TAG_OTHER {
+        return tag_name_from_id(nd.tag_id)
+    }
+    let slot: u64 = nd.other_tag_slot.to_u64()
+    if slot > 0 && slot <= sdom.other_tags.len() {
+        return span_slice_view(raw, sdom, sdom.other_tags[slot - 1])
+    }
+    ""
+}
+
+priv fn span_get_attr_view(raw: str, sdom: SpanDom, nd: SpanNode, aid: u8) -> view str from { raw, sdom } {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
+        return ""
+    }
+    let st: u64 = nd.attr_or_tmeta.to_u64()
+    let en: u64 = st + nd.attr_len.to_u64()
+    let i: u64 = st
+    while i < en && i < sdom.attrs_pool.len() {
+        let a: SpanAttr = sdom.attrs_pool[i]
+        if span_attr_id(a) == aid {
+            return span_attr_val_view(raw, sdom, a)
+        }
+        i += 1
+    }
+    ""
+}
+
+priv fn link_top_child_span(mut nodes: Vec<SpanNode>, mut stack: Vec<OpenFrame>, child_idx: u32) {
     let top: u64 = stack.len() - 1
     let frame: OpenFrame = stack[top]
     if frame.last_child == 0u32 {
-        nodes[frame.node_idx.to_u64()].first_child = child_idx
+        nodes[frame.node_idx.to_u64()].first_or_tstart = child_idx
     } else {
         nodes[frame.last_child.to_u64()].next_sibling = child_idx
     }
@@ -239,9 +517,9 @@ priv fn eq_ci_from1(bs: [u8], st: u64, en: u64, tail_lower: str) -> bool {
     true
 }
 
-priv fn intern_tag_slice(html: str, bs: [u8], st: u64, en: u64) -> (str, u8, u16) {
+priv fn classify_tag_slice(bs: [u8], st: u64, en: u64) -> (u8, u16) {
     if st >= en {
-        return ("", TAG_OTHER, 0u16)
+        return (TAG_OTHER, 0u16)
     }
     let tlen: u64 = en - st
     if tlen == 3 {
@@ -249,270 +527,278 @@ priv fn intern_tag_slice(html: str, bs: [u8], st: u64, en: u64) -> (str, u8, u16
         let r1: u8 = bs[st + 1]
         let r2: u8 = bs[st + 2]
         if (r0 == 'd' || r0 == 'D') && (r1 == 'i' || r1 == 'I') && (r2 == 'v' || r2 == 'V') {
-            return ("div", TAG_DIV, TF_CLOSES_P | TF_CONTAINER | TF_MAIN_CAND | TF_PLAIN_BLOCK | TF_A_BARRIER)
+            return (TAG_DIV, TF_CLOSES_P | TF_CONTAINER | TF_MAIN_CAND | TF_PLAIN_BLOCK | TF_A_BARRIER)
         }
         let b0: u8 = to_lower_ascii(r0)
         let b1: u8 = to_lower_ascii(r1)
         let b2: u8 = to_lower_ascii(r2)
         if b0 == 'b' {
-            if b1 == 'i' && b2 == 'g' { return ("big", TAG_BIG, TF_ELIDED_FMT) }
+            if b1 == 'i' && b2 == 'g' { return (TAG_BIG, TF_ELIDED_FMT) }
         } else if b0 == 'c' {
-            if b1 == 'o' && b2 == 'l' { return ("col", TAG_COL, TF_VOID) }
+            if b1 == 'o' && b2 == 'l' { return (TAG_COL, TF_VOID) }
         } else if b0 == 'd' {
-            if b1 == 'e' && b2 == 'l' { return ("del", TAG_DEL, 0u16) }
+            if b1 == 'e' && b2 == 'l' { return (TAG_DEL, 0u16) }
         } else if b0 == 'i' {
-            if b1 == 'm' && b2 == 'g' { return ("img", TAG_IMG, TF_VOID) }
-            else if b1 == 'n' && b2 == 's' { return ("ins", TAG_INS, 0u16) }
+            if b1 == 'm' && b2 == 'g' { return (TAG_IMG, TF_VOID) }
+            else if b1 == 'n' && b2 == 's' { return (TAG_INS, 0u16) }
         } else if b0 == 'n' {
-            if b1 == 'a' && b2 == 'v' { return ("nav", TAG_NAV, TF_CLOSES_P | TF_CLOSES_SELECT | TF_PRUNED_TAG) }
+            if b1 == 'a' && b2 == 'v' { return (TAG_NAV, TF_CLOSES_P | TF_CLOSES_SELECT | TF_PRUNED_TAG) }
         } else if b0 == 'p' {
-            if b1 == 'r' && b2 == 'e' { return ("pre", TAG_PRE, TF_CLOSES_P) }
+            if b1 == 'r' && b2 == 'e' { return (TAG_PRE, TF_CLOSES_P) }
         } else if b0 == 's' {
-            if b1 == 'u' && b2 == 'b' { return ("sub", TAG_SUB, 0u16) }
-            else if b1 == 'u' && b2 == 'p' { return ("sup", TAG_SUP, 0u16) }
-            else if b1 == 'v' && b2 == 'g' { return ("svg", TAG_SVG, TF_RAW_SKIP | TF_PRUNED_TAG) }
+            if b1 == 'u' && b2 == 'b' { return (TAG_SUB, 0u16) }
+            else if b1 == 'u' && b2 == 'p' { return (TAG_SUP, 0u16) }
+            else if b1 == 'v' && b2 == 'g' { return (TAG_SVG, TF_RAW_SKIP | TF_PRUNED_TAG) }
         } else if b0 == 'w' {
-            if b1 == 'b' && b2 == 'r' { return ("wbr", TAG_WBR, TF_VOID) }
+            if b1 == 'b' && b2 == 'r' { return (TAG_WBR, TF_VOID) }
         } else if b0 == 'x' {
-            if b1 == 'm' && b2 == 'p' { return ("xmp", TAG_XMP, TF_RAW_TEXT | TF_RAW_SKIP | TF_PRUNED_TAG) }
+            if b1 == 'm' && b2 == 'p' { return (TAG_XMP, TF_RAW_TEXT | TF_RAW_SKIP | TF_PRUNED_TAG) }
         }
-        return (slice_to_lower_ascii(html, bs, st, en), TAG_OTHER, 0u16)
+        return (TAG_OTHER, 0u16)
     }
     if tlen == 1 {
         let r0: u8 = bs[st]
-        if r0 == 'p' || r0 == 'P' { return ("p", TAG_P, TF_CLOSES_P | TF_CLOSES_SELECT | TF_PLAIN_BLOCK) }
-        if r0 == 'a' || r0 == 'A' { return ("a", TAG_A, 0u16) }
+        if r0 == 'p' || r0 == 'P' { return (TAG_P, TF_CLOSES_P | TF_CLOSES_SELECT | TF_PLAIN_BLOCK) }
+        if r0 == 'a' || r0 == 'A' { return (TAG_A, 0u16) }
         let b0: u8 = to_lower_ascii(r0)
-        if b0 == 'b' { return ("b", TAG_B, TF_ELIDED_FMT) }
-        else if b0 == 'i' { return ("i", TAG_I, TF_ELIDED_FMT) }
-        else if b0 == 's' { return ("s", TAG_S, TF_ELIDED_FMT) }
-        else if b0 == 'u' { return ("u", TAG_U, TF_ELIDED_FMT) }
-        return (slice_to_lower_ascii(html, bs, st, en), TAG_OTHER, 0u16)
+        if b0 == 'b' { return (TAG_B, TF_ELIDED_FMT) }
+        else if b0 == 'i' { return (TAG_I, TF_ELIDED_FMT) }
+        else if b0 == 's' { return (TAG_S, TF_ELIDED_FMT) }
+        else if b0 == 'u' { return (TAG_U, TF_ELIDED_FMT) }
+        return (TAG_OTHER, 0u16)
     }
     let b0: u8 = to_lower_ascii(bs[st])
     if tlen == 2 {
         let r1: u8 = bs[st + 1]
         if b0 == 'l' {
-            if r1 == 'i' || r1 == 'I' { return ("li", TAG_LI, 0u16) }
+            if r1 == 'i' || r1 == 'I' { return (TAG_LI, 0u16) }
         } else if b0 == 't' {
-            if r1 == 'd' || r1 == 'D' { return ("td", TAG_TD, TF_TABLE_PART | TF_A_BARRIER) }
-            else if r1 == 'r' || r1 == 'R' { return ("tr", TAG_TR, TF_TABLE_PART | TF_A_BARRIER) }
+            if r1 == 'd' || r1 == 'D' { return (TAG_TD, TF_TABLE_PART | TF_A_BARRIER) }
+            else if r1 == 'r' || r1 == 'R' { return (TAG_TR, TF_TABLE_PART | TF_A_BARRIER) }
             let b1: u8 = to_lower_ascii(r1)
-            if b1 == 'h' { return ("th", TAG_TH, TF_TABLE_PART) }
-            else if b1 == 't' { return ("tt", TAG_TT, TF_ELIDED_FMT) }
+            if b1 == 'h' { return (TAG_TH, TF_TABLE_PART) }
+            else if b1 == 't' { return (TAG_TT, TF_ELIDED_FMT) }
         } else {
             let b1: u8 = to_lower_ascii(r1)
             if b0 == 'b' {
-                if b1 == 'r' { return ("br", TAG_BR, TF_VOID) }
+                if b1 == 'r' { return (TAG_BR, TF_VOID) }
             } else if b0 == 'd' {
-                if b1 == 'd' { return ("dd", TAG_DD, TF_PLAIN_BLOCK) }
-                else if b1 == 'l' { return ("dl", TAG_DL, TF_CLOSES_P | TF_CONTAINER) }
-                else if b1 == 't' { return ("dt", TAG_DT, TF_PLAIN_BLOCK) }
+                if b1 == 'd' { return (TAG_DD, TF_PLAIN_BLOCK) }
+                else if b1 == 'l' { return (TAG_DL, TF_CLOSES_P | TF_CONTAINER) }
+                else if b1 == 't' { return (TAG_DT, TF_PLAIN_BLOCK) }
             } else if b0 == 'e' {
-                if b1 == 'm' { return ("em", TAG_EM, 0u16) }
+                if b1 == 'm' { return (TAG_EM, 0u16) }
             } else if b0 == 'h' {
-                if b1 == '1' { return ("h1", TAG_H1, TF_CLOSES_P | TF_CLOSES_SELECT | TF_HEADING) }
-                else if b1 == '2' { return ("h2", TAG_H2, TF_CLOSES_P | TF_CLOSES_SELECT | TF_PLAIN_BLOCK | TF_HEADING) }
-                else if b1 == '3' { return ("h3", TAG_H3, TF_CLOSES_P | TF_CLOSES_SELECT | TF_PLAIN_BLOCK | TF_HEADING) }
-                else if b1 == '4' { return ("h4", TAG_H4, TF_CLOSES_P | TF_CLOSES_SELECT | TF_PLAIN_BLOCK | TF_HEADING) }
-                else if b1 == '5' { return ("h5", TAG_H5, TF_CLOSES_P | TF_CLOSES_SELECT | TF_PLAIN_BLOCK | TF_HEADING) }
-                else if b1 == '6' { return ("h6", TAG_H6, TF_CLOSES_P | TF_CLOSES_SELECT | TF_PLAIN_BLOCK | TF_HEADING) }
-                else if b1 == 'r' { return ("hr", TAG_HR, TF_VOID | TF_CLOSES_P) }
+                if b1 == '1' { return (TAG_H1, TF_CLOSES_P | TF_CLOSES_SELECT | TF_HEADING) }
+                else if b1 == '2' { return (TAG_H2, TF_CLOSES_P | TF_CLOSES_SELECT | TF_PLAIN_BLOCK | TF_HEADING) }
+                else if b1 == '3' { return (TAG_H3, TF_CLOSES_P | TF_CLOSES_SELECT | TF_PLAIN_BLOCK | TF_HEADING) }
+                else if b1 == '4' { return (TAG_H4, TF_CLOSES_P | TF_CLOSES_SELECT | TF_PLAIN_BLOCK | TF_HEADING) }
+                else if b1 == '5' { return (TAG_H5, TF_CLOSES_P | TF_CLOSES_SELECT | TF_PLAIN_BLOCK | TF_HEADING) }
+                else if b1 == '6' { return (TAG_H6, TF_CLOSES_P | TF_CLOSES_SELECT | TF_PLAIN_BLOCK | TF_HEADING) }
+                else if b1 == 'r' { return (TAG_HR, TF_VOID | TF_CLOSES_P) }
             } else if b0 == 'o' {
-                if b1 == 'l' { return ("ol", TAG_OL, TF_CLOSES_P | TF_WS_ELIDE | TF_CONTAINER | TF_PLAIN_BLOCK | TF_LIST) }
+                if b1 == 'l' { return (TAG_OL, TF_CLOSES_P | TF_WS_ELIDE | TF_CONTAINER | TF_PLAIN_BLOCK | TF_LIST) }
             } else if b0 == 'u' {
-                if b1 == 'l' { return ("ul", TAG_UL, TF_CLOSES_P | TF_WS_ELIDE | TF_CONTAINER | TF_PLAIN_BLOCK | TF_LIST) }
+                if b1 == 'l' { return (TAG_UL, TF_CLOSES_P | TF_WS_ELIDE | TF_CONTAINER | TF_PLAIN_BLOCK | TF_LIST) }
             }
         }
-        return (slice_to_lower_ascii(html, bs, st, en), TAG_OTHER, 0u16)
+        return (TAG_OTHER, 0u16)
     } else if tlen == 4 {
         let r1: u8 = bs[st + 1]
         let r2: u8 = bs[st + 2]
         let r3: u8 = bs[st + 3]
         if b0 == 's' && (r1 == 'p' || r1 == 'P') && (r2 == 'a' || r2 == 'A') && (r3 == 'n' || r3 == 'N') {
-            return ("span", TAG_SPAN, 0u16)
+            return (TAG_SPAN, 0u16)
         }
         let b1: u8 = to_lower_ascii(r1)
         let b2: u8 = to_lower_ascii(r2)
         let b3: u8 = to_lower_ascii(r3)
         if b0 == 'a' {
-            if b1 == 'b' && b2 == 'b' && b3 == 'r' { return ("abbr", TAG_ABBR, 0u16) }
-            else if b1 == 'r' && b2 == 'e' && b3 == 'a' { return ("area", TAG_AREA, TF_VOID) }
+            if b1 == 'b' && b2 == 'b' && b3 == 'r' { return (TAG_ABBR, 0u16) }
+            else if b1 == 'r' && b2 == 'e' && b3 == 'a' { return (TAG_AREA, TF_VOID) }
         } else if b0 == 'b' {
-            if b1 == 'a' && b2 == 's' && b3 == 'e' { return ("base", TAG_BASE, TF_VOID | TF_HEAD_CHILD) }
-            else if b1 == 'o' && b2 == 'd' && b3 == 'y' { return ("body", TAG_BODY, TF_MAIN_CAND | TF_A_BARRIER) }
+            if b1 == 'a' && b2 == 's' && b3 == 'e' { return (TAG_BASE, TF_VOID | TF_HEAD_CHILD) }
+            else if b1 == 'o' && b2 == 'd' && b3 == 'y' { return (TAG_BODY, TF_MAIN_CAND | TF_A_BARRIER) }
         } else if b0 == 'c' {
-            if b1 == 'o' && b2 == 'd' && b3 == 'e' { return ("code", TAG_CODE, 0u16) }
+            if b1 == 'i' && b2 == 't' && b3 == 'e' { return (TAG_CITE, 0u16) }
+            else if b1 == 'o' && b2 == 'd' && b3 == 'e' { return (TAG_CODE, 0u16) }
         } else if b0 == 'f' {
-            if b1 == 'o' && b2 == 'n' && b3 == 't' { return ("font", TAG_FONT, TF_ELIDED_FMT) }
-            else if b1 == 'o' && b2 == 'r' && b3 == 'm' { return ("form", TAG_FORM, TF_CLOSES_P) }
+            if b1 == 'o' && b2 == 'n' && b3 == 't' { return (TAG_FONT, TF_ELIDED_FMT) }
+            else if b1 == 'o' && b2 == 'r' && b3 == 'm' { return (TAG_FORM, TF_CLOSES_P) }
         } else if b0 == 'h' {
-            if b1 == 'e' && b2 == 'a' && b3 == 'd' { return ("head", TAG_HEAD, TF_RAW_SKIP | TF_WS_ELIDE | TF_PRUNED_TAG) }
-            else if b1 == 't' && b2 == 'm' && b3 == 'l' { return ("html", TAG_HTML, TF_WS_ELIDE | TF_A_BARRIER) }
+            if b1 == 'e' && b2 == 'a' && b3 == 'd' { return (TAG_HEAD, TF_RAW_SKIP | TF_WS_ELIDE | TF_PRUNED_TAG) }
+            else if b1 == 't' && b2 == 'm' && b3 == 'l' { return (TAG_HTML, TF_WS_ELIDE | TF_A_BARRIER) }
         } else if b0 == 'l' {
-            if b1 == 'i' && b2 == 'n' && b3 == 'k' { return ("link", TAG_LINK, TF_VOID | TF_HEAD_CHILD) }
+            if b1 == 'i' && b2 == 'n' && b3 == 'k' { return (TAG_LINK, TF_VOID | TF_HEAD_CHILD) }
         } else if b0 == 'm' {
-            if b1 == 'a' && b2 == 'i' && b3 == 'n' { return ("main", TAG_MAIN, TF_CLOSES_P | TF_CLOSES_SELECT | TF_MAIN_CAND | TF_A_BARRIER) }
-            else if b1 == 'a' && b2 == 't' && b3 == 'h' { return ("math", TAG_MATH, 0u16) }
-            else if b1 == 'e' && b2 == 'n' && b3 == 'u' { return ("menu", TAG_MENU, TF_PRUNED_TAG) }
-            else if b1 == 'e' && b2 == 't' && b3 == 'a' { return ("meta", TAG_META, TF_VOID | TF_HEAD_CHILD) }
+            if b1 == 'a' && b2 == 'i' && b3 == 'n' { return (TAG_MAIN, TF_CLOSES_P | TF_CLOSES_SELECT | TF_MAIN_CAND | TF_A_BARRIER) }
+            else if b1 == 'a' && b2 == 't' && b3 == 'h' { return (TAG_MATH, 0u16) }
+            else if b1 == 'e' && b2 == 'n' && b3 == 'u' { return (TAG_MENU, TF_PRUNED_TAG) }
+            else if b1 == 'e' && b2 == 't' && b3 == 'a' { return (TAG_META, TF_VOID | TF_HEAD_CHILD) }
         } else if b0 == 'n' {
-            if b1 == 'o' && b2 == 'b' && b3 == 'r' { return ("nobr", TAG_NOBR, TF_ELIDED_FMT) }
+            if b1 == 'o' && b2 == 'b' && b3 == 'r' { return (TAG_NOBR, TF_ELIDED_FMT) }
         } else if b0 == 't' {
-            if b1 == 'i' && b2 == 'm' && b3 == 'e' { return ("time", TAG_TIME, 0u16) }
+            if b1 == 'i' && b2 == 'm' && b3 == 'e' { return (TAG_TIME, 0u16) }
         }
     } else if tlen == 5 {
         if b0 == 'a' {
-            if eq_ci_from1(bs, st, en, "side") { return ("aside", TAG_ASIDE, TF_CLOSES_P | TF_CLOSES_SELECT) }
+            if eq_ci_from1(bs, st, en, "side") { return (TAG_ASIDE, TF_CLOSES_P | TF_CLOSES_SELECT) }
         } else if b0 == 'e' {
-            if eq_ci_from1(bs, st, en, "mbed") { return ("embed", TAG_EMBED, TF_VOID) }
+            if eq_ci_from1(bs, st, en, "mbed") { return (TAG_EMBED, TF_VOID) }
         } else if b0 == 'i' {
-            if eq_ci_from1(bs, st, en, "nput") { return ("input", TAG_INPUT, TF_VOID | TF_CLOSES_SELECT | TF_PRUNED_TAG) }
+            if eq_ci_from1(bs, st, en, "nput") { return (TAG_INPUT, TF_VOID | TF_CLOSES_SELECT | TF_PRUNED_TAG) }
         } else if b0 == 'l' {
-            if eq_ci_from1(bs, st, en, "abel") { return ("label", TAG_LABEL, 0u16) }
+            if eq_ci_from1(bs, st, en, "abel") { return (TAG_LABEL, 0u16) }
         } else if b0 == 'p' {
-            if eq_ci_from1(bs, st, en, "aram") { return ("param", TAG_PARAM, TF_VOID) }
+            if eq_ci_from1(bs, st, en, "aram") { return (TAG_PARAM, TF_VOID) }
         } else if b0 == 's' {
-            if eq_ci_from1(bs, st, en, "mall") { return ("small", TAG_SMALL, 0u16) }
-            else if eq_ci_from1(bs, st, en, "tyle") { return ("style", TAG_STYLE, TF_RAW_TEXT | TF_RAW_SKIP | TF_HEAD_CHILD | TF_PRUNED_TAG) }
+            if eq_ci_from1(bs, st, en, "mall") { return (TAG_SMALL, 0u16) }
+            else if eq_ci_from1(bs, st, en, "tyle") { return (TAG_STYLE, TF_RAW_TEXT | TF_RAW_SKIP | TF_HEAD_CHILD | TF_PRUNED_TAG) }
         } else if b0 == 't' {
-            if eq_ci_from1(bs, st, en, "able") { return ("table", TAG_TABLE, TF_CLOSES_P | TF_CLOSES_SELECT | TF_WS_ELIDE | TF_CONTAINER | TF_PLAIN_BLOCK | TF_A_BARRIER) }
-            else if eq_ci_from1(bs, st, en, "body") { return ("tbody", TAG_TBODY, TF_WS_ELIDE | TF_TABLE_PART) }
-            else if eq_ci_from1(bs, st, en, "foot") { return ("tfoot", TAG_TFOOT, TF_WS_ELIDE | TF_TABLE_PART) }
-            else if eq_ci_from1(bs, st, en, "head") { return ("thead", TAG_THEAD, TF_WS_ELIDE | TF_TABLE_PART) }
-            else if eq_ci_from1(bs, st, en, "itle") { return ("title", TAG_TITLE, TF_RAW_TEXT | TF_HEAD_CHILD) }
-            else if eq_ci_from1(bs, st, en, "rack") { return ("track", TAG_TRACK, TF_VOID) }
+            if eq_ci_from1(bs, st, en, "able") { return (TAG_TABLE, TF_CLOSES_P | TF_CLOSES_SELECT | TF_WS_ELIDE | TF_CONTAINER | TF_PLAIN_BLOCK | TF_A_BARRIER) }
+            else if eq_ci_from1(bs, st, en, "body") { return (TAG_TBODY, TF_WS_ELIDE | TF_TABLE_PART) }
+            else if eq_ci_from1(bs, st, en, "foot") { return (TAG_TFOOT, TF_WS_ELIDE | TF_TABLE_PART) }
+            else if eq_ci_from1(bs, st, en, "head") { return (TAG_THEAD, TF_WS_ELIDE | TF_TABLE_PART) }
+            else if eq_ci_from1(bs, st, en, "itle") { return (TAG_TITLE, TF_RAW_TEXT | TF_HEAD_CHILD) }
+            else if eq_ci_from1(bs, st, en, "rack") { return (TAG_TRACK, TF_VOID) }
         }
     } else if tlen == 6 {
         if b0 == 'b' {
-            if eq_ci_from1(bs, st, en, "utton") { return ("button", TAG_BUTTON, TF_PRUNED_TAG) }
+            if eq_ci_from1(bs, st, en, "utton") { return (TAG_BUTTON, TF_PRUNED_TAG) }
         } else if b0 == 'c' {
-            if eq_ci_from1(bs, st, en, "anvas") { return ("canvas", TAG_CANVAS, TF_RAW_SKIP | TF_PRUNED_TAG) }
+            if eq_ci_from1(bs, st, en, "anvas") { return (TAG_CANVAS, TF_RAW_SKIP | TF_PRUNED_TAG) }
         } else if b0 == 'd' {
-            if eq_ci_from1(bs, st, en, "ialog") { return ("dialog", TAG_DIALOG, TF_PRUNED_TAG) }
+            if eq_ci_from1(bs, st, en, "ialog") { return (TAG_DIALOG, TF_PRUNED_TAG) }
         } else if b0 == 'f' {
-            if eq_ci_from1(bs, st, en, "igure") { return ("figure", TAG_FIGURE, TF_CLOSES_P) }
-            else if eq_ci_from1(bs, st, en, "ooter") { return ("footer", TAG_FOOTER, TF_CLOSES_P | TF_CLOSES_SELECT | TF_PRUNED_TAG) }
+            if eq_ci_from1(bs, st, en, "igure") { return (TAG_FIGURE, TF_CLOSES_P) }
+            else if eq_ci_from1(bs, st, en, "ooter") { return (TAG_FOOTER, TF_CLOSES_P | TF_CLOSES_SELECT | TF_PRUNED_TAG) }
         } else if b0 == 'h' {
-            if eq_ci_from1(bs, st, en, "eader") { return ("header", TAG_HEADER, TF_CLOSES_P | TF_CONTAINER) }
+            if eq_ci_from1(bs, st, en, "eader") { return (TAG_HEADER, TF_CLOSES_P | TF_CONTAINER) }
         } else if b0 == 'i' {
-            if eq_ci_from1(bs, st, en, "frame") { return ("iframe", TAG_IFRAME, TF_RAW_SKIP | TF_PRUNED_TAG) }
+            if eq_ci_from1(bs, st, en, "frame") { return (TAG_IFRAME, TF_RAW_SKIP | TF_PRUNED_TAG) }
+        } else if b0 == 'l' {
+            if eq_ci_from1(bs, st, en, "egend") { return (TAG_LEGEND, 0u16) }
         } else if b0 == 'o' {
-            if eq_ci_from1(bs, st, en, "bject") { return ("object", TAG_OBJECT, TF_HEAD_CHILD) }
-            else if eq_ci_from1(bs, st, en, "ption") { return ("option", TAG_OPTION, TF_PRUNED_TAG) }
+            if eq_ci_from1(bs, st, en, "bject") { return (TAG_OBJECT, TF_HEAD_CHILD) }
+            else if eq_ci_from1(bs, st, en, "ption") { return (TAG_OPTION, TF_PRUNED_TAG) }
         } else if b0 == 's' {
-            if eq_ci_from1(bs, st, en, "cript") { return ("script", TAG_SCRIPT, TF_RAW_TEXT | TF_RAW_SKIP | TF_HEAD_CHILD | TF_PRUNED_TAG) }
-            else if eq_ci_from1(bs, st, en, "elect") { return ("select", TAG_SELECT, TF_CLOSES_SELECT | TF_WS_ELIDE | TF_PRUNED_TAG) }
-            else if eq_ci_from1(bs, st, en, "ource") { return ("source", TAG_SOURCE, TF_VOID) }
-            else if eq_ci_from1(bs, st, en, "trike") { return ("strike", TAG_STRIKE, TF_ELIDED_FMT) }
-            else if eq_ci_from1(bs, st, en, "trong") { return ("strong", TAG_STRONG, 0u16) }
+            if eq_ci_from1(bs, st, en, "cript") { return (TAG_SCRIPT, TF_RAW_TEXT | TF_RAW_SKIP | TF_HEAD_CHILD | TF_PRUNED_TAG) }
+            else if eq_ci_from1(bs, st, en, "elect") { return (TAG_SELECT, TF_CLOSES_SELECT | TF_WS_ELIDE | TF_PRUNED_TAG) }
+            else if eq_ci_from1(bs, st, en, "ource") { return (TAG_SOURCE, TF_VOID) }
+            else if eq_ci_from1(bs, st, en, "trike") { return (TAG_STRIKE, TF_ELIDED_FMT) }
+            else if eq_ci_from1(bs, st, en, "trong") { return (TAG_STRONG, 0u16) }
         }
     } else if tlen == 7 {
         if b0 == 'a' {
-            if eq_ci_from1(bs, st, en, "ddress") { return ("address", TAG_ADDRESS, TF_CLOSES_P) }
-            else if eq_ci_from1(bs, st, en, "rticle") { return ("article", TAG_ARTICLE, TF_CLOSES_P | TF_CLOSES_SELECT | TF_MAIN_CAND | TF_PLAIN_BLOCK | TF_A_BARRIER) }
+            if eq_ci_from1(bs, st, en, "ddress") { return (TAG_ADDRESS, TF_CLOSES_P) }
+            else if eq_ci_from1(bs, st, en, "rticle") { return (TAG_ARTICLE, TF_CLOSES_P | TF_CLOSES_SELECT | TF_MAIN_CAND | TF_PLAIN_BLOCK | TF_A_BARRIER) }
         } else if b0 == 'c' {
-            if eq_ci_from1(bs, st, en, "aption") { return ("caption", TAG_CAPTION, TF_PLAIN_BLOCK) }
+            if eq_ci_from1(bs, st, en, "aption") { return (TAG_CAPTION, TF_PLAIN_BLOCK) }
         } else if b0 == 'd' {
-            if eq_ci_from1(bs, st, en, "etails") { return ("details", TAG_DETAILS, TF_CLOSES_P) }
+            if eq_ci_from1(bs, st, en, "etails") { return (TAG_DETAILS, TF_CLOSES_P) }
         } else if b0 == 's' {
-            if eq_ci_from1(bs, st, en, "ection") { return ("section", TAG_SECTION, TF_CLOSES_P | TF_CLOSES_SELECT | TF_CONTAINER | TF_MAIN_CAND | TF_PLAIN_BLOCK | TF_A_BARRIER) }
-            else if eq_ci_from1(bs, st, en, "ummary") { return ("summary", TAG_SUMMARY, TF_CLOSES_P) }
+            if eq_ci_from1(bs, st, en, "ection") { return (TAG_SECTION, TF_CLOSES_P | TF_CLOSES_SELECT | TF_CONTAINER | TF_MAIN_CAND | TF_PLAIN_BLOCK | TF_A_BARRIER) }
+            else if eq_ci_from1(bs, st, en, "ummary") { return (TAG_SUMMARY, TF_CLOSES_P) }
         }
     } else if tlen == 8 {
         if b0 == 'd' {
-            if eq_ci_from1(bs, st, en, "atalist") { return ("datalist", TAG_DATALIST, TF_PRUNED_TAG) }
+            if eq_ci_from1(bs, st, en, "atalist") { return (TAG_DATALIST, TF_PRUNED_TAG) }
         } else if b0 == 'f' {
-            if eq_ci_from1(bs, st, en, "ieldset") { return ("fieldset", TAG_FIELDSET, TF_CLOSES_P) }
+            if eq_ci_from1(bs, st, en, "ieldset") { return (TAG_FIELDSET, TF_CLOSES_P) }
         } else if b0 == 'n' {
-            if eq_ci_from1(bs, st, en, "oscript") { return ("noscript", TAG_NOSCRIPT, TF_RAW_TEXT | TF_RAW_SKIP | TF_HEAD_CHILD | TF_PRUNED_TAG) }
+            if eq_ci_from1(bs, st, en, "oscript") { return (TAG_NOSCRIPT, TF_RAW_TEXT | TF_RAW_SKIP | TF_HEAD_CHILD | TF_PRUNED_TAG) }
         } else if b0 == 'o' {
-            if eq_ci_from1(bs, st, en, "ptgroup") { return ("optgroup", TAG_OPTGROUP, TF_WS_ELIDE | TF_PRUNED_TAG) }
+            if eq_ci_from1(bs, st, en, "ptgroup") { return (TAG_OPTGROUP, TF_WS_ELIDE | TF_PRUNED_TAG) }
         } else if b0 == 't' {
-            if eq_ci_from1(bs, st, en, "emplate") { return ("template", TAG_TEMPLATE, TF_RAW_SKIP | TF_HEAD_CHILD | TF_PRUNED_TAG) }
-            else if eq_ci_from1(bs, st, en, "extarea") { return ("textarea", TAG_TEXTAREA, TF_RAW_TEXT | TF_CLOSES_SELECT | TF_PRUNED_TAG) }
+            if eq_ci_from1(bs, st, en, "emplate") { return (TAG_TEMPLATE, TF_RAW_SKIP | TF_HEAD_CHILD | TF_PRUNED_TAG) }
+            else if eq_ci_from1(bs, st, en, "extarea") { return (TAG_TEXTAREA, TF_RAW_TEXT | TF_CLOSES_SELECT | TF_PRUNED_TAG) }
         }
     } else if tlen == 10 {
         if b0 == 'b' {
-            if eq_ci_from1(bs, st, en, "lockquote") { return ("blockquote", TAG_BLOCKQUOTE, TF_CLOSES_P | TF_PLAIN_BLOCK) }
+            if eq_ci_from1(bs, st, en, "lockquote") { return (TAG_BLOCKQUOTE, TF_CLOSES_P | TF_PLAIN_BLOCK) }
         } else if b0 == 'f' {
-            if eq_ci_from1(bs, st, en, "igcaption") { return ("figcaption", TAG_FIGCAPTION, TF_CLOSES_P) }
+            if eq_ci_from1(bs, st, en, "igcaption") { return (TAG_FIGCAPTION, TF_CLOSES_P) }
         }
     }
-    (slice_to_lower_ascii(html, bs, st, en), TAG_OTHER, 0u16)
+    (TAG_OTHER, 0u16)
 }
 
-priv fn intern_kept_attr_name(bs: [u8], st: u64, en: u64) -> str {
+priv fn intern_kept_attr_id(bs: [u8], st: u64, en: u64) -> u8 {
     if st >= en {
-        return ""
+        return ATTR_NONE
     }
     let alen: u64 = en - st
     let b0: u8 = to_lower_ascii(bs[st])
     if alen == 2 {
-        if b0 == 'i' && to_lower_ascii(bs[st + 1]) == 'd' { return "id" }
+        if b0 == 'i' && to_lower_ascii(bs[st + 1]) == 'd' { return ATTR_ID }
     } else if alen == 4 {
         let b1: u8 = to_lower_ascii(bs[st + 1])
         let b2: u8 = to_lower_ascii(bs[st + 2])
         let b3: u8 = to_lower_ascii(bs[st + 3])
         if b0 == 'h' {
-            if b1 == 'r' && b2 == 'e' && b3 == 'f' { return "href" }
+            if b1 == 'r' && b2 == 'e' && b3 == 'f' { return ATTR_HREF }
         } else if b0 == 'n' {
-            if b1 == 'a' && b2 == 'm' && b3 == 'e' { return "name" }
+            if b1 == 'a' && b2 == 'm' && b3 == 'e' { return ATTR_NAME }
         } else if b0 == 'r' {
-            if b1 == 'o' && b2 == 'l' && b3 == 'e' { return "role" }
+            if b1 == 'o' && b2 == 'l' && b3 == 'e' { return ATTR_ROLE }
         } else if b0 == 't' {
-            if b1 == 'y' && b2 == 'p' && b3 == 'e' { return "type" }
+            if b1 == 'y' && b2 == 'p' && b3 == 'e' { return ATTR_TYPE }
         }
     } else if alen == 5 {
         if b0 == 'c' {
-            if eq_ci_from1(bs, st, en, "lass") { return "class" }
+            if eq_ci_from1(bs, st, en, "lass") { return ATTR_CLASS }
         } else if b0 == 's' {
-            if eq_ci_from1(bs, st, en, "tyle") { return "style" }
+            if eq_ci_from1(bs, st, en, "tyle") { return ATTR_STYLE }
         }
     } else if alen == 6 {
-        if b0 == 'h' && eq_ci_from1(bs, st, en, "idden") { return "hidden" }
-        else if b0 == 'a' && eq_ci_from1(bs, st, en, "ction") { return "action" }
+        if b0 == 'h' && eq_ci_from1(bs, st, en, "idden") { return ATTR_HIDDEN }
+        else if b0 == 'a' && eq_ci_from1(bs, st, en, "ction") { return ATTR_ACTION }
     } else if alen == 7 {
         if b0 == 'c' {
-            if eq_ci_from1(bs, st, en, "ontent") { return "content" }
-            else if eq_ci_from1(bs, st, en, "olspan") { return "colspan" }
+            if eq_ci_from1(bs, st, en, "ontent") { return ATTR_CONTENT }
+            else if eq_ci_from1(bs, st, en, "olspan") { return ATTR_COLSPAN }
         } else if b0 == 'd' {
-            if eq_ci_from1(bs, st, en, "ata-ad") { return "data-ad" }
+            if eq_ci_from1(bs, st, en, "ata-ad") { return ATTR_DATA_AD }
         } else if b0 == 'r' {
-            if eq_ci_from1(bs, st, en, "owspan") { return "rowspan" }
+            if eq_ci_from1(bs, st, en, "owspan") { return ATTR_ROWSPAN }
         }
     } else if alen == 8 {
         if b0 == 'd' {
-            if eq_ci_from1(bs, st, en, "atetime") { return "datetime" }
+            if eq_ci_from1(bs, st, en, "atetime") { return ATTR_DATETIME }
         } else if b0 == 'i' {
-            if eq_ci_from1(bs, st, en, "temprop") { return "itemprop" }
+            if eq_ci_from1(bs, st, en, "temprop") { return ATTR_ITEMPROP }
         } else if b0 == 'p' {
-            if eq_ci_from1(bs, st, en, "roperty") { return "property" }
+            if eq_ci_from1(bs, st, en, "roperty") { return ATTR_PROPERTY }
         }
     } else if alen == 10 {
         if b0 == 'a' {
-            if eq_ci_from1(bs, st, en, "ria-modal") { return "aria-modal" }
-            else if eq_ci_from1(bs, st, en, "ria-label") { return "aria-label" }
+            if eq_ci_from1(bs, st, en, "ria-modal") { return ATTR_ARIA_MODAL }
+            else if eq_ci_from1(bs, st, en, "ria-label") { return ATTR_ARIA_LABEL }
         }
     } else if alen == 11 {
         if b0 == 'a' {
-            if eq_ci_from1(bs, st, en, "ria-hidden") { return "aria-hidden" }
+            if eq_ci_from1(bs, st, en, "ria-hidden") { return ATTR_ARIA_HIDDEN }
         } else if b0 == 'd' {
-            if eq_ci_from1(bs, st, en, "ata-testid") { return "data-testid" }
+            if eq_ci_from1(bs, st, en, "ata-testid") { return ATTR_DATA_TESTID }
         }
     } else if alen == 12 {
         if b0 == 'a' {
-            if eq_ci_from1(bs, st, en, "ria-checked") { return "aria-checked" }
+            if eq_ci_from1(bs, st, en, "ria-checked") { return ATTR_ARIA_CHECKED }
         } else if b0 == 'd' {
-            if eq_ci_from1(bs, st, en, "ata-ad-slot") { return "data-ad-slot" }
+            if eq_ci_from1(bs, st, en, "ata-ad-slot") { return ATTR_DATA_AD_SLOT }
         }
     } else if alen == 14 {
         if b0 == 'd' {
-            if eq_ci_from1(bs, st, en, "ata-ad-client") { return "data-ad-client" }
-            else if eq_ci_from1(bs, st, en, "ata-sponsored") { return "data-sponsored" }
+            if eq_ci_from1(bs, st, en, "ata-ad-client") { return ATTR_DATA_AD_CLIENT }
+            else if eq_ci_from1(bs, st, en, "ata-sponsored") { return ATTR_DATA_SPONSORED }
         }
     }
-    ""
+    ATTR_NONE
+}
+
+priv fn attr_id_from_name(name: str) -> u8 {
+    let bs: [u8] = name
+    intern_kept_attr_id(bs, 0, bs.len())
 }
 
 priv fn slice_has_hide_style(bs: [u8], st: u64, en: u64) -> bool {
@@ -559,7 +845,8 @@ priv fn slice_has_hide_style(bs: [u8], st: u64, en: u64) -> bool {
     false
 }
 
-priv fn parse_span_clamped_str(html: str, bs: [u8], st: u64, en: u64) -> str {
+/// Returns `(valid, val_start, is_clamped_64, len)` for `colspan`/`rowspan` attributes.
+priv fn parse_span_clamped_range(bs: [u8], st: u64, en: u64) -> (bool, u32, bool, u32) {
     let p: u64 = st
     while p < en && is_ws_byte(bs[p]) {
         p += 1
@@ -579,18 +866,18 @@ priv fn parse_span_clamped_str(html: str, bs: [u8], st: u64, en: u64) -> str {
     }
     let d_en: u64 = p
     if d_en == d_st {
-        return ""
+        return (false, 0u32, false, 0u32)
     }
     while p < en && is_ws_byte(bs[p]) {
         p += 1
     }
     if p != en || v <= 1 {
-        return ""
+        return (false, 0u32, false, 0u32)
     }
     if v >= 64 {
-        return "64"
+        return (true, 0u32, true, 2u32)
     }
-    html[d_st..d_en].clone()
+    (true, d_st.to_u32(), false, (d_en - d_st).to_u32())
 }
 
 priv fn is_ws_byte(b: u8) -> bool {
@@ -877,9 +1164,9 @@ priv fn decode_named_entity_cp(ent: str) -> Option<u64> {
     }
 }
 
-priv fn slice_to_lower_ascii(html: str, bs: [u8], st: u64, en: u64) -> str {
+priv fn append_other_tag_span(bs: [u8], st: u64, en: u64, mut decoded_buf: std.bytes.Bytes) -> SpanSlice {
     if st >= en {
-        return ""
+        return SpanSlice { start: 0u32, meta: 0u32 }
     }
     let k: u64 = st
     let has_upper: bool = false
@@ -892,22 +1179,40 @@ priv fn slice_to_lower_ascii(html: str, bs: [u8], st: u64, en: u64) -> str {
         k += 1
     }
     if !has_upper {
-        return html[st..en].clone()
+        return SpanSlice { start: st.to_u32(), meta: (en - st).to_u32() }
     }
-    let out = std.bytes.Bytes.with_capacity(en - st)
+    let d_st: u64 = decoded_buf.len()
     if k > st {
-        out.push_bytes(bs[st..k])
+        decoded_buf.push_bytes(bs[st..k])
     }
     let i: u64 = k
     while i < en {
-        out.push_byte(to_lower_ascii(bs[i]))
+        decoded_buf.push_byte(to_lower_ascii(bs[i]))
         i += 1
     }
-    std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => html[st..en].clone() }
+    let d_len: u64 = decoded_buf.len() - d_st
+    SpanSlice { start: d_st.to_u32(), meta: SPAN_DECODED_BIT | d_len.to_u32() }
 }
 
-priv fn decode_html_entities_from(html: str, bs: [u8], st: u64, en: u64, first_amp: u64) -> str {
-    let out = std.bytes.Bytes.with_capacity(en - st)
+priv fn other_tag_matches_ci(bs: [u8], decoded_bytes: [u8], sl: SpanSlice, t_st: u64, t_en: u64) -> bool {
+    let slen: u64 = (sl.meta & SPAN_TEXT_LEN_MASK).to_u64()
+    if t_en < t_st || t_en - t_st != slen {
+        return false
+    }
+    let sst: u64 = sl.start.to_u64()
+    let is_dec: bool = (sl.meta & SPAN_DECODED_BIT) != 0u32
+    let k: u64 = 0
+    while k < slen {
+        let sb: u8 = if is_dec { decoded_bytes[sst + k] } else { bs[sst + k] }
+        if sb != to_lower_ascii(bs[t_st + k]) {
+            return false
+        }
+        k += 1
+    }
+    true
+}
+
+priv fn decode_html_entities_into(html: str, bs: [u8], st: u64, en: u64, first_amp: u64, mut out: std.bytes.Bytes) {
     if first_amp > st {
         out.push_bytes(bs[st..first_amp])
     }
@@ -920,19 +1225,19 @@ priv fn decode_html_entities_from(html: str, bs: [u8], st: u64, en: u64, first_a
         }
         let handled: bool = false
         if semi < en && bs[semi] == ';' && semi > i + 1 {
-            let ent: str = html[i + 1..semi]
+            let ent: view str = html[i + 1..semi]
             if bs[i + 1] == '#' {
                 if ent == "#39" {
                     out.push_byte('\'')
                     handled = true
                 } else if ent.starts_with("#x") || ent.starts_with("#X") {
-                    let hex_s: str = ent[2..ent.len()]
+                    let hex_s: view str = ent[2..ent.len()]
                     if parse_hex_u64(hex_s) is .Some(cp) {
                         push_utf8_codepoint(mut out, cp)
                         handled = true
                     }
                 } else {
-                    let dec_s: str = ent[1..ent.len()]
+                    let dec_s: view str = ent[1..ent.len()]
                     let cp_opt: Option<u64> = try {
                         .Some(std.num.parse_u64(dec_s)?)
                     } catch {
@@ -966,17 +1271,12 @@ priv fn decode_html_entities_from(html: str, bs: [u8], st: u64, en: u64, first_a
             }
         }
     }
-    std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => html[st..en].clone() }
 }
 
-priv fn decode_html_entities_slice_known(html: str, bs: [u8], st: u64, en: u64, first_amp: u64) -> str {
-    if st >= en {
-        return ""
-    }
-    if first_amp >= en {
-        return html[st..en].clone()
-    }
-    decode_html_entities_from(html, bs, st, en, first_amp)
+priv fn decode_html_entities_from(html: str, bs: [u8], st: u64, en: u64, first_amp: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(en - st)
+    decode_html_entities_into(html, bs, st, en, first_amp, mut out)
+    std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => html[st..en].clone() }
 }
 
 priv fn decode_html_entities_slice_bs(html: str, bs: [u8], st: u64, en: u64) -> str {
@@ -1110,7 +1410,7 @@ priv fn is_whitespace_only_slice(bs: [u8], st: u64, en: u64) -> bool {
     true
 }
 
-priv fn auto_close_implicit(mut stack: Vec<OpenFrame>, nodes: [HtmlNode], new_id: u8, new_flags: u16) {
+priv fn auto_close_implicit_span(mut stack: Vec<OpenFrame>, nodes: [SpanNode], new_id: u8, new_flags: u16) {
     if stack.len() <= 1 {
         return
     }
@@ -1190,8 +1490,7 @@ priv fn auto_close_implicit(mut stack: Vec<OpenFrame>, nodes: [HtmlNode], new_id
     }
 }
 
-/// Error-tolerant single-pass HTML5/quirks arena DOM parser with optional byte and node caps (0 = unbounded).
-pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> HtmlDom {
+priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -> SpanDom {
     let bs: [u8] = html
     let input_over_cap: bool = max_input_bytes > 0 && bs.len() > max_input_bytes
     let n: u64 = if input_over_cap {
@@ -1202,21 +1501,26 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
     let truncated: bool = input_over_cap
     let trunc_reason: TruncationReason = if input_over_cap { .MaxInputBytes } else { .None }
     let est: u64 = n / 32 + 64
-    let base_cap: u64 = if est > 2097152 { 2097152 } else { est }
+    let base_cap: u64 = if est > 131072 { 131072 } else { est }
     let init_cap: u64 = if max_nodes > 0 && max_nodes < base_cap { max_nodes } else { base_cap }
-    let nodes: Vec<HtmlNode> = Vec.with_capacity(init_cap)
-    let attrs_pool: Vec<HtmlAttr> = Vec.with_capacity(init_cap / 2 + 32)
-    nodes.push(HtmlNode {
-        text: "",
+    let nodes: Vec<SpanNode> = Vec.with_capacity(init_cap)
+    let attrs_pool: Vec<SpanAttr> = Vec.with_capacity(init_cap / 2 + 32)
+    let other_tags: Vec<SpanSlice> = []
+    let decoded_buf = std.bytes.Bytes.with_capacity(n / 32 + 64)
+    // Pre-seed "64" at offset 0..2 for zero-alloc clamped colspan/rowspan values.
+    decoded_buf.push_byte('6')
+    decoded_buf.push_byte('4')
+
+    nodes.push(SpanNode {
         parent: 0u32,
-        first_child: 0u32,
+        first_or_tstart: 0u32,
         next_sibling: 0u32,
-        attr_start: 0u32,
+        attr_or_tmeta: 0u32,
+        tag_flags: 0u16,
         attr_len: 0u16,
-        depth: 0u16,
         kind: .Document,
         tag_id: TAG_OTHER,
-        tag_flags: 0u16,
+        other_tag_slot: 0u16,
     })
 
     let stack: Vec<OpenFrame> = Vec.with_capacity(32)
@@ -1289,10 +1593,10 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
                 while j < n && is_ws_byte(bs[j]) { j += 1 }
                 let t_st: u64 = j
                 while j < n && (is_ident_char(bs[j]) || bs[j] == '-') { j += 1 }
-                let cinfo: (str, u8, u16) = intern_tag_slice(html, bs, t_st, j)
-                let close_id: u8 = cinfo.1
-                let close_flags: u16 = cinfo.2
-                let close_tag: str = cinfo.0
+                let t_en: u64 = j
+                let cinfo: (u8, u16) = classify_tag_slice(bs, t_st, t_en)
+                let close_id: u8 = cinfo.0
+                let close_flags: u16 = cinfo.1
                 let gt: u64 = if j < n {
                     std.bytes.find_byte(bs, j, n, '>')
                 } else {
@@ -1310,11 +1614,23 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
                 let match_pos: Option<u64> = .None
                 while k > min_k {
                     k -= 1
-                    let st_nd: HtmlNode = nodes[stack[k].node_idx.to_u64()]
+                    let st_nd: SpanNode = nodes[stack[k].node_idx.to_u64()]
                     let st_id: u8 = st_nd.tag_id
-                    if st_id == close_id && (close_id != TAG_OTHER || st_nd.text == close_tag) {
-                        match_pos = .Some(k)
-                        break
+                    if st_id == close_id {
+                        if close_id != TAG_OTHER {
+                            match_pos = .Some(k)
+                            break
+                        }
+                        let slot: u64 = st_nd.other_tag_slot.to_u64()
+                        if slot == 0 && t_en == t_st {
+                            match_pos = .Some(k)
+                            break
+                        } else if slot > 0 && slot <= other_tags.len()
+                            && other_tag_matches_ci(bs, decoded_buf.view_of(), other_tags[slot - 1], t_st, t_en)
+                        {
+                            match_pos = .Some(k)
+                            break
+                        }
                     }
                     if close_id == TAG_A && (st_nd.tag_flags & TF_A_BARRIER) != 0u16 {
                         break
@@ -1334,10 +1650,10 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
                 while j < n && (is_ident_char(bs[j]) || bs[j] == '-' || bs[j] == ':') {
                     j += 1
                 }
-                let tinfo: (str, u8, u16) = intern_tag_slice(html, bs, t_st, j)
-                let tid: u8 = tinfo.1
-                let tflags: u16 = tinfo.2
-                let tag: str = tinfo.0
+                let t_en: u64 = j
+                let tinfo: (u8, u16) = classify_tag_slice(bs, t_st, t_en)
+                let tid: u8 = tinfo.0
+                let tflags: u16 = tinfo.1
                 let skip_dead_attrs: bool = tid == TAG_SCRIPT || tid == TAG_STYLE || tid == TAG_NOSCRIPT || tid == TAG_XMP || tid == TAG_SVG
                 let is_cell_tag: bool = tid == TAG_TD || tid == TAG_TH
                 let a_start: u32 = attrs_pool.len().to_u32()
@@ -1363,21 +1679,22 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
                     }
                     let a_en: u64 = j
                     let a_len: u64 = a_en - a_st
-                    let aname: str = if keep_attr && a_len >= 2 && a_len <= 14 {
-                        intern_kept_attr_name(bs, a_st, a_en)
+                    let aid: u8 = if keep_attr && a_len >= 2 && a_len <= 14 {
+                        intern_kept_attr_id(bs, a_st, a_en)
                     } else {
-                        ""
+                        ATTR_NONE
                     }
-                    let want_attr: bool = !aname.is_empty()
-                    let is_span_attr: bool = want_attr && (aname == "colspan" || aname == "rowspan")
-                    if (is_span_attr && !is_cell_tag) || (want_attr && aname == "action" && tid != TAG_FORM) {
+                    let want_attr: bool = aid != ATTR_NONE
+                    let is_span_attr: bool = want_attr && (aid == ATTR_COLSPAN || aid == ATTR_ROWSPAN)
+                    if (is_span_attr && !is_cell_tag) || (want_attr && aid == ATTR_ACTION && tid != TAG_FORM) {
                         want_attr = false
                     }
-                    let is_style_attr: bool = want_attr && aname == "style"
+                    let is_style_attr: bool = want_attr && aid == ATTR_STYLE
                     let val_too_large: bool = false
                     let skip_attr: bool = false
                     while j < n && is_ws_byte(bs[j]) { j += 1 }
-                    let aval: str = ""
+                    let aval_start: u32 = 0u32
+                    let aval_meta: u32 = (aid.to_u32()) << SPAN_ATTR_ID_SHIFT
                     if j < n && bs[j] == '=' {
                         j += 1
                         while j < n && is_ws_byte(bs[j]) { j += 1 }
@@ -1415,24 +1732,49 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
                                 val_too_large = true
                             } else if is_style_attr {
                                 if slice_has_hide_style(bs, v_st, v_en) {
-                                    aval = decode_html_entities_slice_known(html, bs, v_st, v_en, val_first_amp)
+                                    if val_first_amp >= v_en {
+                                        aval_start = v_st.to_u32()
+                                        aval_meta = aval_meta | ((v_en - v_st).to_u32() & SPAN_ATTR_LEN_MASK)
+                                    } else {
+                                        let d_st: u64 = decoded_buf.len()
+                                        decode_html_entities_into(html, bs, v_st, v_en, val_first_amp, mut decoded_buf)
+                                        let d_len: u64 = decoded_buf.len() - d_st
+                                        aval_start = d_st.to_u32()
+                                        aval_meta = aval_meta | SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_ATTR_LEN_MASK)
+                                    }
                                 } else {
                                     skip_attr = true
                                 }
                             } else if is_span_attr {
-                                aval = parse_span_clamped_str(html, bs, v_st, v_en)
-                                if aval.is_empty() {
+                                let sp_r = parse_span_clamped_range(bs, v_st, v_en)
+                                if !sp_r.0 {
                                     skip_attr = true
+                                } else if sp_r.2 {
+                                    // Points to pre-seeded "64" at decoded_buf[0..2]
+                                    aval_start = 0u32
+                                    aval_meta = aval_meta | SPAN_DECODED_BIT | 2u32
+                                } else {
+                                    aval_start = sp_r.1
+                                    aval_meta = aval_meta | (sp_r.3 & SPAN_ATTR_LEN_MASK)
                                 }
-                            } else {
-                                aval = decode_html_entities_slice_known(html, bs, v_st, v_en, val_first_amp)
+                            } else if v_en > v_st {
+                                if val_first_amp >= v_en {
+                                    aval_start = v_st.to_u32()
+                                    aval_meta = aval_meta | ((v_en - v_st).to_u32() & SPAN_ATTR_LEN_MASK)
+                                } else {
+                                    let d_st: u64 = decoded_buf.len()
+                                    decode_html_entities_into(html, bs, v_st, v_en, val_first_amp, mut decoded_buf)
+                                    let d_len: u64 = decoded_buf.len() - d_st
+                                    aval_start = d_st.to_u32()
+                                    aval_meta = aval_meta | SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_ATTR_LEN_MASK)
+                                }
                             }
                         }
                     } else if is_style_attr || is_span_attr {
                         skip_attr = true
                     }
                     if want_attr && !val_too_large && !skip_attr {
-                        attrs_pool.push(HtmlAttr { name: move aname, value: move aval })
+                        attrs_pool.push(SpanAttr { val_start: aval_start, meta: aval_meta })
                         a_count += 1u16
                     } else if j == a_st && j < n {
                         j += 1
@@ -1445,9 +1787,8 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
                     continue
                 }
 
-                auto_close_implicit(mut stack, nodes, tid, tflags)
+                auto_close_implicit_span(mut stack, nodes, tid, tflags)
                 let parent_idx_u32: u32 = stack[stack.len() - 1].node_idx
-                let cur_depth: u64 = if stack.len() < max_depth { stack.len() } else { max_depth }
                 let new_idx: u64 = nodes.len()
                 let new_idx_u32: u32 = new_idx.to_u32()
                 let is_raw: bool = (tflags & TF_RAW_TEXT) != 0u16
@@ -1455,48 +1796,59 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
                 let is_textarea_tag: bool = tid == TAG_TEXTAREA
                 let is_svg_tag: bool = tid == TAG_SVG
                 let is_void: bool = (tflags & TF_VOID) != 0u16
-                nodes.push(HtmlNode {
-                    text: move tag,
+                let o_slot: u16 = if tid == TAG_OTHER && other_tags.len() < 65535 {
+                    let sl: SpanSlice = append_other_tag_span(bs, t_st, t_en, mut decoded_buf)
+                    other_tags.push(sl)
+                    other_tags.len().to_u16()
+                } else {
+                    0u16
+                }
+                nodes.push(SpanNode {
                     parent: parent_idx_u32,
-                    first_child: 0u32,
+                    first_or_tstart: 0u32,
                     next_sibling: 0u32,
-                    attr_start: a_start,
+                    attr_or_tmeta: a_start,
+                    tag_flags: tflags,
                     attr_len: a_count,
-                    depth: cur_depth.to_u16(),
                     kind: .Element,
                     tag_id: tid,
-                    tag_flags: tflags,
+                    other_tag_slot: o_slot,
                 })
-                link_top_child(mut nodes, mut stack, new_idx_u32)
+                link_top_child_span(mut nodes, mut stack, new_idx_u32)
 
                 if is_raw && !self_closing {
-                    let close_pos: u64 = find_close_raw_tag(bs, i, n, nodes[new_idx].text)
+                    let close_pos: u64 = find_close_raw_tag(bs, i, n, tag_name_from_id(tid))
                     if close_pos > i && (is_title_tag || is_textarea_tag) {
                         if max_nodes > 0 && nodes.len() >= max_nodes {
                             truncated = true
                             trunc_reason = .MaxNodes
                             break
                         }
-                        let raw_txt: str = if is_title_tag {
-                            decode_html_entities_slice_bs(html, bs, i, close_pos)
-                        } else {
-                            html[i..close_pos].clone()
+                        let rt_start: u32 = i.to_u32()
+                        let rt_meta: u32 = (close_pos - i).to_u32() & SPAN_TEXT_LEN_MASK
+                        if is_title_tag {
+                            let fam: u64 = std.bytes.find_byte(bs, i, close_pos, '&')
+                            if fam < close_pos {
+                                let d_st: u64 = decoded_buf.len()
+                                decode_html_entities_into(html, bs, i, close_pos, fam, mut decoded_buf)
+                                let d_len: u64 = decoded_buf.len() - d_st
+                                rt_start = d_st.to_u32()
+                                rt_meta = SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_TEXT_LEN_MASK)
+                            }
                         }
                         let t_idx_u32: u32 = nodes.len().to_u32()
-                        let raw_depth: u64 = if cur_depth < max_depth { cur_depth + 1 } else { max_depth }
-                        nodes.push(HtmlNode {
-                            text: move raw_txt,
+                        nodes.push(SpanNode {
                             parent: new_idx_u32,
-                            first_child: 0u32,
+                            first_or_tstart: rt_start,
                             next_sibling: 0u32,
-                            attr_start: 0u32,
+                            attr_or_tmeta: rt_meta,
+                            tag_flags: 0u16,
                             attr_len: 0u16,
-                            depth: raw_depth.to_u16(),
                             kind: .Text,
                             tag_id: TAG_OTHER,
-                            tag_flags: 0u16,
+                            other_tag_slot: 0u16,
                         })
-                        nodes[new_idx].first_child = t_idx_u32
+                        nodes[new_idx].first_or_tstart = t_idx_u32
                     }
                     if close_pos < n {
                         let gt2: u64 = std.bytes.find_byte(bs, close_pos, n, '>')
@@ -1541,7 +1893,7 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
         if max_nodes == 0 || nodes.len() < max_nodes {
             let ws_only: bool = is_whitespace_only_slice(bs, txt_st, i)
             if ws_only {
-                let ws_parent_nd: HtmlNode = nodes[stack[stack.len() - 1].node_idx.to_u64()]
+                let ws_parent_nd: SpanNode = nodes[stack[stack.len() - 1].node_idx.to_u64()]
                 if ws_parent_nd.kind == .Document || (ws_parent_nd.tag_flags & TF_WS_ELIDE) != 0u16 {
                     continue
                 }
@@ -1549,33 +1901,193 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
             if stack.len() > 1 && nodes[stack[stack.len() - 1].node_idx.to_u64()].tag_id == TAG_HEAD && !ws_only {
                 pop_frame(mut stack)
             }
-            let decoded: str = decode_html_entities_slice_known(html, bs, txt_st, i, txt_first_amp)
+            let t_start: u32 = txt_st.to_u32()
+            let t_meta: u32 = (i - txt_st).to_u32() & SPAN_TEXT_LEN_MASK
+            if txt_first_amp < i {
+                let d_st: u64 = decoded_buf.len()
+                decode_html_entities_into(html, bs, txt_st, i, txt_first_amp, mut decoded_buf)
+                let d_len: u64 = decoded_buf.len() - d_st
+                t_start = d_st.to_u32()
+                t_meta = SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_TEXT_LEN_MASK)
+            }
             let parent_idx_u32: u32 = stack[stack.len() - 1].node_idx
             let t_idx_u32: u32 = nodes.len().to_u32()
-            let t_depth: u16 = stack.len().to_u16()
-            nodes.push(HtmlNode {
-                text: move decoded,
+            nodes.push(SpanNode {
                 parent: parent_idx_u32,
-                first_child: 0u32,
+                first_or_tstart: t_start,
                 next_sibling: 0u32,
-                attr_start: 0u32,
+                attr_or_tmeta: t_meta,
+                tag_flags: 0u16,
                 attr_len: 0u16,
-                depth: t_depth,
                 kind: .Text,
                 tag_id: TAG_OTHER,
-                tag_flags: 0u16,
+                other_tag_slot: 0u16,
             })
-            link_top_child(mut nodes, mut stack, t_idx_u32)
+            link_top_child_span(mut nodes, mut stack, t_idx_u32)
         }
     }
 
-    HtmlDom {
+    let decoded_str: str = std.bytes.Bytes.into_str(move decoded_buf) catch {
+        std.Malformed { .. } => "64"
+    }
+    SpanDom {
         nodes: move nodes,
         attrs_pool: move attrs_pool,
+        other_tags: move other_tags,
+        decoded_str: move decoded_str,
         truncated: truncated,
         truncation_reason: trunc_reason,
         bytes_scanned: i,
     }
+}
+
+priv fn parse_span_dom_with(raw_html: str, opts: ExtractOptions) -> SpanDom {
+    parse_span_dom_limits(raw_html, opts.max_input_bytes, opts.max_nodes)
+}
+
+priv fn html_dom_from_span_dom(raw_html: str, sdom: SpanDom) -> HtmlDom {
+    let nn: u64 = sdom.nodes.len()
+    let na: u64 = sdom.attrs_pool.len()
+    let out_nodes: Vec<HtmlNode> = Vec.with_capacity(nn)
+    let out_attrs: Vec<HtmlAttr> = Vec.with_capacity(na)
+    let ai: u64 = 0
+    while ai < na {
+        let a: SpanAttr = sdom.attrs_pool[ai]
+        let aname: str = attr_name_from_id(span_attr_id(a))
+        let aval: str = span_attr_val_view(raw_html, sdom, a).to_owned()
+        out_attrs.push(HtmlAttr { name: move aname, value: move aval })
+        ai += 1
+    }
+    let ni: u64 = 0
+    while ni < nn {
+        let nd: SpanNode = sdom.nodes[ni]
+        let depth: u16 = if ni == 0 {
+            0u16
+        } else {
+            let pd: u16 = out_nodes[nd.parent.to_u64()].depth
+            if pd < 512u16 { pd + 1u16 } else { 512u16 }
+        }
+        let txt: str = if nd.kind == .Text {
+            span_text_view(raw_html, sdom, nd).to_owned()
+        } else if nd.kind == .Element {
+            span_node_tag_view(raw_html, sdom, nd).to_owned()
+        } else {
+            ""
+        }
+        let fc: u32 = if nd.kind == .Text { 0u32 } else { nd.first_or_tstart }
+        let ast: u32 = if nd.kind == .Element { nd.attr_or_tmeta } else { 0u32 }
+        out_nodes.push(HtmlNode {
+            text: move txt,
+            parent: nd.parent,
+            first_child: fc,
+            next_sibling: nd.next_sibling,
+            attr_start: ast,
+            attr_len: nd.attr_len,
+            depth: depth,
+            kind: nd.kind,
+            tag_id: nd.tag_id,
+            tag_flags: nd.tag_flags,
+        })
+        ni += 1
+    }
+    HtmlDom {
+        nodes: move out_nodes,
+        attrs_pool: move out_attrs,
+        truncated: sdom.truncated,
+        truncation_reason: sdom.truncation_reason,
+        bytes_scanned: sdom.bytes_scanned,
+    }
+}
+
+priv fn span_dom_from_html_dom(dom: HtmlDom) -> SpanDom {
+    let nn: u64 = dom.nodes.len()
+    let na: u64 = dom.attrs_pool.len()
+    let out_nodes: Vec<SpanNode> = Vec.with_capacity(nn)
+    let out_attrs: Vec<SpanAttr> = Vec.with_capacity(na)
+    let other_tags: Vec<SpanSlice> = []
+    let decoded_buf = std.bytes.Bytes.with_capacity(nn * 16 + na * 16 + 64)
+    let ai: u64 = 0
+    while ai < na {
+        let ha_aid: u8 = attr_id_from_name(dom.attrs_pool[ai].name)
+        let d_st: u64 = decoded_buf.len()
+        decoded_buf.push_str(dom.attrs_pool[ai].value)
+        let d_len: u64 = decoded_buf.len() - d_st
+        out_attrs.push(SpanAttr {
+            val_start: d_st.to_u32(),
+            meta: SPAN_DECODED_BIT | ((ha_aid.to_u32()) << SPAN_ATTR_ID_SHIFT) | (d_len.to_u32() & SPAN_ATTR_LEN_MASK),
+        })
+        ai += 1
+    }
+    let ni: u64 = 0
+    while ni < nn {
+        let nd: HtmlNode = dom.nodes[ni]
+        if nd.kind == .Text {
+            let d_st: u64 = decoded_buf.len()
+            decoded_buf.push_str(nd.text)
+            let d_len: u64 = decoded_buf.len() - d_st
+            out_nodes.push(SpanNode {
+                parent: nd.parent,
+                first_or_tstart: d_st.to_u32(),
+                next_sibling: nd.next_sibling,
+                attr_or_tmeta: SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_TEXT_LEN_MASK),
+                tag_flags: 0u16,
+                attr_len: 0u16,
+                kind: .Text,
+                tag_id: TAG_OTHER,
+                other_tag_slot: 0u16,
+            })
+        } else if nd.kind == .Element {
+            let o_slot: u16 = if nd.tag_id == TAG_OTHER && !nd.text.is_empty() && other_tags.len() < 65535 {
+                let d_st: u64 = decoded_buf.len()
+                decoded_buf.push_str(nd.text)
+                let d_len: u64 = decoded_buf.len() - d_st
+                other_tags.push(SpanSlice { start: d_st.to_u32(), meta: SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_TEXT_LEN_MASK) })
+                other_tags.len().to_u16()
+            } else {
+                0u16
+            }
+            out_nodes.push(SpanNode {
+                parent: nd.parent,
+                first_or_tstart: nd.first_child,
+                next_sibling: nd.next_sibling,
+                attr_or_tmeta: nd.attr_start,
+                tag_flags: nd.tag_flags,
+                attr_len: nd.attr_len,
+                kind: .Element,
+                tag_id: nd.tag_id,
+                other_tag_slot: o_slot,
+            })
+        } else {
+            out_nodes.push(SpanNode {
+                parent: nd.parent,
+                first_or_tstart: nd.first_child,
+                next_sibling: nd.next_sibling,
+                attr_or_tmeta: 0u32,
+                tag_flags: 0u16,
+                attr_len: 0u16,
+                kind: .Document,
+                tag_id: TAG_OTHER,
+                other_tag_slot: 0u16,
+            })
+        }
+        ni += 1
+    }
+    let decoded_str: str = bytes_to_str_safe(decoded_buf)
+    SpanDom {
+        nodes: move out_nodes,
+        attrs_pool: move out_attrs,
+        other_tags: move other_tags,
+        decoded_str: move decoded_str,
+        truncated: dom.truncated,
+        truncation_reason: dom.truncation_reason,
+        bytes_scanned: dom.bytes_scanned,
+    }
+}
+
+/// Error-tolerant single-pass HTML5/quirks arena DOM parser with optional byte and node caps (0 = unbounded).
+pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> HtmlDom {
+    let sdom: SpanDom = parse_span_dom_limits(html, max_input_bytes, max_nodes)
+    html_dom_from_span_dom(html, sdom)
 }
 
 /// Error-tolerant single-pass HTML5/quirks arena DOM parser (zero crashes on malformed markup).

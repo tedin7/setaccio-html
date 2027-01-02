@@ -121,6 +121,98 @@ priv fn bytes_norm_contains_ci(bs: [u8], n: u64, norm_lower: str) -> bool {
     false
 }
 
+/// Zero-alloc exact match at `bs[pos..]` assuming `bs[pos] == pat.byte(0)`.
+@inline
+priv fn bytes_match_at(bs: [u8], pos: u64, n: u64, pat: str) -> bool {
+    let plen: u64 = pat.len()
+    if pos + plen > n {
+        return false
+    }
+    let pb: [u8] = pat
+    if plen >= 2 && bs[pos + 1] != pb[1] {
+        return false
+    }
+    let j: u64 = 2
+    while j < plen {
+        if bs[pos + j] != pb[j] {
+            return false
+        }
+        j += 1
+    }
+    true
+}
+
+/// Zero-alloc ASCII case-insensitive match at `bs[pos..]` assuming `to_lower_ascii(bs[pos]) == lower.byte(0)`.
+@inline
+priv fn bytes_match_ci_at(bs: [u8], pos: u64, n: u64, lower: str) -> bool {
+    let plen: u64 = lower.len()
+    if pos + plen > n {
+        return false
+    }
+    let lb: [u8] = lower
+    if plen >= 2 && to_lower_ascii(bs[pos + 1]) != lb[1] {
+        return false
+    }
+    let j: u64 = 2
+    while j < plen {
+        if to_lower_ascii(bs[pos + j]) != lb[j] {
+            return false
+        }
+        j += 1
+    }
+    true
+}
+
+/// Zero-alloc normalized-attr case-insensitive match at `bs[pos..]` assuming
+/// `to_lower_ascii(bs[pos]) == norm_lower.byte(0)` and `norm_lower.byte(0) != ' '`.
+@inline
+priv fn bytes_match_norm_ci_at(bs: [u8], pos: u64, n: u64, norm_lower: str) -> bool {
+    let plen: u64 = norm_lower.len()
+    if pos + plen > n {
+        return false
+    }
+    let lb: [u8] = norm_lower
+    if plen >= 2 && norm_attr_byte(bs[pos + 1]) != lb[1] {
+        return false
+    }
+    let j: u64 = 2
+    while j < plen {
+        if norm_attr_byte(bs[pos + j]) != lb[j] {
+            return false
+        }
+        j += 1
+    }
+    true
+}
+
+@inline
+priv fn bytes_tok_end_ok(bs: [u8], end_pos: u64, n: u64) -> bool {
+    end_pos == n || is_attr_delim(bs[end_pos])
+}
+
+/// Zero-alloc exact substring search on already-lowercased bytes `bs`.
+priv fn bytes_contains_exact(bs: [u8], pat: str) -> bool {
+    let m: u64 = pat.len()
+    let n: u64 = bs.len()
+    if m == 0 {
+        return true
+    }
+    if n < m {
+        return false
+    }
+    let pb: [u8] = pat
+    let b0: u8 = pb[0]
+    let lim: u64 = n - m + 1
+    let i: u64 = 0
+    while i < lim {
+        if bs[i] == b0 && bytes_match_at(bs, i, n, pat) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
 /// Zero-alloc equality equivalent to `strip_ws_lower(val) == lower_no_ws`.
 priv fn bytes_eq_strip_ws_ci(bs: [u8], n: u64, lower_no_ws: str) -> bool {
     let tn: u64 = lower_no_ws.len()
@@ -1739,11 +1831,26 @@ priv fn node_is_unambiguous_chrome(raw: str, sdom: SpanDom, nd: SpanNode) -> boo
             let vn: u64 = val.len()
             if vn >= 8 {
                 let bs: [u8] = val
-                if bytes_norm_contains_ci(bs, vn, "tag cloud") || bytes_contains_ci_raw(bs, vn, "tagcloud")
-                    || bytes_contains_ci_raw(bs, vn, "trackback") || bytes_contains_ci_raw(bs, vn, "pingback")
-                    || bytes_norm_contains_ci(bs, vn, "fat footer")
-                {
-                    return true
+                let p: u64 = 0
+                while p + 8 <= vn {
+                    let b: u8 = to_lower_ascii(bs[p])
+                    if b == 't' {
+                        if bytes_match_norm_ci_at(bs, p, vn, "tag cloud")
+                            || bytes_match_ci_at(bs, p, vn, "tagcloud")
+                            || bytes_match_ci_at(bs, p, vn, "trackback")
+                        {
+                            return true
+                        }
+                    } else if b == 'p' {
+                        if bytes_match_ci_at(bs, p, vn, "pingback") {
+                            return true
+                        }
+                    } else if b == 'f' {
+                        if bytes_match_norm_ci_at(bs, p, vn, "fat footer") {
+                            return true
+                        }
+                    }
+                    p += 1
                 }
             }
         }
@@ -2060,216 +2167,599 @@ priv fn is_pass3_chrome_container(raw: str, sdom: SpanDom, nd: SpanNode, f: u16)
     is_chrome
 }
 
+/// Check whether the attr-delimiter-separated token immediately preceding `pos`
+/// is a comment-state guard token (e.g. `no`, `has`, `show`, `hide`).
+priv fn bytes_prev_tok_is_comment_guard(bs: [u8], pos: u64) -> bool {
+    let pe: u64 = pos
+    while pe > 0 && is_attr_delim(bs[pe - 1]) {
+        pe -= 1
+    }
+    if pe == 0 {
+        return false
+    }
+    let ps: u64 = pe
+    while ps > 0 && !is_attr_delim(bs[ps - 1]) {
+        ps -= 1
+    }
+    bytes_is_comment_prev_guard(bs, ps, pe)
+}
+
+/// Single-pass first-byte-dispatched scanner over raw attribute bytes `bs[0..n]`
+/// covering CMP modals, heavy multi-paragraph boilerplate sections, advertising
+/// class cues, and comment-attribute pre-filtering in one pass.
+/// Returns a bitmask: `1u8` = CMP match (returns immediately), `2u8` = heavy
+/// boilerplate match, `4u8` = advertising cue match, `8u8` = comment cue hint.
+priv fn bytes_scan_cmp_heavy(
+    bs: [u8],
+    n: u64,
+    check_cmp: bool,
+    check_heavy: bool,
+    comments_only: bool,
+    need_adv_cue: bool,
+    need_cmt_hint: bool,
+) -> u8 {
+    if n < 3 {
+        return 0u8
+    }
+    let res: u8 = 0u8
+    let want_heavy: bool = check_heavy && n >= 4
+    let want_full_heavy: bool = want_heavy && !comments_only
+    let want_adv: bool = need_adv_cue
+    let want_cmt: bool = need_cmt_hint && n >= 5
+    let at_tok_start: bool = true
+    let p: u64 = 0
+    while p + 3 <= n {
+        let rb: u8 = bs[p]
+        let b: u8 = to_lower_ascii(rb)
+        let b1: u8 = to_lower_ascii(bs[p + 1])
+        match b {
+            'a' => {
+                if want_adv && b1 == 'd' && to_lower_ascii(bs[p + 2]) == 's' {
+                    res = res | 4u8
+                    want_adv = false
+                }
+                if check_cmp && b1 == 'd' {
+                    if bytes_match_norm_ci_at(bs, p, n, "ad settings")
+                        || bytes_match_norm_ci_at(bs, p, n, "advertising settings")
+                    {
+                        return 1u8
+                    }
+                }
+                if want_heavy {
+                    if b1 == 'r' {
+                        if bytes_match_norm_ci_at(bs, p, n, "article comments")
+                            || (want_full_heavy
+                                && (bytes_match_norm_ci_at(bs, p, n, "article tag")
+                                    || bytes_match_norm_ci_at(bs, p, n, "article share")
+                                    || bytes_match_norm_ci_at(bs, p, n, "article footer")
+                                    || bytes_match_norm_ci_at(bs, p, n, "article navigation")))
+                        {
+                            res = res | 2u8
+                            want_heavy = false
+                            want_full_heavy = false
+                            if !check_cmp && !want_adv && !want_cmt {
+                                return res
+                            }
+                        }
+                    } else if want_full_heavy {
+                        if (b1 == 'u'
+                                && (bytes_match_norm_ci_at(bs, p, n, "author bio")
+                                    || bytes_match_norm_ci_at(bs, p, n, "author box")
+                                    || bytes_match_norm_ci_at(bs, p, n, "author card")
+                                    || bytes_match_norm_ci_at(bs, p, n, "author info")
+                                    || bytes_match_norm_ci_at(bs, p, n, "author profile")))
+                            || (b1 == 'b'
+                                && (bytes_match_norm_ci_at(bs, p, n, "about author")
+                                    || bytes_match_norm_ci_at(bs, p, n, "about the author")))
+                            || (b1 == 'l' && bytes_match_norm_ci_at(bs, p, n, "also read"))
+                        {
+                            res = res | 2u8
+                            want_heavy = false
+                            want_full_heavy = false
+                            if !check_cmp && !want_adv && !want_cmt {
+                                return res
+                            }
+                        }
+                    }
+                }
+            },
+            'b' => {
+                if want_full_heavy && at_tok_start && b1 == 'r' {
+                    if (bytes_match_ci_at(bs, p, n, "breadcrumb") && bytes_tok_end_ok(bs, p + 10, n))
+                        || (bytes_match_ci_at(bs, p, n, "breadcrumbs") && bytes_tok_end_ok(bs, p + 11, n))
+                    {
+                        res = res | 2u8
+                        want_heavy = false
+                        want_full_heavy = false
+                        if !check_cmp && !want_adv && !want_cmt {
+                            return res
+                        }
+                    }
+                }
+            },
+            'c' => {
+                if b1 == 'm' {
+                    if to_lower_ascii(bs[p + 2]) == 'p' {
+                        if check_cmp && at_tok_start && bytes_tok_end_ok(bs, p + 3, n) {
+                            return 1u8
+                        }
+                        if want_adv {
+                            res = res | 4u8
+                            want_adv = false
+                        }
+                    }
+                } else if b1 == 'o' {
+                    let b2: u8 = to_lower_ascii(bs[p + 2])
+                    if b2 == 'm' {
+                        if bytes_match_ci_at(bs, p, n, "comment") {
+                            if want_cmt {
+                                res = res | 8u8
+                                want_cmt = false
+                            }
+                            if want_heavy {
+                                let matched_ch: bool = (at_tok_start
+                                        && ((bytes_match_ci_at(bs, p, n, "commentlist") && bytes_tok_end_ok(bs, p + 11, n))
+                                            || (bytes_match_ci_at(bs, p, n, "comments")
+                                                && bytes_tok_end_ok(bs, p + 8, n)
+                                                && !bytes_prev_tok_is_comment_guard(bs, p))))
+                                    || bytes_match_norm_ci_at(bs, p, n, "comment section")
+                                    || bytes_match_norm_ci_at(bs, p, n, "comment list")
+                                    || bytes_match_norm_ci_at(bs, p, n, "comment box")
+                                    || bytes_match_norm_ci_at(bs, p, n, "comment area")
+                                    || bytes_match_norm_ci_at(bs, p, n, "comment wrapper")
+                                    || bytes_match_norm_ci_at(bs, p, n, "comment container")
+                                    || bytes_match_norm_ci_at(bs, p, n, "comment thread")
+                                    || bytes_match_norm_ci_at(bs, p, n, "comments area")
+                                    || bytes_match_norm_ci_at(bs, p, n, "comments section")
+                                    || bytes_match_norm_ci_at(bs, p, n, "comments wrapper")
+                                    || bytes_match_norm_ci_at(bs, p, n, "comments list")
+                                if matched_ch {
+                                    res = res | 2u8
+                                    want_heavy = false
+                                    want_full_heavy = false
+                                    if !check_cmp && !want_adv && !want_cmt {
+                                        return res
+                                    }
+                                }
+                            }
+                        }
+                    } else if b2 == 'n' {
+                        if (check_cmp || want_adv) && bytes_match_ci_at(bs, p, n, "consent") {
+                            if want_adv {
+                                res = res | 4u8
+                                want_adv = false
+                            }
+                            if check_cmp
+                                && (bytes_match_norm_ci_at(bs, p, n, "consent modal")
+                                    || bytes_match_norm_ci_at(bs, p, n, "consent settings")
+                                    || bytes_match_norm_ci_at(bs, p, n, "consent manager"))
+                            {
+                                return 1u8
+                            }
+                        }
+                    } else if b2 == 'o' {
+                        if check_cmp
+                            && (bytes_match_ci_at(bs, p, n, "cookiebot")
+                                || bytes_match_norm_ci_at(bs, p, n, "cookie consent")
+                                || bytes_match_norm_ci_at(bs, p, n, "cookie settings"))
+                        {
+                            return 1u8
+                        }
+                    } else if b2 == 'r' {
+                        if (want_cmt || want_heavy) && bytes_match_ci_at(bs, p, n, "coral") {
+                            if want_cmt {
+                                res = res | 8u8
+                                want_cmt = false
+                            }
+                            if want_heavy && bytes_match_norm_ci_at(bs, p, n, "coral talk") {
+                                res = res | 2u8
+                                want_heavy = false
+                                want_full_heavy = false
+                                if !check_cmp && !want_adv && !want_cmt {
+                                    return res
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            'd' => {
+                if b1 == 'i' {
+                    let b2: u8 = to_lower_ascii(bs[p + 2])
+                    if b2 == 'd' {
+                        if check_cmp && bytes_match_ci_at(bs, p, n, "didomi") {
+                            return 1u8
+                        }
+                    } else if b2 == 's' {
+                        if (want_cmt || want_heavy) && bytes_match_ci_at(bs, p, n, "disqus") {
+                            if want_cmt {
+                                res = res | 8u8
+                                want_cmt = false
+                            }
+                            if want_heavy
+                                && ((at_tok_start && bytes_tok_end_ok(bs, p + 6, n))
+                                    || bytes_match_norm_ci_at(bs, p, n, "disqus thread"))
+                            {
+                                res = res | 2u8
+                                want_heavy = false
+                                want_full_heavy = false
+                                if !check_cmp && !want_adv && !want_cmt {
+                                    return res
+                                }
+                            }
+                        } else if want_full_heavy && bytes_match_ci_at(bs, p, n, "disclaimer") {
+                            res = res | 2u8
+                            want_heavy = false
+                            want_full_heavy = false
+                            if !check_cmp && !want_adv && !want_cmt {
+                                return res
+                            }
+                        }
+                    }
+                }
+            },
+            'e' => {
+                if want_full_heavy {
+                    if (b1 == 'n'
+                            && (bytes_match_norm_ci_at(bs, p, n, "entry tags")
+                                || bytes_match_norm_ci_at(bs, p, n, "entry footer")))
+                        || (b1 == 'm' && bytes_match_norm_ci_at(bs, p, n, "email signup"))
+                    {
+                        res = res | 2u8
+                        want_heavy = false
+                        want_full_heavy = false
+                        if !check_cmp && !want_adv && !want_cmt {
+                            return res
+                        }
+                    }
+                }
+            },
+            'f' => {
+                if want_full_heavy && b1 == 'a' && bytes_match_norm_ci_at(bs, p, n, "fat footer") {
+                    res = res | 2u8
+                    want_heavy = false
+                    want_full_heavy = false
+                    if !check_cmp && !want_adv && !want_cmt {
+                        return res
+                    }
+                }
+            },
+            'g' => {
+                if check_cmp && b1 == 'd' {
+                    if bytes_match_norm_ci_at(bs, p, n, "gdpr consent")
+                        || bytes_match_norm_ci_at(bs, p, n, "gdpr modal")
+                    {
+                        return 1u8
+                    }
+                }
+            },
+            'l' => {
+                if (want_cmt || want_heavy) && b1 == 'i' && bytes_match_ci_at(bs, p, n, "livefyre") {
+                    if want_cmt {
+                        res = res | 8u8
+                        want_cmt = false
+                    }
+                    if want_heavy && at_tok_start && bytes_tok_end_ok(bs, p + 8, n) {
+                        res = res | 2u8
+                        want_heavy = false
+                        want_full_heavy = false
+                        if !check_cmp && !want_adv && !want_cmt {
+                            return res
+                        }
+                    }
+                }
+            },
+            'm' => {
+                if b1 == 'o' {
+                    if check_cmp && bytes_match_norm_ci_at(bs, p, n, "mol ads cmp") {
+                        return 1u8
+                    }
+                    if want_adv && bytes_match_ci_at(bs, p, n, "modal") {
+                        res = res | 4u8
+                        want_adv = false
+                    }
+                    if want_full_heavy
+                        && (bytes_match_norm_ci_at(bs, p, n, "more stories")
+                            || bytes_match_norm_ci_at(bs, p, n, "more articles")
+                            || bytes_match_norm_ci_at(bs, p, n, "more news")
+                            || bytes_match_norm_ci_at(bs, p, n, "most popular")
+                            || bytes_match_norm_ci_at(bs, p, n, "most read"))
+                    {
+                        res = res | 2u8
+                        want_heavy = false
+                        want_full_heavy = false
+                        if !check_cmp && !want_adv && !want_cmt {
+                            return res
+                        }
+                    }
+                } else if want_full_heavy && at_tok_start && b1 == 'g'
+                    && bytes_match_ci_at(bs, p, n, "mgid") && bytes_tok_end_ok(bs, p + 4, n)
+                {
+                    res = res | 2u8
+                    want_heavy = false
+                    want_full_heavy = false
+                    if !check_cmp && !want_adv && !want_cmt {
+                        return res
+                    }
+                }
+            },
+            'n' => {
+                if want_full_heavy && b1 == 'e' {
+                    if bytes_match_norm_ci_at(bs, p, n, "newsletter signup")
+                        || bytes_match_norm_ci_at(bs, p, n, "newsletter box")
+                    {
+                        res = res | 2u8
+                        want_heavy = false
+                        want_full_heavy = false
+                        if !check_cmp && !want_adv && !want_cmt {
+                            return res
+                        }
+                    }
+                }
+            },
+            'o' => {
+                if b1 == 'n' {
+                    if check_cmp && bytes_match_ci_at(bs, p, n, "onetrust") {
+                        return 1u8
+                    }
+                } else if b1 == 'v' {
+                    if want_adv && bytes_match_ci_at(bs, p, n, "overlay") {
+                        res = res | 4u8
+                        want_adv = false
+                    }
+                } else if b1 == 'u' {
+                    if want_full_heavy && at_tok_start
+                        && bytes_match_ci_at(bs, p, n, "outbrain") && bytes_tok_end_ok(bs, p + 8, n)
+                    {
+                        res = res | 2u8
+                        want_heavy = false
+                        want_full_heavy = false
+                        if !check_cmp && !want_adv && !want_cmt {
+                            return res
+                        }
+                    }
+                }
+            },
+            'p' => {
+                if b1 == 'r' {
+                    if (check_cmp || want_adv) && bytes_match_ci_at(bs, p, n, "privacy") {
+                        if want_adv {
+                            res = res | 4u8
+                            want_adv = false
+                        }
+                        if check_cmp
+                            && (bytes_match_norm_ci_at(bs, p, n, "privacy manager")
+                                || bytes_match_norm_ci_at(bs, p, n, "privacy settings"))
+                        {
+                            return 1u8
+                        }
+                    }
+                } else if want_heavy {
+                    let matched_ph: bool = if b1 == 'o' {
+                        bytes_match_norm_ci_at(bs, p, n, "post comments")
+                            || (want_full_heavy
+                                && (bytes_match_norm_ci_at(bs, p, n, "post tag")
+                                    || bytes_match_norm_ci_at(bs, p, n, "post share")
+                                    || bytes_match_norm_ci_at(bs, p, n, "post footer")
+                                    || bytes_match_norm_ci_at(bs, p, n, "post navigation")
+                                    || bytes_match_norm_ci_at(bs, p, n, "popular posts")))
+                    } else if want_full_heavy {
+                        (b1 == 'a'
+                                && (bytes_match_norm_ci_at(bs, p, n, "page footer")
+                                    || bytes_match_norm_ci_at(bs, p, n, "paywall banner")))
+                            || (b1 == 'i' && bytes_match_ci_at(bs, p, n, "pingback"))
+                    } else {
+                        false
+                    }
+                    if matched_ph {
+                        res = res | 2u8
+                        want_heavy = false
+                        want_full_heavy = false
+                        if !check_cmp && !want_adv && !want_cmt {
+                            return res
+                        }
+                    }
+                }
+            },
+            'q' => {
+                if check_cmp && b1 == 'c' && bytes_match_norm_ci_at(bs, p, n, "qc cmp") {
+                    return 1u8
+                }
+            },
+            'r' => {
+                if want_heavy && b1 == 'e' {
+                    let b2: u8 = to_lower_ascii(bs[p + 2])
+                    let matched_rh: bool = if b2 == 'a' {
+                        bytes_match_norm_ci_at(bs, p, n, "reader comments")
+                            || (want_full_heavy && bytes_match_norm_ci_at(bs, p, n, "read next"))
+                    } else if b2 == 's' {
+                        at_tok_start
+                            && bytes_match_ci_at(bs, p, n, "respond")
+                            && bytes_tok_end_ok(bs, p + 7, n)
+                            && !bytes_prev_tok_is_comment_guard(bs, p)
+                    } else if want_full_heavy {
+                        if b2 == 'l' {
+                            bytes_match_norm_ci_at(bs, p, n, "related post")
+                                || bytes_match_norm_ci_at(bs, p, n, "related stories")
+                                || bytes_match_norm_ci_at(bs, p, n, "related story")
+                                || bytes_match_norm_ci_at(bs, p, n, "related article")
+                                || bytes_match_norm_ci_at(bs, p, n, "related news")
+                                || bytes_match_norm_ci_at(bs, p, n, "related content")
+                                || bytes_match_norm_ci_at(bs, p, n, "related links")
+                                || bytes_match_norm_ci_at(bs, p, n, "related box")
+                                || bytes_match_norm_ci_at(bs, p, n, "related items")
+                        } else if b2 == 'c' {
+                            bytes_match_norm_ci_at(bs, p, n, "recommended stories")
+                                || bytes_match_norm_ci_at(bs, p, n, "recommended articles")
+                                || bytes_match_norm_ci_at(bs, p, n, "recommended posts")
+                                || bytes_match_norm_ci_at(bs, p, n, "recent posts")
+                                || bytes_match_ci_at(bs, p, n, "recirculation")
+                        } else if b2 == 'v' {
+                            at_tok_start && bytes_match_ci_at(bs, p, n, "revcontent") && bytes_tok_end_ok(bs, p + 10, n)
+                        } else if b2 == 'p' {
+                            at_tok_start && bytes_match_ci_at(bs, p, n, "reprints") && bytes_tok_end_ok(bs, p + 8, n)
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                    if matched_rh {
+                        res = res | 2u8
+                        want_heavy = false
+                        want_full_heavy = false
+                        if !check_cmp && !want_adv && !want_cmt {
+                            return res
+                        }
+                    }
+                }
+            },
+            's' => {
+                if b1 == 'p' {
+                    if (want_cmt || want_heavy) && bytes_match_ci_at(bs, p, n, "spotim") {
+                        if want_cmt {
+                            res = res | 8u8
+                            want_cmt = false
+                        }
+                        if want_heavy && at_tok_start && bytes_tok_end_ok(bs, p + 6, n) {
+                            res = res | 2u8
+                            want_heavy = false
+                            want_full_heavy = false
+                            if !check_cmp && !want_adv && !want_cmt {
+                                return res
+                            }
+                        }
+                    }
+                } else if want_heavy {
+                    let matched_sh: bool = if b1 == 't' {
+                        bytes_match_norm_ci_at(bs, p, n, "story comments")
+                    } else if want_full_heavy {
+                        if b1 == 'h' {
+                            bytes_match_norm_ci_at(bs, p, n, "share tools")
+                                || bytes_match_norm_ci_at(bs, p, n, "share links")
+                                || bytes_match_norm_ci_at(bs, p, n, "share box")
+                                || bytes_match_norm_ci_at(bs, p, n, "share buttons")
+                                || bytes_match_norm_ci_at(bs, p, n, "share container")
+                                || bytes_match_norm_ci_at(bs, p, n, "share wrapper")
+                        } else if b1 == 'o' {
+                            bytes_match_norm_ci_at(bs, p, n, "social share")
+                                || bytes_match_norm_ci_at(bs, p, n, "social links")
+                                || bytes_match_norm_ci_at(bs, p, n, "social bar")
+                                || bytes_match_norm_ci_at(bs, p, n, "social buttons")
+                        } else if b1 == 'i' {
+                            bytes_match_norm_ci_at(bs, p, n, "site footer")
+                        } else if b1 == 'u' {
+                            bytes_match_norm_ci_at(bs, p, n, "subscribe box")
+                                || bytes_match_norm_ci_at(bs, p, n, "subscription box")
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                    if matched_sh {
+                        res = res | 2u8
+                        want_heavy = false
+                        want_full_heavy = false
+                        if !check_cmp && !want_adv && !want_cmt {
+                            return res
+                        }
+                    }
+                }
+            },
+            't' => {
+                if b1 == 'a' {
+                    if want_adv && to_lower_ascii(bs[p + 2]) == 'b' {
+                        res = res | 4u8
+                        want_adv = false
+                    }
+                    if want_full_heavy
+                        && (bytes_match_norm_ci_at(bs, p, n, "tag list")
+                            || bytes_match_norm_ci_at(bs, p, n, "tags list")
+                            || bytes_match_norm_ci_at(bs, p, n, "tag cloud")
+                            || bytes_match_ci_at(bs, p, n, "tagcloud")
+                            || (at_tok_start && bytes_match_ci_at(bs, p, n, "taboola") && bytes_tok_end_ok(bs, p + 7, n)))
+                    {
+                        res = res | 2u8
+                        want_heavy = false
+                        want_full_heavy = false
+                        if !check_cmp && !want_adv && !want_cmt {
+                            return res
+                        }
+                    }
+                } else if b1 == 'r' {
+                    if check_cmp && bytes_match_ci_at(bs, p, n, "trustarc") {
+                        return 1u8
+                    }
+                    if want_full_heavy
+                        && (bytes_match_ci_at(bs, p, n, "trackback")
+                            || bytes_match_norm_ci_at(bs, p, n, "trending stories")
+                            || bytes_match_norm_ci_at(bs, p, n, "trending posts"))
+                    {
+                        res = res | 2u8
+                        want_heavy = false
+                        want_full_heavy = false
+                        if !check_cmp && !want_adv && !want_cmt {
+                            return res
+                        }
+                    }
+                }
+            },
+            'u' => {
+                if want_heavy {
+                    if (b1 == 's' && bytes_match_norm_ci_at(bs, p, n, "user comments"))
+                        || (want_full_heavy && b1 == 'p' && bytes_match_norm_ci_at(bs, p, n, "up next"))
+                    {
+                        res = res | 2u8
+                        want_heavy = false
+                        want_full_heavy = false
+                        if !check_cmp && !want_adv && !want_cmt {
+                            return res
+                        }
+                    }
+                }
+            },
+            'v' => {
+                if (want_cmt || want_heavy) && b1 == 'i' && bytes_match_ci_at(bs, p, n, "viafoura") {
+                    if want_cmt {
+                        res = res | 8u8
+                        want_cmt = false
+                    }
+                    if want_heavy && at_tok_start && bytes_tok_end_ok(bs, p + 8, n) {
+                        res = res | 2u8
+                        want_heavy = false
+                        want_full_heavy = false
+                        if !check_cmp && !want_adv && !want_cmt {
+                            return res
+                        }
+                    }
+                }
+            },
+            'z' => {
+                if want_full_heavy && at_tok_start && b1 == 'e'
+                    && bytes_match_ci_at(bs, p, n, "zergnet") && bytes_tok_end_ok(bs, p + 7, n)
+                {
+                    res = res | 2u8
+                    want_heavy = false
+                    want_full_heavy = false
+                    if !check_cmp && !want_adv && !want_cmt {
+                        return res
+                    }
+                }
+            },
+            _ => {},
+        }
+        at_tok_start = is_attr_delim(rb)
+        p += 1
+    }
+    res
+}
+
 /// Detect unmistakable multi-paragraph boilerplate sections directly on raw attribute bytes
 /// (comments, recirculation, author bio, share tools, tags, article footers, breadcrumbs,
 /// newsletter/paywall boxes). When `comments_only` is true, match only explicit comment/disqus sections.
 priv fn bytes_heavy_boilerplate_match(bs: [u8], n: u64, comments_only: bool) -> bool {
-    if n < 4 {
-        return false
-    }
-    let has_delim: bool = n >= 7 && bytes_has_attr_delim(bs, n)
-    if has_delim && n >= 10
-        && (bytes_contains_ci_raw(bs, n, "comment")
-            || bytes_contains_ci_raw(bs, n, "disqus")
-            || bytes_contains_ci_raw(bs, n, "coral"))
-    {
-        if bytes_norm_contains_ci(bs, n, "comment section") || bytes_norm_contains_ci(bs, n, "comment list")
-            || bytes_norm_contains_ci(bs, n, "comment box") || bytes_norm_contains_ci(bs, n, "comment area")
-            || bytes_norm_contains_ci(bs, n, "comment wrapper") || bytes_norm_contains_ci(bs, n, "comment container")
-            || bytes_norm_contains_ci(bs, n, "comments area") || bytes_norm_contains_ci(bs, n, "comments section")
-            || bytes_norm_contains_ci(bs, n, "comments wrapper") || bytes_norm_contains_ci(bs, n, "disqus thread")
-            || bytes_norm_contains_ci(bs, n, "coral talk") || bytes_norm_contains_ci(bs, n, "user comments")
-            || bytes_norm_contains_ci(bs, n, "reader comments") || bytes_norm_contains_ci(bs, n, "comments list")
-            || bytes_norm_contains_ci(bs, n, "comment thread") || bytes_norm_contains_ci(bs, n, "article comments")
-            || bytes_norm_contains_ci(bs, n, "post comments") || bytes_norm_contains_ci(bs, n, "story comments")
-        {
-            return true
-        }
-    }
-    if !comments_only {
-        if has_delim && n >= 7 {
-            if bytes_contains_ci_raw(bs, n, "related")
-                && (bytes_norm_contains_ci(bs, n, "related post") || bytes_norm_contains_ci(bs, n, "related stories")
-                    || bytes_norm_contains_ci(bs, n, "related story") || bytes_norm_contains_ci(bs, n, "related article")
-                    || bytes_norm_contains_ci(bs, n, "related news") || bytes_norm_contains_ci(bs, n, "related content")
-                    || bytes_norm_contains_ci(bs, n, "related links") || bytes_norm_contains_ci(bs, n, "related box")
-                    || bytes_norm_contains_ci(bs, n, "related items"))
-            {
-                return true
-            }
-            if bytes_norm_contains_ci(bs, n, "more ")
-                && (bytes_norm_contains_ci(bs, n, "more stories") || bytes_norm_contains_ci(bs, n, "more articles")
-                    || bytes_norm_contains_ci(bs, n, "more news"))
-            {
-                return true
-            }
-            if bytes_contains_ci_raw(bs, n, "recommend")
-                && (bytes_norm_contains_ci(bs, n, "recommended stories") || bytes_norm_contains_ci(bs, n, "recommended articles")
-                    || bytes_norm_contains_ci(bs, n, "recommended posts"))
-            {
-                return true
-            }
-            if bytes_norm_contains_ci(bs, n, "most ")
-                && (bytes_norm_contains_ci(bs, n, "most popular") || bytes_norm_contains_ci(bs, n, "most read"))
-            {
-                return true
-            }
-            if bytes_contains_ci_raw(bs, n, "trending")
-                && (bytes_norm_contains_ci(bs, n, "trending stories") || bytes_norm_contains_ci(bs, n, "trending posts"))
-            {
-                return true
-            }
-            if bytes_contains_ci_raw(bs, n, "read")
-                && (bytes_norm_contains_ci(bs, n, "also read") || bytes_norm_contains_ci(bs, n, "read next"))
-            {
-                return true
-            }
-            if bytes_norm_contains_ci(bs, n, "up next") {
-                return true
-            }
-            if bytes_contains_ci_raw(bs, n, "author")
-                && (bytes_norm_contains_ci(bs, n, "author bio") || bytes_norm_contains_ci(bs, n, "author box")
-                    || bytes_norm_contains_ci(bs, n, "author card") || bytes_norm_contains_ci(bs, n, "author info")
-                    || bytes_norm_contains_ci(bs, n, "about author") || bytes_norm_contains_ci(bs, n, "about the author")
-                    || bytes_norm_contains_ci(bs, n, "author profile"))
-            {
-                return true
-            }
-            if bytes_contains_ci_raw(bs, n, "tag")
-                && (bytes_norm_contains_ci(bs, n, "article tag") || bytes_norm_contains_ci(bs, n, "post tag")
-                    || bytes_norm_contains_ci(bs, n, "entry tags") || bytes_norm_contains_ci(bs, n, "tag list")
-                    || bytes_norm_contains_ci(bs, n, "tags list") || bytes_norm_contains_ci(bs, n, "tag cloud"))
-            {
-                return true
-            }
-            if bytes_contains_ci_raw(bs, n, "share")
-                && (bytes_norm_contains_ci(bs, n, "share tools") || bytes_norm_contains_ci(bs, n, "share links")
-                    || bytes_norm_contains_ci(bs, n, "share box") || bytes_norm_contains_ci(bs, n, "share buttons")
-                    || bytes_norm_contains_ci(bs, n, "social share") || bytes_norm_contains_ci(bs, n, "article share")
-                    || bytes_norm_contains_ci(bs, n, "post share") || bytes_norm_contains_ci(bs, n, "share container")
-                    || bytes_norm_contains_ci(bs, n, "share wrapper"))
-            {
-                return true
-            }
-            if bytes_contains_ci_raw(bs, n, "social")
-                && (bytes_norm_contains_ci(bs, n, "social links") || bytes_norm_contains_ci(bs, n, "social bar")
-                    || bytes_norm_contains_ci(bs, n, "social buttons"))
-            {
-                return true
-            }
-            if bytes_contains_ci_raw(bs, n, "footer")
-                && (bytes_norm_contains_ci(bs, n, "article footer") || bytes_norm_contains_ci(bs, n, "entry footer")
-                    || bytes_norm_contains_ci(bs, n, "post footer") || bytes_norm_contains_ci(bs, n, "fat footer")
-                    || bytes_norm_contains_ci(bs, n, "site footer") || bytes_norm_contains_ci(bs, n, "page footer"))
-            {
-                return true
-            }
-            if bytes_contains_ci_raw(bs, n, "navigation")
-                && (bytes_norm_contains_ci(bs, n, "post navigation") || bytes_norm_contains_ci(bs, n, "article navigation"))
-            {
-                return true
-            }
-            if bytes_contains_ci_raw(bs, n, "newsletter")
-                && (bytes_norm_contains_ci(bs, n, "newsletter signup") || bytes_norm_contains_ci(bs, n, "newsletter box"))
-            {
-                return true
-            }
-            if bytes_contains_ci_raw(bs, n, "subscri")
-                && (bytes_norm_contains_ci(bs, n, "subscribe box") || bytes_norm_contains_ci(bs, n, "subscription box"))
-            {
-                return true
-            }
-            if bytes_norm_contains_ci(bs, n, "email signup") || bytes_norm_contains_ci(bs, n, "paywall banner")
-                || bytes_norm_contains_ci(bs, n, "popular posts") || bytes_norm_contains_ci(bs, n, "recent posts")
-            {
-                return true
-            }
-        }
-        if n >= 8 && (bytes_contains_ci_raw(bs, n, "trackback") || bytes_contains_ci_raw(bs, n, "pingback") || bytes_contains_ci_raw(bs, n, "tagcloud")) {
-            return true
-        }
-        if n >= 10 && (bytes_contains_ci_raw(bs, n, "disclaimer") || bytes_contains_ci_raw(bs, n, "recirculation")) {
-            return true
-        }
-    }
-    let i: u64 = 0
-    let prev_is_guard: bool = false
-    while i < n {
-        while i < n && is_attr_delim(bs[i]) {
-            i += 1
-        }
-        let st: u64 = i
-        while i < n && !is_attr_delim(bs[i]) {
-            i += 1
-        }
-        let tl: u64 = i - st
-        if tl == 0 {
-            continue
-        }
-        if tl < 2 || tl > 11 {
-            prev_is_guard = false
-            continue
-        }
-        if tl >= 4 {
-            let b0: u8 = to_lower_ascii(bs[st])
-            if b0 == 'c' {
-                if bytes_eq_ci_range(bs, st, i, "commentlist")
-                    || (!prev_is_guard && bytes_eq_ci_range(bs, st, i, "comments"))
-                {
-                    return true
-                }
-            } else if b0 == 'd' {
-                if bytes_eq_ci_range(bs, st, i, "disqus") {
-                    return true
-                }
-            } else if b0 == 'l' {
-                if bytes_eq_ci_range(bs, st, i, "livefyre") {
-                    return true
-                }
-            } else if b0 == 's' {
-                if bytes_eq_ci_range(bs, st, i, "spotim") {
-                    return true
-                }
-            } else if b0 == 'v' {
-                if bytes_eq_ci_range(bs, st, i, "viafoura") {
-                    return true
-                }
-            } else if b0 == 'r' {
-                if !prev_is_guard && bytes_eq_ci_range(bs, st, i, "respond") {
-                    return true
-                }
-                if !comments_only
-                    && (bytes_eq_ci_range(bs, st, i, "revcontent") || bytes_eq_ci_range(bs, st, i, "reprints"))
-                {
-                    return true
-                }
-            } else if !comments_only {
-                if b0 == 'o' {
-                    if bytes_eq_ci_range(bs, st, i, "outbrain") {
-                        return true
-                    }
-                } else if b0 == 't' {
-                    if bytes_eq_ci_range(bs, st, i, "taboola") {
-                        return true
-                    }
-                } else if b0 == 'm' {
-                    if bytes_eq_ci_range(bs, st, i, "mgid") {
-                        return true
-                    }
-                } else if b0 == 'z' {
-                    if bytes_eq_ci_range(bs, st, i, "zergnet") {
-                        return true
-                    }
-                } else if b0 == 'b' {
-                    if bytes_eq_ci_range(bs, st, i, "breadcrumb") || bytes_eq_ci_range(bs, st, i, "breadcrumbs") {
-                        return true
-                    }
-                }
-            }
-        }
-        prev_is_guard = bytes_is_comment_prev_guard(bs, st, i)
-    }
-    false
+    (bytes_scan_cmp_heavy(bs, n, false, true, comments_only, false, false) & 2u8) != 0u8
 }
 
 priv fn node_is_heavy_boilerplate_match(raw: str, sdom: SpanDom, nd: SpanNode, comments_only: bool) -> bool {
@@ -2327,83 +2817,26 @@ priv fn node_match_cmp_or_heavy(
         if aid == ATTR_CLASS || aid == ATTR_ID || aid == ATTR_ARIA_LABEL || aid == ATTR_DATA_TESTID {
             let val: view str = span_attr_val_view(raw, sdom, a)
             let ln: u64 = val.len()
-            if ln > 0 {
+            if ln >= 3 {
                 let bs: [u8] = val
                 if aid == ATTR_ID && is_div_or_sec && bytes_eq_strip_ws_ci(bs, ln, "advertising") {
                     has_adv_id = true
                 }
-                let has_cmp: bool = ln >= 3 && bytes_contains_ci_raw(bs, ln, "cmp")
-                if ln >= 6 {
-                    if bytes_contains_ci_raw(bs, ln, "onetrust") || bytes_contains_ci_raw(bs, ln, "didomi")
-                        || bytes_contains_ci_raw(bs, ln, "cookiebot") || bytes_contains_ci_raw(bs, ln, "trustarc")
-                    {
-                        return 2u8
-                    }
-                    if bytes_has_attr_delim(bs, ln) {
-                        if has_cmp && (bytes_norm_contains_ci(bs, ln, "mol ads cmp") || bytes_norm_contains_ci(bs, ln, "qc cmp")) {
-                            return 2u8
-                        }
-                        if ln >= 10 {
-                            if bytes_contains_ci_raw(bs, ln, "consent")
-                                && (bytes_norm_contains_ci(bs, ln, "consent modal")
-                                    || bytes_norm_contains_ci(bs, ln, "consent settings")
-                                    || bytes_norm_contains_ci(bs, ln, "consent manager")
-                                    || bytes_norm_contains_ci(bs, ln, "cookie consent")
-                                    || bytes_norm_contains_ci(bs, ln, "gdpr consent"))
-                            {
-                                return 2u8
-                            }
-                            if bytes_contains_ci_raw(bs, ln, "privacy")
-                                && (bytes_norm_contains_ci(bs, ln, "privacy manager")
-                                    || bytes_norm_contains_ci(bs, ln, "privacy settings"))
-                            {
-                                return 2u8
-                            }
-                            if bytes_norm_contains_ci(bs, ln, "cookie settings") || bytes_norm_contains_ci(bs, ln, "gdpr modal") {
-                                return 2u8
-                            }
-                            if bytes_contains_ci_raw(bs, ln, "settings")
-                                && (bytes_norm_contains_ci(bs, ln, "ad settings")
-                                    || bytes_norm_contains_ci(bs, ln, "advertising settings"))
-                            {
-                                return 2u8
-                            }
-                        }
-                    }
+                let need_adv: bool = aid == ATTR_CLASS && is_div_or_sec && !cls_has_adv_cue
+                let need_cmt: bool = check_unbounded_comments && !matched_comment && ln >= 6
+                let need_hvy: bool = check_heavy && !matched_heavy && ln >= 4
+                let mask: u8 = bytes_scan_cmp_heavy(bs, ln, true, need_hvy, comments_only, need_adv, need_cmt)
+                if (mask & 1u8) != 0u8 {
+                    return 2u8
                 }
-                if aid == ATTR_CLASS && is_div_or_sec && !cls_has_adv_cue {
-                    if has_cmp || (ln >= 3 && (bytes_contains_ci_raw(bs, ln, "consent")
-                        || bytes_contains_ci_raw(bs, ln, "ads") || bytes_contains_ci_raw(bs, ln, "tab")
-                        || bytes_contains_ci_raw(bs, ln, "modal") || bytes_contains_ci_raw(bs, ln, "overlay")
-                        || bytes_contains_ci_raw(bs, ln, "privacy")))
-                    {
-                        cls_has_adv_cue = true
-                    }
+                if (mask & 4u8) != 0u8 {
+                    cls_has_adv_cue = true
                 }
-                if has_cmp {
-                    let j: u64 = 0
-                    while j < ln {
-                        while j < ln && is_attr_delim(bs[j]) {
-                            j += 1
-                        }
-                        let st: u64 = j
-                        while j < ln && !is_attr_delim(bs[j]) {
-                            j += 1
-                        }
-                        if j - st == 3 && bytes_eq_ci_range(bs, st, j, "cmp") {
-                            return 2u8
-                        }
-                    }
-                }
-                if check_unbounded_comments && !matched_comment && ln >= 6
-                    && bytes_explicit_comment_match(bs, ln, allow_singular_comment)
-                {
-                    matched_comment = true
-                }
-                if check_heavy && !matched_heavy && ln >= 4
-                    && bytes_heavy_boilerplate_match(bs, ln, comments_only)
-                {
+                if (mask & 2u8) != 0u8 {
                     matched_heavy = true
+                }
+                if (mask & 8u8) != 0u8 && bytes_explicit_comment_match(bs, ln, allow_singular_comment) {
+                    matched_comment = true
                 }
             }
         }
@@ -2792,8 +3225,10 @@ priv fn push_str_lower_ascii(mut buf: std.bytes.Bytes, s: str) {
     }
 }
 
-/// Iteratively collect bounded text from surviving nodes (no recursion, strictly O(1) bounded).
-priv fn collect_node_text_bounded_impl(
+/// Zero-alloc scratch-buffer bounded text collector (no recursion, strictly O(1) bounded).
+/// Clears `out` first and reuses `stack` / `tmp_ch` in-place; includes 1-level and 2-level
+/// single-child fast paths (`<div>#text</div>` and `<div><p>#text</p></div>`).
+priv fn collect_node_text_bounded_into(
     raw: str,
     sdom: SpanDom,
     keep: [bool],
@@ -2801,56 +3236,74 @@ priv fn collect_node_text_bounded_impl(
     start_idx: u64,
     limit: u64,
     to_lower: bool,
-) -> str {
+    mut out: std.bytes.Bytes,
+    mut stack: Vec<u64>,
+    mut tmp_ch: Vec<u64>,
+) {
+    out.clear()
     let n: u64 = sdom.nodes.len()
     let nc: u64 = stats.len()
     if limit == 0 || start_idx >= n || start_idx >= nc || !keep[start_idx] || stats[start_idx].total_chars == 0u32 {
-        return ""
+        return
     }
     let start_nd: SpanNode = sdom.nodes[start_idx]
     if start_nd.kind == .Text {
         let txt: view str = span_text_view(raw, sdom, start_nd)
-        if txt.is_empty() {
-            return ""
+        if !txt.is_empty() {
+            if to_lower {
+                push_str_lower_ascii(mut out, txt)
+            } else {
+                out.push_str(txt)
+            }
+            out.push_byte(' ')
         }
-        let out = std.bytes.Bytes.with_capacity(txt.len() + 1)
-        if to_lower {
-            push_str_lower_ascii(mut out, txt)
-        } else {
-            out.push_str(txt)
-        }
-        out.push_byte(' ')
-        return std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
+        return
     }
     let fc: u64 = span_first_child(start_nd)
-    if fc != 0 && fc < n && fc < nc && keep[fc]
-        && sdom.nodes[fc].kind == .Text
-        && sdom.nodes[fc].next_sibling == 0u32
-    {
+    if fc != 0 && fc < n && fc < nc && keep[fc] && sdom.nodes[fc].next_sibling == 0u32 {
+        let fc_nd: SpanNode = sdom.nodes[fc]
         if stats[fc].total_chars == 0u32 {
-            return ""
+            return
         }
-        let txt: view str = span_text_view(raw, sdom, sdom.nodes[fc])
-        if txt.is_empty() {
-            return ""
+        if fc_nd.kind == .Text {
+            let txt: view str = span_text_view(raw, sdom, fc_nd)
+            if !txt.is_empty() {
+                if to_lower {
+                    push_str_lower_ascii(mut out, txt)
+                } else {
+                    out.push_str(txt)
+                }
+                out.push_byte(' ')
+            }
+            return
         }
-        let out = std.bytes.Bytes.with_capacity(txt.len() + 1)
-        if to_lower {
-            push_str_lower_ascii(mut out, txt)
-        } else {
-            out.push_str(txt)
+        if fc_nd.kind == .Element {
+            let gc: u64 = span_first_child(fc_nd)
+            if gc != 0 && gc < n && gc < nc && keep[gc]
+                && sdom.nodes[gc].kind == .Text
+                && sdom.nodes[gc].next_sibling == 0u32
+            {
+                if stats[gc].total_chars != 0u32 {
+                    let txt: view str = span_text_view(raw, sdom, sdom.nodes[gc])
+                    if !txt.is_empty() {
+                        if to_lower {
+                            push_str_lower_ascii(mut out, txt)
+                        } else {
+                            out.push_str(txt)
+                        }
+                        out.push_byte(' ')
+                    }
+                }
+                return
+            }
         }
-        out.push_byte(' ')
-        return std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
     }
-    let init_cap: u64 = if limit < 64 { limit } else { 64 }
-    let buf = std.bytes.Bytes.with_capacity(init_cap)
-    let stack: Vec<u64> = Vec.with_capacity(16)
-    let tmp_ch: Vec<u64> = []
+    stack.clear()
+    tmp_ch.clear()
     let visited: u64 = 0
     let scanned: u64 = 0
     stack.push(start_idx)
-    while stack.len() > 0 && buf.len() < limit && visited < 128 && scanned < 512 {
+    while stack.len() > 0 && out.len() < limit && visited < 128 && scanned < 512 {
         let cur: u64 = stack.pop() catch { NotFound => break }
         if cur >= n || cur >= nc || !keep[cur] {
             continue
@@ -2865,11 +3318,11 @@ priv fn collect_node_text_bounded_impl(
             let txt: view str = span_text_view(raw, sdom, nd)
             if !txt.is_empty() {
                 if to_lower {
-                    push_str_lower_ascii(mut buf, txt)
+                    push_str_lower_ascii(mut out, txt)
                 } else {
-                    buf.push_str(txt)
+                    out.push_str(txt)
                 }
-                buf.push_byte(' ')
+                out.push_byte(' ')
             }
         } else {
             let first_kept: u64 = 0
@@ -2905,6 +3358,89 @@ priv fn collect_node_text_bounded_impl(
             }
         }
     }
+}
+
+/// Iteratively collect bounded text from surviving nodes (no recursion, strictly O(1) bounded).
+priv fn collect_node_text_bounded_impl(
+    raw: str,
+    sdom: SpanDom,
+    keep: [bool],
+    stats: [NodeStats],
+    start_idx: u64,
+    limit: u64,
+    to_lower: bool,
+) -> str {
+    let n: u64 = sdom.nodes.len()
+    let nc: u64 = stats.len()
+    if limit == 0 || start_idx >= n || start_idx >= nc || !keep[start_idx] || stats[start_idx].total_chars == 0u32 {
+        return ""
+    }
+    let start_nd: SpanNode = sdom.nodes[start_idx]
+    if start_nd.kind == .Text {
+        let txt: view str = span_text_view(raw, sdom, start_nd)
+        if txt.is_empty() {
+            return ""
+        }
+        let out = std.bytes.Bytes.with_capacity(txt.len() + 1)
+        if to_lower {
+            push_str_lower_ascii(mut out, txt)
+        } else {
+            out.push_str(txt)
+        }
+        out.push_byte(' ')
+        return std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
+    }
+    let fc: u64 = span_first_child(start_nd)
+    if fc != 0 && fc < n && fc < nc && keep[fc] && sdom.nodes[fc].next_sibling == 0u32 {
+        let fc_nd: SpanNode = sdom.nodes[fc]
+        if stats[fc].total_chars == 0u32 {
+            return ""
+        }
+        if fc_nd.kind == .Text {
+            let txt: view str = span_text_view(raw, sdom, fc_nd)
+            if txt.is_empty() {
+                return ""
+            }
+            let out = std.bytes.Bytes.with_capacity(txt.len() + 1)
+            if to_lower {
+                push_str_lower_ascii(mut out, txt)
+            } else {
+                out.push_str(txt)
+            }
+            out.push_byte(' ')
+            return std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
+        }
+        if fc_nd.kind == .Element {
+            let gc: u64 = span_first_child(fc_nd)
+            if gc != 0 && gc < n && gc < nc && keep[gc]
+                && sdom.nodes[gc].kind == .Text
+                && sdom.nodes[gc].next_sibling == 0u32
+            {
+                if stats[gc].total_chars == 0u32 {
+                    return ""
+                }
+                let txt: view str = span_text_view(raw, sdom, sdom.nodes[gc])
+                if txt.is_empty() {
+                    return ""
+                }
+                let out = std.bytes.Bytes.with_capacity(txt.len() + 1)
+                if to_lower {
+                    push_str_lower_ascii(mut out, txt)
+                } else {
+                    out.push_str(txt)
+                }
+                out.push_byte(' ')
+                return std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
+            }
+        }
+    }
+    let init_cap: u64 = if limit < 64 { limit } else { 64 }
+    let buf = std.bytes.Bytes.with_capacity(init_cap)
+    let stack: Vec<u64> = Vec.with_capacity(16)
+    let tmp_ch: Vec<u64> = []
+    collect_node_text_bounded_into(
+        raw, sdom, keep, stats, start_idx, limit, to_lower, mut buf, mut stack, mut tmp_ch,
+    )
     std.bytes.Bytes.into_str(move buf) catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
 }
 
@@ -2930,28 +3466,70 @@ priv fn collect_node_text_bounded_lower(
     collect_node_text_bounded_impl(raw, sdom, keep, stats, start_idx, limit, true)
 }
 
-/// Bounded lowercase text collector for the rare link-hub fallback path reading `hub_chars: [u32]`.
-priv fn collect_node_text_bounded_u32_lower(
+/// Scratch-buffer bounded lowercase text collector for the link-hub fallback path reading `hub_chars: [u32]`.
+priv fn collect_node_text_bounded_u32_lower_into(
     raw: str,
     sdom: SpanDom,
     keep: [bool],
     node_chars: [u32],
     start_idx: u64,
     limit: u64,
-) -> str {
+    mut out: std.bytes.Bytes,
+    mut stack: Vec<u64>,
+    mut tmp_ch: Vec<u64>,
+) {
+    out.clear()
     let n: u64 = sdom.nodes.len()
     let nc: u64 = node_chars.len()
     if limit == 0 || start_idx >= n || start_idx >= nc || !keep[start_idx] || node_chars[start_idx] == 0u32 {
-        return ""
+        return
     }
-    let init_cap: u64 = if limit < 64 { limit } else { 64 }
-    let buf = std.bytes.Bytes.with_capacity(init_cap)
-    let stack: Vec<u64> = Vec.with_capacity(16)
-    let tmp_ch: Vec<u64> = []
+    let start_nd: SpanNode = sdom.nodes[start_idx]
+    if start_nd.kind == .Text {
+        let txt: view str = span_text_view(raw, sdom, start_nd)
+        if !txt.is_empty() {
+            push_str_lower_ascii(mut out, txt)
+            out.push_byte(' ')
+        }
+        return
+    }
+    let fc: u64 = span_first_child(start_nd)
+    if fc != 0 && fc < n && fc < nc && keep[fc] && sdom.nodes[fc].next_sibling == 0u32 {
+        let fc_nd: SpanNode = sdom.nodes[fc]
+        if node_chars[fc] == 0u32 {
+            return
+        }
+        if fc_nd.kind == .Text {
+            let txt: view str = span_text_view(raw, sdom, fc_nd)
+            if !txt.is_empty() {
+                push_str_lower_ascii(mut out, txt)
+                out.push_byte(' ')
+            }
+            return
+        }
+        if fc_nd.kind == .Element {
+            let gc: u64 = span_first_child(fc_nd)
+            if gc != 0 && gc < n && gc < nc && keep[gc]
+                && sdom.nodes[gc].kind == .Text
+                && sdom.nodes[gc].next_sibling == 0u32
+            {
+                if node_chars[gc] != 0u32 {
+                    let txt: view str = span_text_view(raw, sdom, sdom.nodes[gc])
+                    if !txt.is_empty() {
+                        push_str_lower_ascii(mut out, txt)
+                        out.push_byte(' ')
+                    }
+                }
+                return
+            }
+        }
+    }
+    stack.clear()
+    tmp_ch.clear()
     let visited: u64 = 0
     let scanned: u64 = 0
     stack.push(start_idx)
-    while stack.len() > 0 && buf.len() < limit && visited < 128 && scanned < 512 {
+    while stack.len() > 0 && out.len() < limit && visited < 128 && scanned < 512 {
         let cur: u64 = stack.pop() catch { NotFound => break }
         if cur >= n || cur >= nc || !keep[cur] {
             continue
@@ -2965,8 +3543,8 @@ priv fn collect_node_text_bounded_u32_lower(
         if nd.kind == .Text {
             let txt: view str = span_text_view(raw, sdom, nd)
             if !txt.is_empty() {
-                push_str_lower_ascii(mut buf, txt)
-                buf.push_byte(' ')
+                push_str_lower_ascii(mut out, txt)
+                out.push_byte(' ')
             }
         } else {
             let first_kept: u64 = 0
@@ -3002,28 +3580,36 @@ priv fn collect_node_text_bounded_u32_lower(
             }
         }
     }
-    std.bytes.Bytes.into_str(move buf) catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
 }
 
-/// Iteratively collect bounded lowercase text inside direct <button> children (excluding raw-skip subtrees).
-priv fn collect_direct_btn_text_bounded_lower(raw: str, sdom: SpanDom, flags: [u16], parent_idx: u64, limit: u64) -> str {
+/// Scratch-buffer iterative collector for bounded lowercase text inside direct `<button>` children
+/// (excluding raw-skip subtrees).
+priv fn collect_direct_btn_text_bounded_lower_into(
+    raw: str,
+    sdom: SpanDom,
+    flags: [u16],
+    parent_idx: u64,
+    limit: u64,
+    mut out: std.bytes.Bytes,
+    mut stack: Vec<u64>,
+    mut tmp_ch: Vec<u64>,
+) {
+    out.clear()
     let n: u64 = sdom.nodes.len()
     if limit == 0 || parent_idx >= n {
-        return ""
+        return
     }
-    let init_cap: u64 = if limit < 64 { limit } else { 64 }
-    let buf = std.bytes.Bytes.with_capacity(init_cap)
+    stack.clear()
+    tmp_ch.clear()
     let pnd: SpanNode = sdom.nodes[parent_idx]
-    let stack: Vec<u64> = Vec.with_capacity(16)
-    let tmp_ch: Vec<u64> = []
     let visited: u64 = 0
     let scanned: u64 = 0
     let ch: u64 = span_first_child(pnd)
-    while ch != 0 && ch < n && buf.len() < limit && visited < 64 && scanned < 256 {
+    while ch != 0 && ch < n && out.len() < limit && visited < 64 && scanned < 256 {
         scanned += 1
         if (flags[ch] & (F_RAW_SKIP | F_IS_BTN)) == F_IS_BTN {
             stack.push(ch)
-            while stack.len() > 0 && buf.len() < limit && visited < 64 && scanned < 256 {
+            while stack.len() > 0 && out.len() < limit && visited < 64 && scanned < 256 {
                 let cur: u64 = stack.pop() catch { NotFound => break }
                 if cur >= n || (flags[cur] & F_RAW_SKIP) != 0u16 {
                     continue
@@ -3033,8 +3619,8 @@ priv fn collect_direct_btn_text_bounded_lower(raw: str, sdom: SpanDom, flags: [u
                 if nd.kind == .Text {
                     let txt: view str = span_text_view(raw, sdom, nd)
                     if !txt.is_empty() {
-                        push_str_lower_ascii(mut buf, txt)
-                        buf.push_byte(' ')
+                        push_str_lower_ascii(mut out, txt)
+                        out.push_byte(' ')
                     }
                 } else if nd.kind == .Element {
                     let first_gc: u64 = 0
@@ -3066,29 +3652,28 @@ priv fn collect_direct_btn_text_bounded_lower(raw: str, sdom: SpanDom, flags: [u
         }
         ch = sdom.nodes[ch].next_sibling.to_u64()
     }
-    std.bytes.Bytes.into_str(move buf) catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
 }
 
-/// Detect whether lowercase text contains a short currency price token ($12, €12, £12, ¥12).
-priv fn has_price_token(s: str) -> bool {
-    let n: u64 = s.len()
+/// Detect whether lowercased bytes contain a short currency price token ($12, €12, £12, ¥12).
+priv fn bytes_has_price_token(bs: [u8]) -> bool {
+    let n: u64 = bs.len()
     let i: u64 = 0
     while i < n {
-        let b: u8 = s.byte(i)
+        let b: u8 = bs[i]
         let sym_end: u64 = 0
         if b == '$' {
             sym_end = i + 1
-        } else if b == 0xC2u8 && i + 1 < n && (s.byte(i + 1) == 0xA3u8 || s.byte(i + 1) == 0xA5u8) {
+        } else if b == 0xC2u8 && i + 1 < n && (bs[i + 1] == 0xA3u8 || bs[i + 1] == 0xA5u8) {
             sym_end = i + 2
-        } else if b == 0xE2u8 && i + 2 < n && s.byte(i + 1) == 0x82u8 && s.byte(i + 2) == 0xACu8 {
+        } else if b == 0xE2u8 && i + 2 < n && bs[i + 1] == 0x82u8 && bs[i + 2] == 0xACu8 {
             sym_end = i + 3
         }
         if sym_end > 0 {
             let j: u64 = sym_end
-            if j < n && s.byte(j) == ' ' {
+            if j < n && bs[j] == ' ' {
                 j += 1
             }
-            if j < n && s.byte(j) >= '0' && s.byte(j) <= '9' {
+            if j < n && bs[j] >= '0' && bs[j] <= '9' {
                 return true
             }
         }
@@ -3208,11 +3793,40 @@ priv fn is_whitespace_only(s: str) -> bool {
     true
 }
 
-/// Vectorized substring pre-filter for `"html"`, `"<ul>"`, or `"blockquote"` in a text slice.
+/// Single-pass byte pre-filter for `"HTML"`, `"html"`, `"Html"`, `"<ul>"`, `"<UL>"`, or `"blockquote"`.
 priv fn ascii_contains_html_or_ul(s: str) -> bool {
-    s.len() >= 4
-        && (s.contains("HTML") || s.contains("html") || s.contains("Html")
-            || s.contains("<ul>") || s.contains("<UL>") || s.contains("blockquote"))
+    let n: u64 = s.len()
+    if n < 4 {
+        return false
+    }
+    let bs: [u8] = s
+    let i: u64 = 0
+    while i + 4 <= n {
+        let b: u8 = bs[i]
+        if b == 'h' {
+            if bs[i + 1] == 't' && bs[i + 2] == 'm' && bs[i + 3] == 'l' {
+                return true
+            }
+        } else if b == 'H' {
+            if (bs[i + 1] == 'T' && bs[i + 2] == 'M' && bs[i + 3] == 'L')
+                || (bs[i + 1] == 't' && bs[i + 2] == 'm' && bs[i + 3] == 'l')
+            {
+                return true
+            }
+        } else if b == '<' {
+            if (bs[i + 1] == 'u' && bs[i + 2] == 'l' && bs[i + 3] == '>')
+                || (bs[i + 1] == 'U' && bs[i + 2] == 'L' && bs[i + 3] == '>')
+            {
+                return true
+            }
+        } else if b == 'b' {
+            if bytes_match_at(bs, i, n, "blockquote") {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
 }
 
 /// Zero-alloc pre-filter checking whether a `<p>` node has a direct text child
@@ -3403,11 +4017,32 @@ priv fn node_has_guillemet_cue(raw: str, sdom: SpanDom, keep: [bool], idx: u64) 
     false
 }
 
+/// Single-pass byte pre-filter for FeedBurner / email subscription cues.
 priv fn text_may_be_feedburner(s: str) -> bool {
-    s.len() >= 5
-        && (s.contains("FeedBurner") || s.contains("feedburner")
-            || s.contains("Feedburner")
-            || s.contains("Email") || s.contains("email"))
+    let n: u64 = s.len()
+    if n < 5 {
+        return false
+    }
+    let bs: [u8] = s
+    let i: u64 = 0
+    while i + 5 <= n {
+        let b: u8 = bs[i]
+        if b == 'e' || b == 'E' {
+            if bs[i + 1] == 'm' && bs[i + 2] == 'a' && bs[i + 3] == 'i' && bs[i + 4] == 'l' {
+                return true
+            }
+        } else if b == 'f' {
+            if bytes_match_at(bs, i, n, "feedburner") {
+                return true
+            }
+        } else if b == 'F' {
+            if bytes_match_at(bs, i, n, "FeedBurner") || bytes_match_at(bs, i, n, "Feedburner") {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
 }
 
 priv fn node_may_be_feedburner(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> bool {
@@ -3536,179 +4171,575 @@ priv fn is_single_p_wrapper(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> 
     p_children == 1
 }
 
-/// Universal language-agnostic/multilingual boilerplate text cues for short non-prose boxes.
-priv fn has_strong_boilerplate_text(low: str) -> bool {
-    low.contains("we use cookies") || low.contains("uses cookies")
-        || low.contains("cookie policy") || low.contains("cookie preferences")
-        || low.contains("cookie settings") || low.contains("manage cookies")
-        || low.contains("accept cookies") || low.contains("accept all cookies")
-        || low.contains("gdpr") || low.contains("all rights reserved")
-        || low.contains("©") || low.contains("terms of service")
-        || low.contains("terms of use") || low.contains("privacy policy")
-        || low.contains("sponsored by") || low.contains("sponsored content")
-        || low.contains("promoted content") || low.contains("paid partnership")
-        || low.contains("advertisement") || low.contains("advertiser")
-        || low.contains("anzeige") || low.contains("publicité")
-        || low.contains("pubblicità") || low.contains("patrocinado")
-        || low.contains("sign in to") || low.contains("log in to")
-        || low.contains("login to") || low.contains("create an account")
-        || low.contains("want to join") || low.contains("subscribe to our")
-        || low.contains("join our newsletter") || low.contains("start free trial")
-        || low.contains("upgrade to pro") || low.contains("share link")
-        || low.contains("flag post") || low.contains("copy link")
-        || low.contains("edit on github") || low.contains("back to top")
-        || low.contains("skip to content") || low.contains("skip to main")
-        || low.contains("related articles") || low.contains("recommended reading")
-        || low.contains("you may also like") || low.contains("trending now")
-        || low.contains("você pode gostar") || low.contains("voce pode gostar")
-        || low.contains("leia também") || low.contains("leia tambem")
-        || low.contains("veja também") || low.contains("veja tambem")
-        || low.contains("te puede interesar") || low.contains("también te puede interesar")
-        || low.contains("das könnte sie auch interessieren")
-        || low.contains("potrebbe interessarti") || low.contains("leggi anche")
-        || low.contains("vous aimerez aussi") || low.contains("à lire aussi")
-        || low.contains("читайте также") || low.contains("похожие статьи")
-        || low.contains("相关阅读") || low.contains("相关文章")
-}
-
-/// Multilingual ad/sponsor/promo/legal/reply-CTA disclosure phrases for short non-heading boxes.
-priv fn has_disclosure_boilerplate_text(low: str) -> bool {
-    if has_strong_boilerplate_text(low) {
-        return true
+/// Single-pass first-byte-dispatched boilerplate text matcher over already-lowercased UTF-8 bytes.
+/// Always checks all 61 strong boilerplate cues, plus optional disclosure (`check_disc`),
+/// link (`check_link`), UI-bar (`check_ui`), and combo (`check_combo`) cue sets in one pass.
+priv fn bytes_match_text_bp(
+    bs: [u8],
+    check_disc: bool,
+    check_link: bool,
+    check_ui: bool,
+    check_combo: bool,
+) -> bool {
+    let n: u64 = bs.len()
+    if n < 2 {
+        return false
     }
-    low.contains("sponsored")
-        || low.contains("partner spotlight")
-        || low.contains("advertisement")
-        || low.contains("contenuto sponsorizzato")
-        || low.contains("pubblicita")
-        || low.contains("pubblicità")
-        || low.contains("anzeige")
-        || low.contains("werbung")
-        || low.contains("publicite")
-        || low.contains("publicité")
-        || low.contains("sponsorise")
-        || low.contains("sponsorisé")
-        || low.contains("promo code")
-        || low.contains("sign in to post")
-        || low.contains("log in to reply")
-        || low.contains("cookie")
-        || low.contains("telemetry tokens")
-        || low.contains("all rights reserved")
-        || low.contains("p.iva")
-        || low.contains("note legali")
-        || low.contains("abbonati")
-        || low.contains("area riservata")
-        || low.contains("articoli correlati")
-        || low.contains("informativa privacy")
-        || low.contains("gestione consensi")
-        || low.contains("tutti i diritti riservati")
-        || low.contains("impressum")
-        || low.contains("datenschutz")
-        || low.contains("mentions legales")
-        || low.contains("mentions légales")
-        || low.contains("politique de confidentialite")
-        || low.contains("politique de confidentialité")
-        || low.contains("politica de privacidad")
-        || low.contains("política de privacidad")
-        || low.contains("todos los derechos reservados")
-        || low.contains("accedi per")
-        || low.contains("iscriviti alla")
-        || low.contains("to read the full story")
-        || low.contains("sign up for our")
-        || low.contains("email newsletters")
-        || low.contains("personal, non-commercial use")
-        || low.contains("for reprints")
-        || low.contains("visit our affiliate")
-        || low.contains("ad choices")
-        || low.contains("all comments")
-        || low.contains("leave a reply")
-        || low.contains("leave a comment")
-        || low.contains("post a comment")
-        || low.contains("add a comment")
-        || low.contains("join the conversation")
-        || low.contains("related stories")
-        || low.contains("most popular")
-        || low.contains("most read")
-        || low.contains("more stories")
-        || low.contains("also read")
-        || low.contains("関連記事")
-        || low.contains("おすすめ記事")
-        || low.contains("人気記事")
-        || low.contains("recent articles")
-        || low.contains("top stories")
-        || low.contains("comentários")
-        || low.contains("comentarios")
-        || low.contains("commentaires")
-        || low.contains("kommentare")
-        || low.contains("отзывы")
-        || low.contains("комментарии")
-        || low.contains("more from")
-        || low.contains("you may also like")
-        || low.contains("you may use these html tags")
-        || low.contains("allowed html tags")
-        || low.contains("allowed tags:")
-        || low.contains("html tags allowed")
-        || low.contains("<ul> <ol> <li>")
-}
-
-priv fn has_combo_boilerplate_text(low: str) -> bool {
-    low.contains("cookie") || low.contains("consent")
-        || low.contains("privacy") || low.contains("datenschutz")
-        || low.contains("confidentialité") || low.contains("privacidad")
-        || low.contains("informativa") || low.contains("subscribe")
-        || low.contains("newsletter") || low.contains("sign in")
-        || low.contains("log in") || low.contains("login")
-        || low.contains("sign up") || low.contains("register")
-        || low.contains("sponsored") || low.contains("promoted")
-        || low.contains("trial") || low.contains("upgrade")
-}
-
-priv fn has_btn_boilerplate_text(low: str, btn_low: str) -> bool {
-    if has_disclosure_boilerplate_text(low) || has_combo_boilerplate_text(low) {
-        return true
+    let i: u64 = 0
+    while i + 2 <= n {
+        let b: u8 = bs[i]
+        let b1: u8 = bs[i + 1]
+        match b {
+            '<' => {
+                if check_disc && b1 == 'u' && bytes_match_at(bs, i, n, "<ul> <ol> <li>") {
+                    return true
+                }
+            },
+            'a' => {
+                if b1 == 'c' {
+                    if bytes_match_at(bs, i, n, "accept cookies")
+                        || bytes_match_at(bs, i, n, "accept all cookies")
+                        || (check_disc && bytes_match_at(bs, i, n, "accedi per"))
+                    {
+                        return true
+                    }
+                } else if b1 == 'l' {
+                    if bytes_match_at(bs, i, n, "all rights reserved")
+                        || (check_disc
+                            && (bytes_match_at(bs, i, n, "all comments")
+                                || bytes_match_at(bs, i, n, "also read")
+                                || bytes_match_at(bs, i, n, "allowed html tags")
+                                || bytes_match_at(bs, i, n, "allowed tags:")))
+                    {
+                        return true
+                    }
+                } else if b1 == 'd' {
+                    if bytes_match_at(bs, i, n, "advertisement")
+                        || bytes_match_at(bs, i, n, "advertiser")
+                        || (check_disc
+                            && (bytes_match_at(bs, i, n, "ad choices")
+                                || bytes_match_at(bs, i, n, "add a comment")))
+                    {
+                        return true
+                    }
+                } else if b1 == 'n' {
+                    if bytes_match_at(bs, i, n, "anzeige") {
+                        return true
+                    }
+                } else if check_disc {
+                    if (b1 == 'b' && bytes_match_at(bs, i, n, "abbonati"))
+                        || (b1 == 'r'
+                            && (bytes_match_at(bs, i, n, "area riservata")
+                                || bytes_match_at(bs, i, n, "articoli correlati")))
+                    {
+                        return true
+                    }
+                }
+            },
+            'b' => {
+                if (b1 == 'a' && bytes_match_at(bs, i, n, "back to top"))
+                    || (check_ui && b1 == 'o' && bytes_match_at(bs, i, n, "bookmark"))
+                {
+                    return true
+                }
+            },
+            'c' => {
+                if b1 == 'o' {
+                    if bytes_match_at(bs, i, n, "cookie policy")
+                        || bytes_match_at(bs, i, n, "cookie preferences")
+                        || bytes_match_at(bs, i, n, "cookie settings")
+                        || bytes_match_at(bs, i, n, "copy link")
+                        || ((check_disc || check_ui || check_combo) && bytes_match_at(bs, i, n, "cookie"))
+                        || (check_disc
+                            && (bytes_match_at(bs, i, n, "contenuto sponsorizzato")
+                                || bytes_match_at(bs, i, n, "comentários")
+                                || bytes_match_at(bs, i, n, "comentarios")
+                                || bytes_match_at(bs, i, n, "commentaires")))
+                        || (check_combo
+                            && (bytes_match_at(bs, i, n, "consent")
+                                || bytes_match_at(bs, i, n, "confidentialité")))
+                    {
+                        return true
+                    }
+                } else if b1 == 'r' {
+                    if bytes_match_at(bs, i, n, "create an account") {
+                        return true
+                    }
+                }
+            },
+            'd' => {
+                if b1 == 'a' {
+                    if bytes_match_at(bs, i, n, "das könnte sie auch interessieren")
+                        || ((check_disc || check_combo) && bytes_match_at(bs, i, n, "datenschutz"))
+                    {
+                        return true
+                    }
+                } else if check_ui && b1 == 'o' && bytes_match_at(bs, i, n, "downvote") {
+                    return true
+                }
+            },
+            'e' => {
+                if b1 == 'd' {
+                    if bytes_match_at(bs, i, n, "edit on github")
+                        || (check_link && bytes_match_at(bs, i, n, "edit this page"))
+                        || (check_ui && bytes_match_at(bs, i, n, "edit page"))
+                    {
+                        return true
+                    }
+                } else if check_disc && b1 == 'm' && bytes_match_at(bs, i, n, "email newsletters") {
+                    return true
+                }
+            },
+            'f' => {
+                if (b1 == 'l' && bytes_match_at(bs, i, n, "flag post"))
+                    || (check_disc && b1 == 'o' && bytes_match_at(bs, i, n, "for reprints"))
+                {
+                    return true
+                }
+            },
+            'g' => {
+                if (b1 == 'd' && bytes_match_at(bs, i, n, "gdpr"))
+                    || (check_disc && b1 == 'e' && bytes_match_at(bs, i, n, "gestione consensi"))
+                    || (check_link && b1 == 'e' && bytes_match_at(bs, i, n, "get started"))
+                {
+                    return true
+                }
+            },
+            'h' => {
+                if check_disc && b1 == 't' && bytes_match_at(bs, i, n, "html tags allowed") {
+                    return true
+                }
+            },
+            'i' => {
+                if b1 == 'n' {
+                    if (check_disc && bytes_match_at(bs, i, n, "informativa privacy"))
+                        || (check_combo && bytes_match_at(bs, i, n, "informativa"))
+                    {
+                        return true
+                    }
+                } else if check_disc {
+                    if (b1 == 'm' && bytes_match_at(bs, i, n, "impressum"))
+                        || (b1 == 's' && bytes_match_at(bs, i, n, "iscriviti alla"))
+                    {
+                        return true
+                    }
+                }
+            },
+            'j' => {
+                if b1 == 'o' {
+                    if bytes_match_at(bs, i, n, "join our newsletter")
+                        || (check_disc && bytes_match_at(bs, i, n, "join the conversation"))
+                    {
+                        return true
+                    }
+                }
+            },
+            'k' => {
+                if check_disc && b1 == 'o' && bytes_match_at(bs, i, n, "kommentare") {
+                    return true
+                }
+            },
+            'l' => {
+                if b1 == 'o' {
+                    if bytes_match_at(bs, i, n, "log in to")
+                        || bytes_match_at(bs, i, n, "login to")
+                        || (check_disc && bytes_match_at(bs, i, n, "log in to reply"))
+                        || ((check_link || check_ui || check_combo) && bytes_match_at(bs, i, n, "log in"))
+                        || (check_combo && bytes_match_at(bs, i, n, "login"))
+                    {
+                        return true
+                    }
+                } else if b1 == 'e' {
+                    if bytes_match_at(bs, i, n, "leia também")
+                        || bytes_match_at(bs, i, n, "leia tambem")
+                        || bytes_match_at(bs, i, n, "leggi anche")
+                        || (check_disc
+                            && (bytes_match_at(bs, i, n, "leave a reply")
+                                || bytes_match_at(bs, i, n, "leave a comment")))
+                        || (check_link && bytes_match_at(bs, i, n, "learn more"))
+                    {
+                        return true
+                    }
+                }
+            },
+            'm' => {
+                if b1 == 'a' {
+                    if bytes_match_at(bs, i, n, "manage cookies") {
+                        return true
+                    }
+                } else if check_disc {
+                    if (b1 == 'e'
+                            && (bytes_match_at(bs, i, n, "mentions legales")
+                                || bytes_match_at(bs, i, n, "mentions légales")))
+                        || (b1 == 'o'
+                            && (bytes_match_at(bs, i, n, "most popular")
+                                || bytes_match_at(bs, i, n, "most read")
+                                || bytes_match_at(bs, i, n, "more stories")
+                                || bytes_match_at(bs, i, n, "more from")))
+                    {
+                        return true
+                    }
+                }
+            },
+            'n' => {
+                if (check_disc && b1 == 'o' && bytes_match_at(bs, i, n, "note legali"))
+                    || (check_link && b1 == 'e' && bytes_match_at(bs, i, n, "next post"))
+                    || (check_combo && b1 == 'e' && bytes_match_at(bs, i, n, "newsletter"))
+                {
+                    return true
+                }
+            },
+            'p' => {
+                if b1 == 'r' {
+                    if bytes_match_at(bs, i, n, "privacy policy")
+                        || bytes_match_at(bs, i, n, "promoted content")
+                        || (check_disc && bytes_match_at(bs, i, n, "promo code"))
+                        || (check_link && bytes_match_at(bs, i, n, "previous post"))
+                        || ((check_ui || check_combo) && bytes_match_at(bs, i, n, "promoted"))
+                        || (check_combo
+                            && (bytes_match_at(bs, i, n, "privacy")
+                                || bytes_match_at(bs, i, n, "privacidad")))
+                    {
+                        return true
+                    }
+                } else if b1 == 'a' {
+                    if bytes_match_at(bs, i, n, "paid partnership")
+                        || bytes_match_at(bs, i, n, "patrocinado")
+                        || (check_disc && bytes_match_at(bs, i, n, "partner spotlight"))
+                        || (check_link && bytes_match_at(bs, i, n, "paid partner"))
+                    {
+                        return true
+                    }
+                } else if b1 == 'u' {
+                    if bytes_match_at(bs, i, n, "publicité")
+                        || bytes_match_at(bs, i, n, "pubblicità")
+                        || (check_disc
+                            && (bytes_match_at(bs, i, n, "pubblicita")
+                                || bytes_match_at(bs, i, n, "publicite")))
+                    {
+                        return true
+                    }
+                } else if b1 == 'o' {
+                    if bytes_match_at(bs, i, n, "potrebbe interessarti")
+                        || (check_disc
+                            && (bytes_match_at(bs, i, n, "politique de confidentialite")
+                                || bytes_match_at(bs, i, n, "politique de confidentialité")
+                                || bytes_match_at(bs, i, n, "politica de privacidad")
+                                || bytes_match_at(bs, i, n, "política de privacidad")
+                                || bytes_match_at(bs, i, n, "post a comment")))
+                    {
+                        return true
+                    }
+                } else if b1 == 'e' {
+                    if (check_disc && bytes_match_at(bs, i, n, "personal, non-commercial use"))
+                        || (check_ui && bytes_match_at(bs, i, n, "permalink"))
+                    {
+                        return true
+                    }
+                } else if check_disc && b1 == '.' && bytes_match_at(bs, i, n, "p.iva") {
+                    return true
+                }
+            },
+            'r' => {
+                if b1 == 'e' {
+                    if bytes_match_at(bs, i, n, "related articles")
+                        || bytes_match_at(bs, i, n, "recommended reading")
+                        || (check_disc
+                            && (bytes_match_at(bs, i, n, "related stories")
+                                || bytes_match_at(bs, i, n, "recent articles")))
+                        || (check_link && bytes_match_at(bs, i, n, "read more"))
+                        || (check_ui && bytes_match_at(bs, i, n, "report post"))
+                        || (check_combo && bytes_match_at(bs, i, n, "register"))
+                    {
+                        return true
+                    }
+                }
+            },
+            's' => {
+                if b1 == 'p' {
+                    if bytes_match_at(bs, i, n, "sponsored by")
+                        || bytes_match_at(bs, i, n, "sponsored content")
+                        || ((check_disc || check_link || check_ui || check_combo)
+                            && bytes_match_at(bs, i, n, "sponsored"))
+                        || (check_disc
+                            && (bytes_match_at(bs, i, n, "sponsorise")
+                                || bytes_match_at(bs, i, n, "sponsorisé")))
+                    {
+                        return true
+                    }
+                } else if b1 == 'i' {
+                    if bytes_match_at(bs, i, n, "sign in to")
+                        || (check_disc
+                            && (bytes_match_at(bs, i, n, "sign in to post")
+                                || bytes_match_at(bs, i, n, "sign up for our")))
+                        || ((check_link || check_ui || check_combo) && bytes_match_at(bs, i, n, "sign in"))
+                        || ((check_link || check_combo) && bytes_match_at(bs, i, n, "sign up"))
+                    {
+                        return true
+                    }
+                } else if b1 == 'u' {
+                    if bytes_match_at(bs, i, n, "subscribe to our")
+                        || (check_link && bytes_match_at(bs, i, n, "subscribe to"))
+                        || ((check_ui || check_combo) && bytes_match_at(bs, i, n, "subscribe"))
+                    {
+                        return true
+                    }
+                } else if b1 == 'h' {
+                    if bytes_match_at(bs, i, n, "share link")
+                        || (check_ui
+                            && (bytes_match_at(bs, i, n, "share post")
+                                || bytes_match_at(bs, i, n, "share this")))
+                    {
+                        return true
+                    }
+                } else if b1 == 'k' {
+                    if bytes_match_at(bs, i, n, "skip to content")
+                        || bytes_match_at(bs, i, n, "skip to main")
+                    {
+                        return true
+                    }
+                } else if b1 == 't' {
+                    if bytes_match_at(bs, i, n, "start free trial") {
+                        return true
+                    }
+                } else if check_link && b1 == 'e' && bytes_match_at(bs, i, n, "see all") {
+                    return true
+                }
+            },
+            't' => {
+                if b1 == 'e' {
+                    if bytes_match_at(bs, i, n, "terms of service")
+                        || bytes_match_at(bs, i, n, "terms of use")
+                        || bytes_match_at(bs, i, n, "te puede interesar")
+                        || (check_disc && bytes_match_at(bs, i, n, "telemetry tokens"))
+                    {
+                        return true
+                    }
+                } else if b1 == 'r' {
+                    if bytes_match_at(bs, i, n, "trending now")
+                        || (check_combo && bytes_match_at(bs, i, n, "trial"))
+                    {
+                        return true
+                    }
+                } else if b1 == 'a' {
+                    if bytes_match_at(bs, i, n, "también te puede interesar") {
+                        return true
+                    }
+                } else if check_disc {
+                    if (b1 == 'u' && bytes_match_at(bs, i, n, "tutti i diritti riservati"))
+                        || (b1 == 'o'
+                            && (bytes_match_at(bs, i, n, "todos los derechos reservados")
+                                || bytes_match_at(bs, i, n, "to read the full story")
+                                || bytes_match_at(bs, i, n, "top stories")))
+                    {
+                        return true
+                    }
+                }
+            },
+            'u' => {
+                if (b1 == 's' && bytes_match_at(bs, i, n, "uses cookies"))
+                    || (b1 == 'p'
+                        && (bytes_match_at(bs, i, n, "upgrade to pro")
+                            || (check_ui && bytes_match_at(bs, i, n, "upvote"))
+                            || (check_combo && bytes_match_at(bs, i, n, "upgrade"))))
+                    || (check_link && b1 == 'n' && bytes_match_at(bs, i, n, "unsubscribe"))
+                {
+                    return true
+                }
+            },
+            'v' => {
+                if b1 == 'o' {
+                    if bytes_match_at(bs, i, n, "você pode gostar")
+                        || bytes_match_at(bs, i, n, "voce pode gostar")
+                        || bytes_match_at(bs, i, n, "vous aimerez aussi")
+                    {
+                        return true
+                    }
+                } else if b1 == 'e' {
+                    if bytes_match_at(bs, i, n, "veja também")
+                        || bytes_match_at(bs, i, n, "veja tambem")
+                    {
+                        return true
+                    }
+                } else if b1 == 'i' {
+                    if (check_disc && bytes_match_at(bs, i, n, "visit our affiliate"))
+                        || (check_link && bytes_match_at(bs, i, n, "view all"))
+                    {
+                        return true
+                    }
+                }
+            },
+            'w' => {
+                if (b1 == 'e'
+                        && (bytes_match_at(bs, i, n, "we use cookies")
+                            || (check_disc && bytes_match_at(bs, i, n, "werbung"))))
+                    || (b1 == 'a' && bytes_match_at(bs, i, n, "want to join"))
+                {
+                    return true
+                }
+            },
+            'y' => {
+                if b1 == 'o' {
+                    if bytes_match_at(bs, i, n, "you may also like")
+                        || (check_disc && bytes_match_at(bs, i, n, "you may use these html tags"))
+                    {
+                        return true
+                    }
+                }
+            },
+            0xC2u8 => {
+                if bytes_match_at(bs, i, n, "©") {
+                    return true
+                }
+            },
+            0xC3u8 => {
+                if bytes_match_at(bs, i, n, "à lire aussi") {
+                    return true
+                }
+            },
+            0xD0u8 => {
+                if bytes_match_at(bs, i, n, "похожие статьи")
+                    || (check_disc
+                        && (bytes_match_at(bs, i, n, "отзывы")
+                            || bytes_match_at(bs, i, n, "комментарии")))
+                {
+                    return true
+                }
+            },
+            0xD1u8 => {
+                if bytes_match_at(bs, i, n, "читайте также") {
+                    return true
+                }
+            },
+            0xE3u8 => {
+                if check_disc && bytes_match_at(bs, i, n, "おすすめ記事") {
+                    return true
+                }
+            },
+            0xE4u8 => {
+                if check_disc && bytes_match_at(bs, i, n, "人気記事") {
+                    return true
+                }
+            },
+            0xE7u8 => {
+                if bytes_match_at(bs, i, n, "相关阅读")
+                    || bytes_match_at(bs, i, n, "相关文章")
+                {
+                    return true
+                }
+            },
+            0xE9u8 => {
+                if check_disc && bytes_match_at(bs, i, n, "関連記事") {
+                    return true
+                }
+            },
+            _ => {},
+        }
+        i += 1
     }
-    btn_low.contains("accept") || btn_low.contains("reject")
-        || btn_low.contains("decline") || btn_low.contains("agree")
-        || btn_low.contains("allow") || btn_low.contains("dismiss")
-        || btn_low.contains("got it") || btn_low.contains("accetta")
-        || btn_low.contains("akzeptieren") || btn_low.contains("accepter")
-        || btn_low.contains("aceptar") || btn_low.contains("subscribe")
-        || btn_low.contains("sign in") || btn_low.contains("log in")
-        || btn_low.contains("sign up") || btn_low.contains("reply")
-        || btn_low.contains("share") || btn_low.contains("flag")
-        || btn_low.contains("upvote") || btn_low.contains("downvote")
-        || btn_low.contains("bookmark") || btn_low.contains("follow")
-        || btn_low.contains("learn more") || btn_low.contains("get started")
-        || btn_low.contains("upgrade") || btn_low.contains("claim")
+    false
 }
 
-priv fn has_link_boilerplate_text(low: str) -> bool {
-    if has_strong_boilerplate_text(low) {
-        return true
+/// Single-pass button CTA matcher for ecommerce price-box exclusion (`subscribe`/`sign up`/`upgrade`/`claim`).
+priv fn bytes_btn_is_cta_promo(bs: [u8]) -> bool {
+    let n: u64 = bs.len()
+    let i: u64 = 0
+    while i + 5 <= n {
+        let b: u8 = bs[i]
+        if b == 's' {
+            if bytes_match_at(bs, i, n, "subscribe") || bytes_match_at(bs, i, n, "sign up") {
+                return true
+            }
+        } else if b == 'u' {
+            if bytes_match_at(bs, i, n, "upgrade") {
+                return true
+            }
+        } else if b == 'c' {
+            if bytes_match_at(bs, i, n, "claim") {
+                return true
+            }
+        }
+        i += 1
     }
-    low.contains("learn more") || low.contains("read more")
-        || low.contains("get started") || low.contains("sign in")
-        || low.contains("log in") || low.contains("sign up")
-        || low.contains("subscribe to") || low.contains("sponsored")
-        || low.contains("paid partner") || low.contains("view all")
-        || low.contains("see all") || low.contains("next post")
-        || low.contains("previous post") || low.contains("edit this page")
-        || low.contains("unsubscribe")
+    false
 }
 
-priv fn has_ui_bar_text(low: str) -> bool {
-    if has_strong_boilerplate_text(low) {
-        return true
+/// Single-pass button action-label matcher (26 multilingual consent/CTA/UI button tokens).
+priv fn bytes_has_btn_action(bs: [u8]) -> bool {
+    let n: u64 = bs.len()
+    let i: u64 = 0
+    while i + 4 <= n {
+        let b: u8 = bs[i]
+        match b {
+            'a' => {
+                if bytes_match_at(bs, i, n, "accept")
+                    || bytes_match_at(bs, i, n, "agree")
+                    || bytes_match_at(bs, i, n, "allow")
+                    || bytes_match_at(bs, i, n, "accetta")
+                    || bytes_match_at(bs, i, n, "akzeptieren")
+                    || bytes_match_at(bs, i, n, "accepter")
+                    || bytes_match_at(bs, i, n, "aceptar")
+                {
+                    return true
+                }
+            },
+            'b' => {
+                if bytes_match_at(bs, i, n, "bookmark") {
+                    return true
+                }
+            },
+            'c' => {
+                if bytes_match_at(bs, i, n, "claim") {
+                    return true
+                }
+            },
+            'd' => {
+                if bytes_match_at(bs, i, n, "decline")
+                    || bytes_match_at(bs, i, n, "dismiss")
+                    || bytes_match_at(bs, i, n, "downvote")
+                {
+                    return true
+                }
+            },
+            'f' => {
+                if bytes_match_at(bs, i, n, "flag") || bytes_match_at(bs, i, n, "follow") {
+                    return true
+                }
+            },
+            'g' => {
+                if bytes_match_at(bs, i, n, "got it") || bytes_match_at(bs, i, n, "get started") {
+                    return true
+                }
+            },
+            'l' => {
+                if bytes_match_at(bs, i, n, "log in") || bytes_match_at(bs, i, n, "learn more") {
+                    return true
+                }
+            },
+            'r' => {
+                if bytes_match_at(bs, i, n, "reject") || bytes_match_at(bs, i, n, "reply") {
+                    return true
+                }
+            },
+            's' => {
+                if bytes_match_at(bs, i, n, "subscribe")
+                    || bytes_match_at(bs, i, n, "sign in")
+                    || bytes_match_at(bs, i, n, "sign up")
+                    || bytes_match_at(bs, i, n, "share")
+                {
+                    return true
+                }
+            },
+            'u' => {
+                if bytes_match_at(bs, i, n, "upvote") || bytes_match_at(bs, i, n, "upgrade") {
+                    return true
+                }
+            },
+            _ => {},
+        }
+        i += 1
     }
-    low.contains("share link") || low.contains("share post")
-        || low.contains("share this") || low.contains("flag post")
-        || low.contains("report post") || low.contains("upvote")
-        || low.contains("downvote") || low.contains("bookmark")
-        || low.contains("permalink") || low.contains("copy link")
-        || low.contains("edit page") || low.contains("sign in")
-        || low.contains("log in") || low.contains("subscribe")
-        || low.contains("sponsored") || low.contains("promoted")
-        || low.contains("cookie") || low.contains("advertisement")
+    false
 }
 
 priv fn node_prose_score(
@@ -4023,12 +5054,53 @@ priv fn density_multiplier(dens: f64) -> f64 {
     }
 }
 
-priv fn is_leading_meta_credit_text(low: str) -> bool {
-    low.contains("published:") || low.contains("updated:")
-        || low.contains("published ") || low.contains("image via ")
-        || low.contains("getty images") || low.contains("associated press)")
-        || low.contains("reuters)") || low.contains("afp)")
-        || low.contains("shutterstock")
+/// Single-pass first-byte-dispatched leading metadata/credit text matcher.
+priv fn bytes_is_leading_meta_credit_text(bs: [u8]) -> bool {
+    let n: u64 = bs.len()
+    let i: u64 = 0
+    while i + 4 <= n {
+        let b: u8 = bs[i]
+        match b {
+            'a' => {
+                if bytes_match_at(bs, i, n, "associated press)") || bytes_match_at(bs, i, n, "afp)") {
+                    return true
+                }
+            },
+            'g' => {
+                if bytes_match_at(bs, i, n, "getty images") {
+                    return true
+                }
+            },
+            'i' => {
+                if bytes_match_at(bs, i, n, "image via ") {
+                    return true
+                }
+            },
+            'p' => {
+                if bytes_match_at(bs, i, n, "published:") || bytes_match_at(bs, i, n, "published ") {
+                    return true
+                }
+            },
+            'r' => {
+                if bytes_match_at(bs, i, n, "reuters)") {
+                    return true
+                }
+            },
+            's' => {
+                if bytes_match_at(bs, i, n, "shutterstock") {
+                    return true
+                }
+            },
+            'u' => {
+                if bytes_match_at(bs, i, n, "updated:") {
+                    return true
+                }
+            },
+            _ => {},
+        }
+        i += 1
+    }
+    false
 }
 
 priv fn str_ends_with(s: str, suffix: str) -> bool {
@@ -4170,24 +5242,75 @@ priv fn is_tail_cutoff_marker(low_t: str, p_c: u64) -> bool {
     false
 }
 
-priv fn is_trailing_blurb_text(low_t: str) -> bool {
-    low_t.contains("may be reached at")
-        || low_t.contains("follow her on twitter")
-        || low_t.contains("follow him on twitter")
-        || low_t.contains("follow us on")
-        || low_t.contains("subscribe to ")
-        || low_t.contains("in your inbox")
-        || low_t.contains("get our weekly")
-        || low_t.contains("sign up for our")
-        || low_t.contains("sign up for the")
-        || low_t.contains("newsletter")
-        || low_t.contains("comments are closed")
-        || low_t.contains("leave a comment")
-        || low_t.contains("leave a reply")
-        || low_t.contains("all rights reserved")
-        || low_t.contains("for reprints")
-        || low_t.contains("personal, non-commercial use")
-        || low_t.contains("ad choices")
+/// Single-pass first-byte-dispatched trailing boilerplate blurb matcher (all 17 phrases).
+priv fn bytes_is_trailing_blurb(bs: [u8]) -> bool {
+    let n: u64 = bs.len()
+    let i: u64 = 0
+    while i + 10 <= n {
+        let b: u8 = bs[i]
+        match b {
+            'a' => {
+                if bytes_match_at(bs, i, n, "all rights reserved") || bytes_match_at(bs, i, n, "ad choices") {
+                    return true
+                }
+            },
+            'c' => {
+                if bytes_match_at(bs, i, n, "comments are closed") {
+                    return true
+                }
+            },
+            'f' => {
+                if bytes_match_at(bs, i, n, "follow her on twitter")
+                    || bytes_match_at(bs, i, n, "follow him on twitter")
+                    || bytes_match_at(bs, i, n, "follow us on")
+                    || bytes_match_at(bs, i, n, "for reprints")
+                {
+                    return true
+                }
+            },
+            'g' => {
+                if bytes_match_at(bs, i, n, "get our weekly") {
+                    return true
+                }
+            },
+            'i' => {
+                if bytes_match_at(bs, i, n, "in your inbox") {
+                    return true
+                }
+            },
+            'l' => {
+                if bytes_match_at(bs, i, n, "leave a comment") || bytes_match_at(bs, i, n, "leave a reply") {
+                    return true
+                }
+            },
+            'm' => {
+                if bytes_match_at(bs, i, n, "may be reached at") {
+                    return true
+                }
+            },
+            'n' => {
+                if bytes_match_at(bs, i, n, "newsletter") {
+                    return true
+                }
+            },
+            'p' => {
+                if bytes_match_at(bs, i, n, "personal, non-commercial use") {
+                    return true
+                }
+            },
+            's' => {
+                if bytes_match_at(bs, i, n, "subscribe to ")
+                    || bytes_match_at(bs, i, n, "sign up for our")
+                    || bytes_match_at(bs, i, n, "sign up for the")
+                {
+                    return true
+                }
+            },
+            _ => {},
+        }
+        i += 1
+    }
+    false
 }
 
 /// Compute a compact structural tag signature for a surviving child element:
@@ -4594,6 +5717,9 @@ priv fn run_link_hub_fallback(
     }
 
     // Single pass: prune obvious non-content chrome from hub_keep
+    let txt_buf = std.bytes.Bytes.with_capacity(256)
+    let dfs_stack: Vec<u64> = Vec.with_capacity(16)
+    let dfs_tmp: Vec<u64> = Vec.with_capacity(16)
     let half_raw: u64 = raw_body_chars / 2
     let p1: u64 = 0
     while p1 < n {
@@ -4612,11 +5738,12 @@ priv fn run_link_hub_fallback(
                 } else if nd.tag_id == TAG_HEADER && (hh1 == 0u16 || hc < 160) {
                     prune_hub = true
                 } else if hh1 == 0u16 && hc > 0 && hc < 180 && is_hub_small_text_tag(nd.tag_id, nd.tag_flags) {
-                    let low_txt: str = collect_node_text_bounded_u32_lower(raw, sdom, hub_keep, hub_chars, p1, 240)
-                    if has_strong_boilerplate_text(low_txt)
-                        || has_disclosure_boilerplate_text(low_txt)
-                        || has_ui_bar_text(low_txt)
-                        || (low_txt.contains("guidelines") && low_txt.contains("faq"))
+                    collect_node_text_bounded_u32_lower_into(
+                        raw, sdom, hub_keep, hub_chars, p1, 240, mut txt_buf, mut dfs_stack, mut dfs_tmp,
+                    )
+                    let tb: [u8] = txt_buf.view_of()
+                    if bytes_match_text_bp(tb, true, false, true, false)
+                        || (bytes_contains_exact(tb, "guidelines") && bytes_contains_exact(tb, "faq"))
                     {
                         prune_hub = true
                     }
@@ -6313,6 +7440,10 @@ priv fn run_pass2_bottom_up(
     let n: u64 = sdom.nodes.len()
     let cmp_pruned_chars: u64 = 0
     let any_pruned_p2: bool = false
+    let txt_buf = std.bytes.Bytes.with_capacity(256)
+    let btn_buf = std.bytes.Bytes.with_capacity(128)
+    let dfs_stack: Vec<u64> = Vec.with_capacity(16)
+    let dfs_tmp: Vec<u64> = Vec.with_capacity(16)
 
     let i2: u64 = n
     while i2 > 0 {
@@ -6574,6 +7705,7 @@ priv fn run_pass2_bottom_up(
         if protect_ref_list {
             out_f2 = out_f2 | F_REF_LIST
         }
+        let pos_art_state: u8 = 0u8
         let should_prune: bool = false
         if !protect_semantic && (tf & TF_CONTAINER) != 0u16 {
             if tid == TAG_TABLE {
@@ -6660,8 +7792,10 @@ priv fn run_pass2_bottom_up(
                             if direct_btnc >= 2u16 && non_link < 60u32 {
                                 should_prune = true
                             } else if hc == 0u16 && punc == 0u32 && tc < 80u32 {
-                                let low_txt: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, i2, 100)
-                                if has_ui_bar_text(low_txt) {
+                                collect_node_text_bounded_into(
+                                    raw, sdom, keep, stats, i2, 100, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
+                                )
+                                if bytes_match_text_bp(txt_buf.view_of(), false, false, true, false) {
                                     should_prune = true
                                 }
                             }
@@ -6672,22 +7806,29 @@ priv fn run_pass2_bottom_up(
                             should_prune = true
                         } else if direct_btnc >= 1u16 && pc == 0u16 {
                             // Action bars, toolbars, pagination button rows; protect ecommerce price boxes
-                            let low_txt: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, i2, 240)
-                            let btn_txt: str = collect_direct_btn_text_bounded_lower(raw, sdom, flags, i2, 120)
-                            let keep_price: bool = has_price_token(low_txt)
-                                && !has_disclosure_boilerplate_text(low_txt)
-                                && !has_combo_boilerplate_text(low_txt)
-                                && !btn_txt.contains("subscribe")
-                                && !btn_txt.contains("sign up")
-                                && !btn_txt.contains("upgrade")
-                                && !btn_txt.contains("claim")
+                            collect_node_text_bounded_into(
+                                raw, sdom, keep, stats, i2, 240, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
+                            )
+                            collect_direct_btn_text_bounded_lower_into(
+                                raw, sdom, flags, i2, 120, mut btn_buf, mut dfs_stack, mut dfs_tmp,
+                            )
+                            let tb: [u8] = txt_buf.view_of()
+                            let keep_price: bool = bytes_has_price_token(tb)
+                                && !bytes_match_text_bp(tb, true, false, false, true)
+                                && !bytes_btn_is_cta_promo(btn_buf.view_of())
                             if !keep_price {
                                 should_prune = true
                             }
                         } else if direct_btnc >= 1u16 {
-                            let low_txt: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, i2, 240)
-                            let btn_txt: str = collect_direct_btn_text_bounded_lower(raw, sdom, flags, i2, 120)
-                            if has_btn_boilerplate_text(low_txt, btn_txt) {
+                            collect_node_text_bounded_into(
+                                raw, sdom, keep, stats, i2, 240, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
+                            )
+                            collect_direct_btn_text_bounded_lower_into(
+                                raw, sdom, flags, i2, 120, mut btn_buf, mut dfs_stack, mut dfs_tmp,
+                            )
+                            if bytes_match_text_bp(txt_buf.view_of(), true, false, false, true)
+                                || bytes_has_btn_action(btn_buf.view_of())
+                            {
                                 should_prune = true
                             }
                         } else if direct_cta_a && tc < 220u32 && hc == 0u16 {
@@ -6697,24 +7838,29 @@ priv fn run_pass2_bottom_up(
                             if !(pc >= 1u16 && punc >= 2u32 && tc >= 120u32)
                                 && !(pc >= 1u16 && punc >= 1u32 && non_link >= 70u32 && lc64 * 100 < tc64 * 15)
                             {
-                                let low_txt: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, i2, 240)
-                                if has_link_boilerplate_text(low_txt) || (hc == 0u16 && tc < 220u32 && has_disclosure_boilerplate_text(low_txt)) {
+                                collect_node_text_bounded_into(
+                                    raw, sdom, keep, stats, i2, 240, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
+                                )
+                                let chk_disc: bool = hc == 0u16 && tc < 220u32
+                                if bytes_match_text_bp(txt_buf.view_of(), chk_disc, true, false, false) {
                                     should_prune = true
                                 }
                             }
                         } else if pc == 0u16 && hc == 0u16 && punc == 0u32 && tc > 0u32 && tc < 80u32 {
                             // Pure-text UI action bar (e.g. "Share Link Flag Post")
-                            let low_txt: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, i2, 100)
-                            if has_ui_bar_text(low_txt) || has_disclosure_boilerplate_text(low_txt) {
+                            collect_node_text_bounded_into(
+                                raw, sdom, keep, stats, i2, 100, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
+                            )
+                            if bytes_match_text_bp(txt_buf.view_of(), true, false, true, false) {
                                 should_prune = true
                             }
                         } else if tc > 0u32 && tc < 240u32 {
                             // Standalone legal/cookie/ad/consent box (including nested multi-button banners)
-                            let low_txt: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, i2, 240)
-                            if has_strong_boilerplate_text(low_txt)
-                                || (hc == 0u16 && tc < 220u32 && has_disclosure_boilerplate_text(low_txt))
-                                || (has_pruned_multi_btn && has_combo_boilerplate_text(low_txt))
-                            {
+                            collect_node_text_bounded_into(
+                                raw, sdom, keep, stats, i2, 240, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
+                            )
+                            let chk_disc: bool = hc == 0u16 && tc < 220u32
+                            if bytes_match_text_bp(txt_buf.view_of(), chk_disc, false, false, has_pruned_multi_btn) {
                                 should_prune = true
                             }
                         }
@@ -6731,13 +7877,17 @@ priv fn run_pass2_bottom_up(
                 // Rule D2: Sidebar / widget-profile / widget-text containers (even when pc >= 2 or tc in 420..1200)
                 if !should_prune && !is_cmt_box && h1c == 0u16 && (tid == TAG_DIV || tid == TAG_SECTION)
                     && tc > 0u32 && raw_body_chars >= tc64 + 100
-                    && !has_positive_article_attr(raw, sdom, nd)
                 {
-                    let sw: u8 = node_sidebar_or_widget_kind(raw, sdom, nd)
-                    if sw == 2u8 || (sw == 1u8 && (lc64 * 100 >= tc64 * 20 || tc < 900u32)) {
-                        should_prune = true
-                        if (f2 & F_IN_HEADER) == 0u16 {
-                            cmp_pruned_chars += tc64
+                    if pos_art_state == 0u8 {
+                        pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
+                    }
+                    if pos_art_state != 2u8 {
+                        let sw: u8 = node_sidebar_or_widget_kind(raw, sdom, nd)
+                        if sw == 2u8 || (sw == 1u8 && (lc64 * 100 >= tc64 * 20 || tc < 900u32)) {
+                            should_prune = true
+                            if (f2 & F_IN_HEADER) == 0u16 {
+                                cmp_pruned_chars += tc64
+                            }
                         }
                     }
                 }
@@ -6750,9 +7900,13 @@ priv fn run_pass2_bottom_up(
             && (tid == TAG_DIV || tid == TAG_SECTION || (tf & TF_LIST) != 0u16 || tid == TAG_DL || tid == TAG_HEADER)
             && h1c == 0u16 && tblc == 0u16
         {
-            let check_unbounded_comments: bool = !include_comments
-                && (raw_body_chars >= tc64 + 100 || tc64 * 100 < raw_body_chars * 95)
-                && !has_positive_article_attr(raw, sdom, nd)
+            let check_unbounded_comments: bool = false
+            if !include_comments && (raw_body_chars >= tc64 + 100 || tc64 * 100 < raw_body_chars * 95) {
+                if pos_art_state == 0u8 {
+                    pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
+                }
+                check_unbounded_comments = pos_art_state != 2u8
+            }
             let allow_singular_comment: bool = codec == 0u16
             let check_heavy: bool = codec == 0u16 && tc64 * 100 < raw_body_chars * 65
             let comments_only: bool = bqc > 0u16 && (tid == TAG_DIV || tid == TAG_SECTION)
@@ -6779,15 +7933,20 @@ priv fn run_pass2_bottom_up(
                 }
             }
             // Unambiguous short-post chrome (tag cloud / trackbacks / pingbacks / fat footer) up to 90%
+            // Skip when node_match_cmp_or_heavy already scanned full heavy boilerplate and returned 0u8.
             if !should_prune && codec == 0u16
+                && !(tid != TAG_HEADER && check_heavy && !comments_only)
                 && ((tf & TF_LIST) != 0u16 || tid == TAG_DIV || tid == TAG_SECTION)
                 && (tc64 * 100 < raw_body_chars * 90 || raw_body_chars >= tc64 + 100)
-                && !has_positive_article_attr(raw, sdom, nd)
-                && node_is_unambiguous_chrome(raw, sdom, nd)
             {
-                should_prune = true
-                if (f2 & F_IN_HEADER) == 0u16 {
-                    cmp_pruned_chars += tc64
+                if pos_art_state == 0u8 {
+                    pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
+                }
+                if pos_art_state != 2u8 && node_is_unambiguous_chrome(raw, sdom, nd) {
+                    should_prune = true
+                    if (f2 & F_IN_HEADER) == 0u16 {
+                        cmp_pruned_chars += tc64
+                    }
                 }
             }
         }
@@ -7466,26 +8625,28 @@ priv fn count_split_body_cue_children(
                 } else {
                     0u32
                 }
-                if is_article_body_cue_non_article(raw, sdom, c_nd) && non_link >= 150u32 {
-                    count += 1
-                } else if c_nd.tag_id == TAG_DIV || c_nd.tag_id == TAG_SECTION {
-                    let gc: u64 = span_first_child(c_nd)
-                    while gc != 0 && gc < n && count < 2 {
-                        if gc > c && keep[gc] {
-                            let g_nd: SpanNode = sdom.nodes[gc]
-                            if g_nd.kind == .Element && g_nd.tag_id != TAG_ARTICLE {
-                                let g_st: NodeStats = stats[gc]
-                                let g_non_link: u32 = if g_st.total_chars > g_st.link_chars {
-                                    g_st.total_chars - g_st.link_chars
-                                } else {
-                                    0u32
-                                }
-                                if is_article_body_cue_non_article(raw, sdom, g_nd) && g_non_link >= 150u32 {
-                                    count += 1
+                if non_link >= 150u32 {
+                    if is_article_body_cue_non_article(raw, sdom, c_nd) {
+                        count += 1
+                    } else if c_nd.tag_id == TAG_DIV || c_nd.tag_id == TAG_SECTION {
+                        let gc: u64 = span_first_child(c_nd)
+                        while gc != 0 && gc < n && count < 2 {
+                            if gc > c && keep[gc] {
+                                let g_nd: SpanNode = sdom.nodes[gc]
+                                if g_nd.kind == .Element && g_nd.tag_id != TAG_ARTICLE {
+                                    let g_st: NodeStats = stats[gc]
+                                    let g_non_link: u32 = if g_st.total_chars > g_st.link_chars {
+                                        g_st.total_chars - g_st.link_chars
+                                    } else {
+                                        0u32
+                                    }
+                                    if g_non_link >= 150u32 && is_article_body_cue_non_article(raw, sdom, g_nd) {
+                                        count += 1
+                                    }
                                 }
                             }
+                            gc = sdom.nodes[gc].next_sibling.to_u64()
                         }
-                        gc = sdom.nodes[gc].next_sibling.to_u64()
                     }
                 }
             }
@@ -8027,15 +9188,17 @@ priv fn disambiguate_multi_articles(
 
 /// Pass 3 + Pass 3b: Main-content root scoring, top-down descent into tightest container,
 /// and two-pointer `[head -> ... <- tail]` contiguous prose envelope trimmer.
-/// Returns `(best_root, surviving_chars)`.
-priv fn run_pass3_select_and_trim(
+/// Pass 3 root selector: candidate scoring, multi-article title disambiguation,
+/// prose-ancestor guard, and tightest-container top-down descent.
+/// Takes read-only `keep: [bool]` and drops `sem_cands*` on return before Pass 3b.
+priv fn run_pass3_select_root(
     raw: str,
     sdom: SpanDom,
     flags: [u16],
     stats: [NodeStats],
+    keep: [bool],
     include_comments: bool,
-    mut keep: Vec<bool>,
-) -> (u64, u64) {
+) -> u64 {
     let n: u64 = sdom.nodes.len()
 
     // Pass 3: Score surviving main-content candidates + tightest container preference
@@ -8343,36 +9506,18 @@ priv fn run_pass3_select_and_trim(
                     let ch_nd: SpanNode = sdom.nodes[ch]
                     if ch_nd.kind == .Element
                         && !(include_comments && (flags[ch] & F_COMMENT_BOX) != 0u16)
-                        && !(!include_comments
-                            && !is_article_body_attr(raw, sdom, ch_nd)
-                            && !has_positive_article_attr(raw, sdom, ch_nd)
-                            && node_may_be_comment_attr(raw, sdom, ch_nd)
-                            && is_pure_comment_container(raw, sdom, ch_nd))
-                        && !is_pass3_chrome_container(raw, sdom, ch_nd, flags[ch])
-                        && (is_layout_descent_child(cnd.tag_id, ch_nd, flags[ch]) || is_article_body_attr(raw, sdom, ch_nd))
                     {
                         let ch_st: NodeStats = stats[ch]
-                        let ch_h1: u64 = ch_st.h1_count.to_u64()
                         let ch_tags: u64 = ch_st.tag_count.to_u64()
                         let ch_tc: u64 = ch_st.total_chars.to_u64()
-                        let ch_lc: u64 = ch_st.link_chars.to_u64()
-                        let ch_p: u64 = ch_st.p_count.to_u64()
-                        let ch_tbl: u64 = ch_st.table_count.to_u64()
-                        let ch_code: u64 = ch_st.code_count.to_u64()
-                        let ch_non_link: u64 = if ch_tc > ch_lc { ch_tc - ch_lc } else { 0 }
                         let tighter: bool = ch_tags < cur_tags || ch_tc < cur_tc
                         if tighter {
-                            let keeps_h1: bool = ch_h1 > 0 || cur_h1 == 0
-                            let keeps_body: bool = ch_p >= 2
-                                && ch_p * 100 >= cur_p * 85
-                                && ch_non_link * 100 >= cur_non_link * 80
-                                && ch_tbl == cur_tbl
-                                && ch_code == cur_code
-                            let keeps_prose_mass: bool = cur_p < 15
-                                || (ch_p * 100 >= cur_p * 30
-                                    && ch_non_link * 100 >= cur_non_link * 30
-                                    && ch_tbl == cur_tbl
-                                    && ch_code == cur_code)
+                            let ch_h1: u64 = ch_st.h1_count.to_u64()
+                            let ch_lc: u64 = ch_st.link_chars.to_u64()
+                            let ch_p: u64 = ch_st.p_count.to_u64()
+                            let ch_tbl: u64 = ch_st.table_count.to_u64()
+                            let ch_code: u64 = ch_st.code_count.to_u64()
+                            let ch_non_link: u64 = if ch_tc > ch_lc { ch_tc - ch_lc } else { 0 }
                             let ch_sc: f64 = node_prose_score(
                                 ch_tc,
                                 ch_lc,
@@ -8383,29 +9528,49 @@ priv fn run_pass3_select_and_trim(
                                 ch_code,
                                 ch_st.punct_count.to_u64(),
                             )
-                            let ch_dens: f64 = node_text_density(ch_tc, ch_lc, ch_tags)
-                            let same_rich: bool = ch_tbl == cur_tbl && ch_code == cur_code
-                            let tight_ok: bool = (keeps_h1 || keeps_body)
-                                && keeps_prose_mass
-                                && ch_sc >= threshold
-                                && (ch_h1 > 0 || ch_dens >= cur_dens)
-                            let article_body_ok: bool = is_article_body_attr(raw, sdom, ch_nd)
-                                && ch_non_link >= 200
-                                && ch_non_link * 100 >= cur_non_link * 60
-                                && same_rich
-                            let hd_keeps_prose: bool = cur_p < 15
-                                || (ch_p * 100 >= cur_p * 30 && ch_non_link * 100 >= cur_non_link * 30)
-                            let hd_ok: bool = allow_hd_descent
-                                && hd_keeps_prose
-                                && ch_sc >= hd_threshold
-                                && ch_dens >= cur_dens * 1.6
-                                && ch_non_link >= 250
-                                && same_rich
-                                && (ch_h1 > 0 || ch_p >= 2)
-                            if tight_ok || article_body_ok || hd_ok {
-                                if ch_sc > next_score {
-                                    next_score = ch_sc
-                                    next_idx = ch
+                            if ch_sc > next_score {
+                                let same_rich: bool = ch_tbl == cur_tbl && ch_code == cur_code
+                                let ch_dens: f64 = node_text_density(ch_tc, ch_lc, ch_tags)
+                                let keeps_h1: bool = ch_h1 > 0 || cur_h1 == 0
+                                let keeps_body: bool = ch_p >= 2
+                                    && ch_p * 100 >= cur_p * 85
+                                    && ch_non_link * 100 >= cur_non_link * 80
+                                    && same_rich
+                                let keeps_prose_mass: bool = cur_p < 15
+                                    || (ch_p * 100 >= cur_p * 30
+                                        && ch_non_link * 100 >= cur_non_link * 30
+                                        && same_rich)
+                                let tight_ok: bool = (keeps_h1 || keeps_body)
+                                    && keeps_prose_mass
+                                    && ch_sc >= threshold
+                                    && (ch_h1 > 0 || ch_dens >= cur_dens)
+                                let ab_stats_ok: bool = ch_non_link >= 200
+                                    && ch_non_link * 100 >= cur_non_link * 60
+                                    && same_rich
+                                let hd_keeps_prose: bool = cur_p < 15
+                                    || (ch_p * 100 >= cur_p * 30 && ch_non_link * 100 >= cur_non_link * 30)
+                                let hd_ok: bool = allow_hd_descent
+                                    && hd_keeps_prose
+                                    && ch_sc >= hd_threshold
+                                    && ch_dens >= cur_dens * 1.6
+                                    && ch_non_link >= 250
+                                    && same_rich
+                                    && (ch_h1 > 0 || ch_p >= 2)
+                                if tight_ok || hd_ok || ab_stats_ok {
+                                    let is_ab: bool = is_article_body_attr(raw, sdom, ch_nd)
+                                    let descent_ok: bool = tight_ok || hd_ok || (ab_stats_ok && is_ab)
+                                    if descent_ok
+                                        && (is_layout_descent_child(cnd.tag_id, ch_nd, flags[ch]) || is_ab)
+                                        && !(!include_comments
+                                            && !is_ab
+                                            && !has_positive_article_attr(raw, sdom, ch_nd)
+                                            && node_may_be_comment_attr(raw, sdom, ch_nd)
+                                            && is_pure_comment_container(raw, sdom, ch_nd))
+                                        && !is_pass3_chrome_container(raw, sdom, ch_nd, flags[ch])
+                                    {
+                                        next_score = ch_sc
+                                        next_idx = ch
+                                    }
                                 }
                             }
                         }
@@ -8421,11 +9586,29 @@ priv fn run_pass3_select_and_trim(
             cur_score = next_score
         }
     }
+    cur
+}
 
-    // Pass 3b: Two-pointer [head -> ... <- tail] contiguous prose envelope trimmer
+/// Pass 3b: Two-pointer `[head -> ... <- tail]` contiguous prose envelope trimmer,
+/// sibling comment attachment, and surviving-character count.
+/// Returns `(final_root, surviving_chars)`.
+priv fn run_pass3b_trim_envelope(
+    raw: str,
+    sdom: SpanDom,
+    flags: [u16],
+    stats: [NodeStats],
+    include_comments: bool,
+    mut keep: Vec<bool>,
+    cur: u64,
+) -> (u64, u64) {
+    let n: u64 = sdom.nodes.len()
+    let out_cur: u64 = cur
     let pass3b_pruned: bool = false
-    if stats[cur].p_count >= 3u16 && stats[cur].total_chars >= 300u32 && stats[cur].table_count == 0u16 {
-        let env_idx: u64 = cur
+    if stats[out_cur].p_count >= 3u16 && stats[out_cur].total_chars >= 300u32 && stats[out_cur].table_count == 0u16 {
+        let txt_buf = std.bytes.Bytes.with_capacity(256)
+        let dfs_stack: Vec<u64> = Vec.with_capacity(16)
+        let dfs_tmp: Vec<u64> = Vec.with_capacity(16)
+        let env_idx: u64 = out_cur
         let w_steps: u64 = 0
         while w_steps < 4 {
             w_steps += 1
@@ -8493,8 +9676,10 @@ priv fn run_pass3_select_and_trim(
                 {
                     trim_lead = true
                 } else {
-                    let low_t: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, ch, 200)
-                    if is_leading_meta_credit_text(low_t) {
+                    collect_node_text_bounded_into(
+                        raw, sdom, keep, stats, ch, 200, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
+                    )
+                    if bytes_is_leading_meta_credit_text(txt_buf.view_of()) {
                         trim_lead = true
                     }
                 }
@@ -8545,10 +9730,14 @@ priv fn run_pass3_select_and_trim(
                 && ch_tc < 140
             let is_trailing_bp: bool = is_pure_link || is_bp_attr || is_dangling_heading || is_tail_cmt
             if !is_trailing_bp && ch_tc < 280 {
-                let low_raw_t: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, ch, 300)
+                collect_node_text_bounded_into(
+                    raw, sdom, keep, stats, ch, 300, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
+                )
+                let low_raw_t: str = txt_buf.to_str() catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
                 let low_t: str = low_raw_t.trim()
                 let is_tail_marker: bool = ch_tc < 140 && is_tail_cutoff_marker(low_t, ch_st.p_count.to_u64())
-                let is_tail_blurb: bool = is_trailing_blurb_text(low_t)
+                let low_tb: [u8] = low_t
+                let is_tail_blurb: bool = bytes_is_trailing_blurb(low_tb)
                 let is_short_non_prose_heading: bool = pruned_tail_count >= 1
                     && ch_st.p_count == 0u16
                     && ch_tc < 80
@@ -8583,8 +9772,10 @@ priv fn run_pass3_select_and_trim(
                     && ch_st.table_count == 0u16
                     && ch_tc < 240
                 {
-                    let low_m: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, ch, 260)
-                    if is_trailing_blurb_text(low_m) {
+                    collect_node_text_bounded_into(
+                        raw, sdom, keep, stats, ch, 260, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
+                    )
+                    if bytes_is_trailing_blurb(txt_buf.view_of()) {
                         keep[ch] = false
                         pruned_any = true
                     }
@@ -8608,19 +9799,19 @@ priv fn run_pass3_select_and_trim(
 
     let attached_comments: bool = false
     if include_comments {
-        let next_cur: u64 = try_attach_sibling_comments(sdom, flags, stats, mut keep, cur)
-        if next_cur != cur {
-            cur = next_cur
+        let next_cur: u64 = try_attach_sibling_comments(sdom, flags, stats, mut keep, out_cur)
+        if next_cur != out_cur {
+            out_cur = next_cur
             attached_comments = true
         }
     }
 
     let surviving_chars: u64 = if pass3b_pruned || attached_comments {
-        count_surviving_chars(raw, sdom, keep, cur)
+        count_surviving_chars(raw, sdom, keep, out_cur)
     } else {
-        stats[cur].total_chars.to_u64()
+        stats[out_cur].total_chars.to_u64()
     }
-    (cur, surviving_chars)
+    (out_cur, surviving_chars)
 }
 
 /// Wave 1 O(N) DP boilerplate cleaner & main-content root selector with opt-in comment
@@ -8656,9 +9847,10 @@ priv fn select_main_content_span_opts(
         mut flags,
         mut keep,
     )
-    let p3 = run_pass3_select_and_trim(raw, sdom, flags, stats, include_comments, mut keep)
-    let cur: u64 = p3.0
-    let surviving_chars: u64 = p3.1
+    let init_cur: u64 = run_pass3_select_root(raw, sdom, flags, stats, keep, include_comments)
+    let p3b = run_pass3b_trim_envelope(raw, sdom, flags, stats, include_comments, mut keep, init_cur)
+    let cur: u64 = p3b.0
+    let surviving_chars: u64 = p3b.1
 
     let eff_raw_body_chars: u64 = if raw_body_chars > cmp_pruned_chars {
         raw_body_chars - cmp_pruned_chars

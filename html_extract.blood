@@ -26,6 +26,26 @@ priv struct CellScan {
     has_block_prose: bool
 }
 
+@derive(Copy, Eq)
+priv enum TableRowStatus {
+    Ok
+    BudgetFull
+    Reject
+}
+
+priv struct TableGrid {
+    cap_cols: u64
+    max_cols: u64
+    grid_rows: u64
+    real_rows: u64
+    flat_cells: Vec<str>
+    flat_occ: Vec<bool>
+    is_hdr: Vec<bool>
+    total_nonempty_cells: u64
+    pure_link_cells: u64
+    max_cell_len: u64
+}
+
 priv fn plain_text_init_cap(raw_len: u64) -> u64 {
     let cap: u64 = raw_len / 8 + 256
     if cap > 65536 { 65536 } else { cap }
@@ -152,6 +172,27 @@ priv fn slice_contains_ci(s: str, start: u64, end: u64, pat: str) -> bool {
         p += 1
     }
     false
+}
+
+priv fn str_eq_ci(s: str, lower_pat: str) -> bool {
+    s.len() == lower_pat.len() && slice_starts_with_ci(s, 0, s.len(), lower_pat)
+}
+
+priv fn is_trim_empty(s: str) -> bool {
+    let bs: [u8] = s
+    let n: u64 = bs.len()
+    let i: u64 = 0
+    while i < n {
+        let b: u8 = bs[i]
+        if b > ' ' && b < 127u8 {
+            return false
+        }
+        if b != ' ' && b != '\t' && b != '\n' && b != '\r' {
+            return s.trim().is_empty()
+        }
+        i += 1
+    }
+    true
 }
 
 /// Check whether `s` contains `<noscript` (ASCII case-insensitive) in O(N).
@@ -513,57 +554,70 @@ priv fn extract_node_text_unmasked(raw: str, sdom: SpanDom, idx: u64) -> str {
     collapse_ws(raw_txt)
 }
 
-priv fn trim_code_blank_edges(move s: str) -> str {
-    let n: u64 = s.len()
+priv fn scan_pre_text_bounds(v: [u8]) -> (u64, u64, u64) {
+    let n: u64 = v.len()
     let st: u64 = 0
-    while st < n && (s.byte(st) == '\n' || s.byte(st) == '\r') {
+    while st < n && (v[st] == '\n' || v[st] == '\r') {
         st += 1
     }
     let en: u64 = n
-    while en > st && (s.byte(en - 1) == '\n' || s.byte(en - 1) == '\r') {
+    while en > st && (v[en - 1] == '\n' || v[en - 1] == '\r') {
         en -= 1
     }
-    if st == 0 && en == n {
-        return s
+    let k: u64 = st
+    while k < en {
+        let b: u8 = v[k]
+        if b == 0xC2u8 || b == 0xEFu8 || b == 0xE2u8 {
+            break
+        }
+        k += 1
     }
-    let sliced: view str = s[st..en]
-    sliced.to_owned()
+    (st, en, k)
 }
 
 priv fn extract_raw_pre_text(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> str {
     let buf = std.bytes.Bytes.with_capacity(128)
     collect_plain_text(raw, sdom, keep, idx, true, true, mut buf)
+    let orig_len: u64 = buf.len()
+    if orig_len == 0 {
+        return ""
+    }
+    let scan = scan_pre_text_bounds(buf.view_of())
+    let st: u64 = scan.0
+    let en: u64 = scan.1
+    let k: u64 = scan.2
+    if st >= en {
+        return ""
+    }
+    if en < orig_len {
+        buf.truncate(en)
+    }
     let raw_txt: str = into_str_move_safe(move buf)
-    let trimmed: str = trim_code_blank_edges(move raw_txt)
-    let n: u64 = trimmed.len()
-    let has_special: bool = false
-    let k: u64 = 0
-    while k < n {
-        let b: u8 = trimmed.byte(k)
-        if b == 0xC2u8 || b == 0xEFu8 || b == 0xE2u8 {
-            has_special = true
-            break
-        }
-        k += 1
+    if raw_txt.is_empty() {
+        return ""
     }
-    if !has_special {
-        return trimmed
+    if st == 0 && k >= raw_txt.len() {
+        return raw_txt
     }
-    let out = std.bytes.Bytes.with_capacity(n)
-    let j: u64 = 0
-    while j < k {
-        out.push_byte(trimmed.byte(j))
-        j += 1
+    let bs: [u8] = raw_txt
+    let n: u64 = bs.len()
+    if st >= n {
+        return ""
     }
-    let i: u64 = k
+    let prefix_end: u64 = if k <= n { k } else { n }
+    let out = std.bytes.Bytes.with_capacity(n - st)
+    if prefix_end > st {
+        out.push_bytes(bs[st..prefix_end])
+    }
+    let i: u64 = prefix_end
     while i < n {
-        let b: u8 = trimmed.byte(i)
-        if b == 0xC2u8 && i + 1 < n && trimmed.byte(i + 1) == 0xA0u8 {
+        let b: u8 = bs[i]
+        if b == 0xC2u8 && i + 1 < n && bs[i + 1] == 0xA0u8 {
             out.push_byte(' ')
             i += 2
-        } else if b == 0xEFu8 && i + 2 < n && trimmed.byte(i + 1) == 0xBBu8 && trimmed.byte(i + 2) == 0xBFu8 {
+        } else if b == 0xEFu8 && i + 2 < n && bs[i + 1] == 0xBBu8 && bs[i + 2] == 0xBFu8 {
             i += 3
-        } else if b == 0xE2u8 && i + 2 < n && trimmed.byte(i + 1) == 0x80u8 && trimmed.byte(i + 2) == 0x8Bu8 {
+        } else if b == 0xE2u8 && i + 2 < n && bs[i + 1] == 0x80u8 && bs[i + 2] == 0x8Bu8 {
             i += 3
         } else {
             out.push_byte(b)
@@ -979,312 +1033,247 @@ priv fn scan_cell_structure(sdom: SpanDom, keep: [bool], cell_idx: u64, want_pro
     CellScan { has_nested_table: false, has_block_prose: has_block_prose }
 }
 
-/// HTML5 2D occupancy-grid table extractor supporting colspan/rowspan and layout-table filtering.
-priv fn extract_table(raw: str, sdom: SpanDom, keep: [bool], table_idx: u64) -> Option<HtmlTable> {
-    // Skip layout / presentation tables
-    let rl: view str = span_get_attr_view(raw, sdom, sdom.nodes[table_idx], ATTR_ROLE)
-    if !rl.is_empty() {
-        let rlow: str = ascii_lower(rl)
-        if rlow == "presentation" || rlow == "none" {
-            return .None
+priv fn take_str_slot(mut cells: Vec<str>, idx: u64) -> str {
+    let empty: str = ""
+    std.mem.replace(mut cells[idx], move empty)
+}
+
+priv fn table_grid_append_rows(mut grid: TableGrid, target_rows: u64) {
+    let cap_cols: u64 = grid.cap_cols
+    while grid.grid_rows < target_rows {
+        let ei: u64 = 0
+        while ei < cap_cols {
+            grid.flat_cells.push("")
+            grid.flat_occ.push(false)
+            ei += 1
         }
+        grid.is_hdr.push(false)
+        grid.grid_rows += 1
     }
+}
 
+priv fn table_grid_grow_cols(mut grid: TableGrid, new_cap: u64) {
+    let old_cap: u64 = grid.cap_cols
+    let grid_rows: u64 = grid.grid_rows
+    let total: u64 = grid_rows * new_cap
+    let new_cells: Vec<str> = make_str_vec(total)
+    let new_occ: Vec<bool> = Vec.filled(total, false)
+    let er: u64 = 0
+    while er < grid_rows {
+        let old_off: u64 = er * old_cap
+        let new_off: u64 = er * new_cap
+        let ec: u64 = 0
+        while ec < old_cap {
+            let old_slot: u64 = old_off + ec
+            if grid.flat_occ[old_slot] {
+                let new_slot: u64 = new_off + ec
+                new_occ[new_slot] = true
+                new_cells[new_slot] = take_str_slot(mut grid.flat_cells, old_slot)
+            }
+            ec += 1
+        }
+        er += 1
+    }
+    grid.flat_cells = move new_cells
+    grid.flat_occ = move new_occ
+    grid.cap_cols = new_cap
+}
+
+priv fn table_place_cell(
+    mut grid: TableGrid,
+    r: u64,
+    c: u64,
+    target_rows: u64,
+    needed_cols: u64,
+    repeat_span_hdr: bool,
+    move cell_text: str,
+) {
+    let cap_cols: u64 = grid.cap_cols
+    if target_rows == r + 1 && needed_cols == c + 1 {
+        let slot: u64 = r * cap_cols + c
+        if !grid.flat_occ[slot] {
+            grid.flat_occ[slot] = true
+            grid.flat_cells[slot] = move cell_text
+        }
+        return
+    }
+    if !repeat_span_hdr {
+        let anchor: u64 = r * cap_cols + c
+        let anchor_free: bool = r < target_rows && c < needed_cols && !grid.flat_occ[anchor]
+        let rr: u64 = r
+        while rr < target_rows {
+            let row_off: u64 = rr * cap_cols
+            let cc: u64 = c
+            while cc < needed_cols {
+                let slot: u64 = row_off + cc
+                if !grid.flat_occ[slot] {
+                    grid.flat_occ[slot] = true
+                }
+                cc += 1
+            }
+            rr += 1
+        }
+        if anchor_free {
+            grid.flat_cells[anchor] = move cell_text
+        }
+        return
+    }
+    let rr: u64 = r
+    while rr < target_rows {
+        let row_off: u64 = rr * cap_cols
+        let cc: u64 = c
+        while cc < needed_cols {
+            let slot: u64 = row_off + cc
+            if !grid.flat_occ[slot] {
+                grid.flat_occ[slot] = true
+                grid.flat_cells[slot] = cell_text.clone()
+            }
+            cc += 1
+        }
+        rr += 1
+    }
+}
+
+priv fn table_collect_row_cells(
+    sdom: SpanDom,
+    keep: [bool],
+    tr_nd: SpanNode,
+    mut cell_idxs: Vec<u64>,
+) -> u64 {
+    cell_idxs.clear()
+    let th_count: u64 = 0
+    let cidx_walk: u64 = span_first_child(tr_nd)
+    while cidx_walk != 0 {
+        if keep[cidx_walk] {
+            let cnd: SpanNode = sdom.nodes[cidx_walk]
+            if cnd.kind == .Element && (cnd.tag_id == TAG_TD || cnd.tag_id == TAG_TH) {
+                cell_idxs.push(cidx_walk)
+                if cnd.tag_id == TAG_TH {
+                    th_count += 1
+                }
+            }
+        }
+        cidx_walk = sdom.nodes[cidx_walk].next_sibling.to_u64()
+    }
+    th_count
+}
+
+priv fn extract_table_row(
+    raw: str,
+    sdom: SpanDom,
+    keep: [bool],
+    cell_idxs: [u64],
+    row_is_hdr: bool,
+    mut grid: TableGrid,
+) -> TableRowStatus {
     let max_grid_cells: u64 = 65536
-    let caption: str = ""
-    let cap_cols: u64 = 8
-    let max_cols: u64 = 0
-    let grid_rows: u64 = 0
-    let real_rows: u64 = 0
-    let flat_cells: Vec<str> = []
-    let flat_occ: Vec<bool> = []
-    let is_hdr: Vec<bool> = []
-    let total_nonempty_cells: u64 = 0
-    let pure_link_cells: u64 = 0
-    let max_cell_len: u64 = 0
+    let r: u64 = grid.real_rows
+    if (r + 1) * grid.cap_cols > max_grid_cells {
+        return .BudgetFull
+    }
+    if grid.grid_rows <= r {
+        table_grid_append_rows(mut grid, r + 1)
+    }
+    grid.is_hdr[r] = row_is_hdr
 
-    let stack: Vec<TableWalkItem> = []
-    let tmp_ch: Vec<u64> = []
-    stack.push(TableWalkItem { idx: table_idx, in_thead: false })
-    while stack.len() > 0 {
-        let item: TableWalkItem = stack.pop() catch { NotFound => break }
-        let cur: u64 = item.idx
-        if !keep[cur] {
+    let c: u64 = 0
+    let ki: u64 = 0
+    while ki < cell_idxs.len() {
+        let cidx: u64 = cell_idxs[ki]
+        let cnd: SpanNode = sdom.nodes[cidx]
+        let is_td: bool = cnd.tag_id == TAG_TD
+        let scan: CellScan = scan_cell_structure(sdom, keep, cidx, is_td)
+        if scan.has_nested_table {
+            return .Reject
+        }
+        let cell_text: str = extract_node_text(raw, sdom, keep, cidx)
+        if cell_text.len() > grid.max_cell_len {
+            grid.max_cell_len = cell_text.len()
+        }
+        if is_td && cell_text.len() > 450 && scan.has_block_prose {
+            return .Reject
+        }
+        if !cell_text.is_empty() {
+            grid.total_nonempty_cells += 1
+            if is_pure_link_cell(raw, sdom, keep, cidx) {
+                grid.pure_link_cells += 1
+            }
+        }
+        let cs: u64 = parse_span_attr(raw, sdom, cnd, ATTR_COLSPAN)
+        let rs: u64 = parse_span_attr(raw, sdom, cnd, ATTR_ROWSPAN)
+
+        let cap_cols: u64 = grid.cap_cols
+        while c < cap_cols && grid.flat_occ[r * cap_cols + c] {
+            c += 1
+        }
+        if c >= 128 {
+            ki += 1
             continue
         }
-        let nd: SpanNode = sdom.nodes[cur]
-        // Reject outer layout tables containing any surviving nested <table> so caller recurses cleanly
-        if nd.kind == .Element && nd.tag_id == TAG_TABLE && cur != table_idx {
-            return .None
+        if c + cs > 128 {
+            cs = 128 - c
         }
-        if nd.kind == .Element && nd.tag_id == TAG_CAPTION && caption.is_empty() {
-            caption = extract_node_text(raw, sdom, keep, cur)
-            continue
-        }
-        if nd.kind == .Element && nd.tag_id == TAG_TR {
-            let cell_idxs: Vec<u64> = []
-            let th_count: u64 = 0
-            let cidx_walk: u64 = span_first_child(nd)
-            while cidx_walk != 0 {
-                if keep[cidx_walk] {
-                    let cnd: SpanNode = sdom.nodes[cidx_walk]
-                    if cnd.kind == .Element && (cnd.tag_id == TAG_TD || cnd.tag_id == TAG_TH) {
-                        cell_idxs.push(cidx_walk)
-                        if cnd.tag_id == TAG_TH {
-                            th_count += 1
-                        }
-                    }
-                }
-                cidx_walk = sdom.nodes[cidx_walk].next_sibling.to_u64()
-            }
-            if cell_idxs.len() == 0 {
-                continue
-            }
 
-            let r: u64 = real_rows
-            let row_is_hdr: bool = item.in_thead || th_count == cell_idxs.len()
-            if (r + 1) * cap_cols > max_grid_cells {
-                break
+        let needed_cols: u64 = c + cs
+        if needed_cols > cap_cols {
+            let max_cols_for_budget: u64 = if grid.grid_rows > 0 { max_grid_cells / grid.grid_rows } else { 128 }
+            if max_cols_for_budget > 128 {
+                max_cols_for_budget = 128
             }
-
-            while grid_rows <= r {
-                let ei: u64 = 0
-                while ei < cap_cols {
-                    flat_cells.push("")
-                    flat_occ.push(false)
-                    ei += 1
-                }
-                is_hdr.push(false)
-                grid_rows += 1
-            }
-            is_hdr[r] = row_is_hdr
-
-            let c: u64 = 0
-            let ki: u64 = 0
-            while ki < cell_idxs.len() {
-                let cidx: u64 = cell_idxs[ki]
-                let cnd: SpanNode = sdom.nodes[cidx]
-                let is_td: bool = cnd.tag_id == TAG_TD
-                let scan: CellScan = scan_cell_structure(sdom, keep, cidx, is_td)
-                if scan.has_nested_table {
-                    return .None
-                }
-                let cell_text: str = extract_node_text(raw, sdom, keep, cidx)
-                if cell_text.len() > max_cell_len {
-                    max_cell_len = cell_text.len()
-                }
-                if is_td && cell_text.len() > 450 && scan.has_block_prose {
-                    return .None
-                }
-                if !cell_text.is_empty() {
-                    total_nonempty_cells += 1
-                    if is_pure_link_cell(raw, sdom, keep, cidx) {
-                        pure_link_cells += 1
-                    }
-                }
-                let cs: u64 = parse_span_attr(raw, sdom, cnd, ATTR_COLSPAN)
-                let rs: u64 = parse_span_attr(raw, sdom, cnd, ATTR_ROWSPAN)
-
-                while c < cap_cols && flat_occ[r * cap_cols + c] {
-                    c += 1
-                }
-                if c >= 128 {
+            if cap_cols >= max_cols_for_budget {
+                if c >= cap_cols {
                     ki += 1
                     continue
                 }
-                if c + cs > 128 {
-                    cs = 128 - c
-                }
-
-                let needed_cols: u64 = c + cs
-                if needed_cols > cap_cols {
-                    let max_cols_for_budget: u64 = if grid_rows > 0 { max_grid_cells / grid_rows } else { 128 }
-                    if max_cols_for_budget > 128 {
-                        max_cols_for_budget = 128
-                    }
-                    if cap_cols >= max_cols_for_budget {
-                        if c >= cap_cols {
-                            ki += 1
-                            continue
-                        }
-                        needed_cols = cap_cols
-                        cs = cap_cols - c
-                    } else {
-                        let new_cap: u64 = cap_cols
-                        while new_cap < needed_cols && new_cap < max_cols_for_budget {
-                            new_cap = new_cap * 2
-                        }
-                        if new_cap > max_cols_for_budget {
-                            new_cap = max_cols_for_budget
-                        }
-                        let new_cells: Vec<str> = make_str_vec(grid_rows * new_cap)
-                        let new_occ: Vec<bool> = Vec.filled(grid_rows * new_cap, false)
-                        let er: u64 = 0
-                        while er < grid_rows {
-                            let ec: u64 = 0
-                            while ec < cap_cols {
-                                if flat_occ[er * cap_cols + ec] {
-                                    let old_val: str = flat_cells[er * cap_cols + ec]
-                                    new_occ[er * new_cap + ec] = true
-                                    new_cells[er * new_cap + ec] = old_val.clone()
-                                }
-                                ec += 1
-                            }
-                            er += 1
-                        }
-                        flat_cells = move new_cells
-                        flat_occ = move new_occ
-                        cap_cols = new_cap
-                        if needed_cols > cap_cols {
-                            needed_cols = cap_cols
-                            cs = cap_cols - c
-                        }
-                    }
-                }
-                if needed_cols > max_cols {
-                    max_cols = needed_cols
-                }
-
-                let max_rows_for_budget: u64 = max_grid_cells / cap_cols
-                let target_rows: u64 = r + rs
-                if target_rows > max_rows_for_budget {
-                    target_rows = max_rows_for_budget
-                }
-                while grid_rows < target_rows {
-                    let ei: u64 = 0
-                    while ei < cap_cols {
-                        flat_cells.push("")
-                        flat_occ.push(false)
-                        ei += 1
-                    }
-                    is_hdr.push(false)
-                    grid_rows += 1
-                }
-
-                let repeat_span_hdr: bool = row_is_hdr && cell_text.len() <= 48
-                let rr: u64 = r
-                while rr < target_rows {
-                    let cc: u64 = c
-                    while cc < needed_cols {
-                        let slot: u64 = rr * cap_cols + cc
-                        if !flat_occ[slot] {
-                            flat_occ[slot] = true
-                            if (rr == r && cc == c) || repeat_span_hdr {
-                                flat_cells[slot] = cell_text.clone()
-                            }
-                        }
-                        cc += 1
-                    }
-                    rr += 1
-                }
-
-                c += cs
-                ki += 1
-            }
-            real_rows += 1
-        } else {
-            let next_in_thead: bool = if nd.kind == .Element && nd.tag_id == TAG_THEAD {
-                true
-            } else if nd.kind == .Element && (nd.tag_id == TAG_TBODY || nd.tag_id == TAG_TFOOT) {
-                false
+                needed_cols = cap_cols
+                cs = cap_cols - c
             } else {
-                item.in_thead
-            }
-            // Push children in reverse so pop visits in document order
-            tmp_ch.clear()
-            let ch: u64 = span_first_child(nd)
-            while ch != 0 {
-                tmp_ch.push(ch)
-                ch = sdom.nodes[ch].next_sibling.to_u64()
-            }
-            let k: u64 = tmp_ch.len()
-            while k > 0 {
-                k -= 1
-                stack.push(TableWalkItem { idx: tmp_ch[k], in_thead: next_in_thead })
-            }
-        }
-    }
-
-    if real_rows < 2 || max_cols < 2 {
-        return .None
-    }
-    // Skip prose-wrapper layout tables (large cell in a tiny grid)
-    if max_cell_len > 800 && real_rows <= 3 && max_cols <= 3 {
-        return .None
-    }
-    // Skip navigation-link layout tables (>= 80% pure <a> cells)
-    if total_nonempty_cells > 0 && pure_link_cells * 5 >= total_nonempty_cells * 4 {
-        return .None
-    }
-
-    // Choose the bottom row of contiguous header rows at the top of the table
-    let last_hdr_row: u64 = 0
-    let has_hdr: bool = false
-    let hi_scan: u64 = 0
-    while hi_scan < real_rows && is_hdr[hi_scan] {
-        last_hdr_row = hi_scan
-        has_hdr = true
-        hi_scan += 1
-    }
-
-    let hdr_row_idx: u64 = if has_hdr { last_hdr_row } else { 0 }
-    let body_start: u64 = hdr_row_idx + 1
-
-    let headers: Vec<str> = Vec.with_capacity(max_cols)
-    let col: u64 = 0
-    while col < max_cols {
-        let hval: str = flat_cells[hdr_row_idx * cap_cols + col].clone()
-        if hval.is_empty() && has_hdr && hdr_row_idx > 0 {
-            let hr: u64 = hdr_row_idx
-            while hr > 0 {
-                hr -= 1
-                let above: str = flat_cells[hr * cap_cols + col]
-                if !above.is_empty() {
-                    hval = above.clone()
-                    break
+                let new_cap: u64 = cap_cols
+                while new_cap < needed_cols && new_cap < max_cols_for_budget {
+                    new_cap = new_cap * 2
+                }
+                if new_cap > max_cols_for_budget {
+                    new_cap = max_cols_for_budget
+                }
+                table_grid_grow_cols(mut grid, new_cap)
+                cap_cols = grid.cap_cols
+                if needed_cols > cap_cols {
+                    needed_cols = cap_cols
+                    cs = cap_cols - c
                 }
             }
         }
-        headers.push(move hval)
-        col += 1
-    }
-
-    let body_row_indices: Vec<u64> = []
-    let br: u64 = body_start
-    while br < real_rows {
-        let has_any: bool = false
-        let bc: u64 = 0
-        while bc < max_cols {
-            if !flat_cells[br * cap_cols + bc].is_empty() {
-                has_any = true
-                break
-            }
-            bc += 1
+        if needed_cols > grid.max_cols {
+            grid.max_cols = needed_cols
         }
-        if has_any {
-            body_row_indices.push(br)
+
+        let max_rows_for_budget: u64 = max_grid_cells / cap_cols
+        let target_rows: u64 = r + rs
+        if target_rows > max_rows_for_budget {
+            target_rows = max_rows_for_budget
         }
-        br += 1
-    }
-
-    if body_row_indices.len() < 1 {
-        return .None
-    }
-
-    // DR #1 Mechanism B2: prune empty spacer columns and coalesce currency/suffix columns
-    let active_cols: Vec<u64> = Vec.with_capacity(max_cols)
-    let ac_init: u64 = 0
-    while ac_init < max_cols {
-        if !col_is_all_empty(flat_cells, body_row_indices, cap_cols, ac_init, headers[ac_init]) {
-            active_cols.push(ac_init)
+        if grid.grid_rows < target_rows {
+            table_grid_append_rows(mut grid, target_rows)
         }
-        ac_init += 1
-    }
 
-    if active_cols.len() < 2 {
-        return .None
-    }
+        let repeat_span_hdr: bool = row_is_hdr && cell_text.len() <= 48
+        table_place_cell(mut grid, r, c, target_rows, needed_cols, repeat_span_hdr, move cell_text)
 
+        c += cs
+        ki += 1
+    }
+    grid.real_rows += 1
+    .Ok
+}
+
+priv fn coalesce_table_columns(
+    mut flat_cells: Vec<str>,
+    headers: [str],
+    body_row_indices: [u64],
+    cap_cols: u64,
+    max_cols: u64,
+    active_cols: [u64],
+) -> (bool, Vec<u64>) {
     let keep_col: Vec<bool> = Vec.filled(max_cols, true)
     let did_coalesce: bool = false
 
@@ -1302,10 +1291,9 @@ priv fn extract_table(raw: str, sdom: SpanDom, keep: [bool], table_idx: u64) -> 
             let ri: u64 = 0
             while ri < body_row_indices.len() {
                 let row_off: u64 = body_row_indices[ri] * cap_cols
-                let pval: str = flat_cells[row_off + c].clone()
-                let nval: str = flat_cells[row_off + p_target].clone()
-                if !pval.is_empty() && !nval.is_empty() {
-                    flat_cells[row_off + p_target] = concat2(pval, nval)
+                if !flat_cells[row_off + c].is_empty() && !flat_cells[row_off + p_target].is_empty() {
+                    let combined: str = concat2(flat_cells[row_off + c], flat_cells[row_off + p_target])
+                    flat_cells[row_off + p_target] = move combined
                 }
                 ri += 1
             }
@@ -1340,10 +1328,9 @@ priv fn extract_table(raw: str, sdom: SpanDom, keep: [bool], table_idx: u64) -> 
                 let ri: u64 = 0
                 while ri < body_row_indices.len() {
                     let row_off: u64 = body_row_indices[ri] * cap_cols
-                    let pval: str = flat_cells[row_off + s_target].clone()
-                    let sval: str = flat_cells[row_off + c].clone()
-                    if !pval.is_empty() && !sval.is_empty() {
-                        flat_cells[row_off + s_target] = concat2(pval, sval)
+                    if !flat_cells[row_off + s_target].is_empty() && !flat_cells[row_off + c].is_empty() {
+                        let combined: str = concat2(flat_cells[row_off + s_target], flat_cells[row_off + c])
+                        flat_cells[row_off + s_target] = move combined
                     }
                     ri += 1
                 }
@@ -1366,6 +1353,88 @@ priv fn extract_table(raw: str, sdom: SpanDom, keep: [bool], table_idx: u64) -> 
         fi += 1
     }
 
+    (did_coalesce, move final_cols)
+}
+
+priv fn build_html_table_from_grid(move caption: str, move grid: TableGrid) -> Option<HtmlTable> {
+    let cap_cols: u64 = grid.cap_cols
+    let max_cols: u64 = grid.max_cols
+    let real_rows: u64 = grid.real_rows
+
+    // Choose the bottom row of contiguous header rows at the top of the table
+    let last_hdr_row: u64 = 0
+    let has_hdr: bool = false
+    let hi_scan: u64 = 0
+    while hi_scan < real_rows && grid.is_hdr[hi_scan] {
+        last_hdr_row = hi_scan
+        has_hdr = true
+        hi_scan += 1
+    }
+
+    let hdr_row_idx: u64 = if has_hdr { last_hdr_row } else { 0 }
+    let body_start: u64 = hdr_row_idx + 1
+
+    let headers: Vec<str> = Vec.with_capacity(max_cols)
+    let col: u64 = 0
+    while col < max_cols {
+        let hdr_slot: u64 = hdr_row_idx * cap_cols + col
+        let hval: str = take_str_slot(mut grid.flat_cells, hdr_slot)
+        if hval.is_empty() && has_hdr && hdr_row_idx > 0 {
+            let hr: u64 = hdr_row_idx
+            while hr > 0 {
+                hr -= 1
+                let above_slot: u64 = hr * cap_cols + col
+                if !grid.flat_cells[above_slot].is_empty() {
+                    hval = take_str_slot(mut grid.flat_cells, above_slot)
+                    break
+                }
+            }
+        }
+        headers.push(move hval)
+        col += 1
+    }
+
+    let body_row_indices: Vec<u64> = []
+    let br: u64 = body_start
+    while br < real_rows {
+        let row_off: u64 = br * cap_cols
+        let has_any: bool = false
+        let bc: u64 = 0
+        while bc < max_cols {
+            if !grid.flat_cells[row_off + bc].is_empty() {
+                has_any = true
+                break
+            }
+            bc += 1
+        }
+        if has_any {
+            body_row_indices.push(br)
+        }
+        br += 1
+    }
+
+    if body_row_indices.len() < 1 {
+        return .None
+    }
+
+    // DR #1 Mechanism B2: prune empty spacer columns and coalesce currency/suffix columns
+    let active_cols: Vec<u64> = Vec.with_capacity(max_cols)
+    let ac_init: u64 = 0
+    while ac_init < max_cols {
+        if !col_is_all_empty(grid.flat_cells, body_row_indices, cap_cols, ac_init, headers[ac_init]) {
+            active_cols.push(ac_init)
+        }
+        ac_init += 1
+    }
+
+    if active_cols.len() < 2 {
+        return .None
+    }
+
+    let coal = coalesce_table_columns(mut grid.flat_cells, headers, body_row_indices, cap_cols, max_cols, active_cols)
+    let did_coalesce: bool = coal.0
+    let final_cols: Vec<u64> = coal.1
+
     if final_cols.len() < 1 || (final_cols.len() < 2 && !did_coalesce) {
         return .None
     }
@@ -1373,7 +1442,8 @@ priv fn extract_table(raw: str, sdom: SpanDom, keep: [bool], table_idx: u64) -> 
     let final_headers: Vec<str> = Vec.with_capacity(final_cols.len())
     let fh_i: u64 = 0
     while fh_i < final_cols.len() {
-        final_headers.push(headers[final_cols[fh_i]].clone())
+        let fc: u64 = final_cols[fh_i]
+        final_headers.push(take_str_slot(mut headers, fc))
         fh_i += 1
     }
 
@@ -1384,7 +1454,8 @@ priv fn extract_table(raw: str, sdom: SpanDom, keep: [bool], table_idx: u64) -> 
         let row_vec: Vec<str> = Vec.with_capacity(final_cols.len())
         let fc_i: u64 = 0
         while fc_i < final_cols.len() {
-            row_vec.push(flat_cells[row_off + final_cols[fc_i]].clone())
+            let cell_slot: u64 = row_off + final_cols[fc_i]
+            row_vec.push(take_str_slot(mut grid.flat_cells, cell_slot))
             fc_i += 1
         }
         body_rows.push(move row_vec)
@@ -1396,6 +1467,98 @@ priv fn extract_table(raw: str, sdom: SpanDom, keep: [bool], table_idx: u64) -> 
         headers: move final_headers,
         rows: move body_rows,
     })
+}
+
+/// HTML5 2D occupancy-grid table extractor supporting colspan/rowspan and layout-table filtering.
+priv fn extract_table(raw: str, sdom: SpanDom, keep: [bool], table_idx: u64) -> Option<HtmlTable> {
+    // Skip layout / presentation tables
+    let rl: view str = span_get_attr_view(raw, sdom, sdom.nodes[table_idx], ATTR_ROLE)
+    if !rl.is_empty() && (str_eq_ci(rl, "presentation") || str_eq_ci(rl, "none")) {
+        return .None
+    }
+
+    let caption: str = ""
+    let grid = TableGrid {
+        cap_cols: 8,
+        max_cols: 0,
+        grid_rows: 0,
+        real_rows: 0,
+        flat_cells: [],
+        flat_occ: [],
+        is_hdr: [],
+        total_nonempty_cells: 0,
+        pure_link_cells: 0,
+        max_cell_len: 0,
+    }
+
+    let stack: Vec<TableWalkItem> = []
+    let tmp_ch: Vec<u64> = []
+    let cell_idxs: Vec<u64> = []
+    stack.push(TableWalkItem { idx: table_idx, in_thead: false })
+    while stack.len() > 0 {
+        let item: TableWalkItem = stack.pop() catch { NotFound => break }
+        let cur: u64 = item.idx
+        if !keep[cur] {
+            continue
+        }
+        let nd: SpanNode = sdom.nodes[cur]
+        // Reject outer layout tables containing any surviving nested <table> so caller recurses cleanly
+        if nd.kind == .Element && nd.tag_id == TAG_TABLE && cur != table_idx {
+            return .None
+        }
+        if nd.kind == .Element && nd.tag_id == TAG_CAPTION && caption.is_empty() {
+            caption = extract_node_text(raw, sdom, keep, cur)
+            continue
+        }
+        if nd.kind == .Element && nd.tag_id == TAG_TR {
+            let th_count: u64 = table_collect_row_cells(sdom, keep, nd, mut cell_idxs)
+            if cell_idxs.len() == 0 {
+                continue
+            }
+            let row_is_hdr: bool = item.in_thead || th_count == cell_idxs.len()
+            let status: TableRowStatus = extract_table_row(raw, sdom, keep, cell_idxs, row_is_hdr, mut grid)
+            if status == .Reject {
+                return .None
+            }
+            if status == .BudgetFull {
+                break
+            }
+        } else {
+            let next_in_thead: bool = if nd.kind == .Element && nd.tag_id == TAG_THEAD {
+                true
+            } else if nd.kind == .Element && (nd.tag_id == TAG_TBODY || nd.tag_id == TAG_TFOOT) {
+                false
+            } else {
+                item.in_thead
+            }
+            // Push children in reverse so pop visits in document order
+            tmp_ch.clear()
+            let ch: u64 = span_first_child(nd)
+            while ch != 0 {
+                tmp_ch.push(ch)
+                ch = sdom.nodes[ch].next_sibling.to_u64()
+            }
+            let k: u64 = tmp_ch.len()
+            while k > 0 {
+                k -= 1
+                stack.push(TableWalkItem { idx: tmp_ch[k], in_thead: next_in_thead })
+            }
+        }
+    }
+
+    if grid.real_rows < 2 || grid.max_cols < 2 {
+        return .None
+    }
+    // Skip prose-wrapper layout tables (large cell in a tiny grid)
+    if grid.max_cell_len > 800 && grid.real_rows <= 3 && grid.max_cols <= 3 {
+        return .None
+    }
+    // Skip navigation-link layout tables (>= 80% pure <a> cells)
+    if grid.total_nonempty_cells > 0 && grid.pure_link_cells * 5 >= grid.total_nonempty_cells * 4 {
+        return .None
+    }
+
+    build_html_table_from_grid(move caption, move grid)
 }
 
 priv fn is_no_space_before_punct(b: u8) -> bool {
@@ -2118,7 +2281,7 @@ priv fn emit_plain_text_node(
     }
     if tid == TAG_PRE {
         let code: str = extract_raw_pre_text(raw, sdom, keep, idx)
-        if !code.trim().is_empty() {
+        if !is_trim_empty(code) {
             let s1: PlainState = emit_plain_nl(st, mut out)
             let _ = emit_plain_nl(s1, mut out)
             push_slice_nbsp_as_space(code, 0, code.len(), mut out)
@@ -2181,6 +2344,39 @@ priv fn emit_plain_text_node(
     cur
 }
 
+priv fn emit_markdown_table(tbl: HtmlTable, mut out: std.bytes.Bytes) {
+    out.push_str("\n\n")
+    if tbl.headers.len() > 0 {
+        out.push_str("| ")
+        let hi: u64 = 0
+        while hi < tbl.headers.len() {
+            if hi > 0 { out.push_str(" | ") }
+            push_md_table_cell(mut out, tbl.headers[hi])
+            hi += 1
+        }
+        out.push_str(" |\n|")
+        let hi2: u64 = 0
+        while hi2 < tbl.headers.len() {
+            out.push_str(" --- |")
+            hi2 += 1
+        }
+        out.push_str("\n")
+    }
+    let ri: u64 = 0
+    while ri < tbl.rows.len() {
+        out.push_str("| ")
+        let ci: u64 = 0
+        while ci < tbl.rows[ri].len() {
+            if ci > 0 { out.push_str(" | ") }
+            push_md_table_cell(mut out, tbl.rows[ri][ci])
+            ci += 1
+        }
+        out.push_str(" |\n")
+        ri += 1
+    }
+    out.push_str("\n")
+}
+
 priv fn emit_markdown_node(
     raw: str,
     sdom: SpanDom,
@@ -2231,7 +2427,6 @@ priv fn emit_markdown_node(
     if tid == TAG_H1 || tid == TAG_H2 || tid == TAG_H3 || tid == TAG_H4 {
         let txt: str = extract_node_text(raw, sdom, keep, idx)
         if !txt.is_empty() {
-            headings.push(txt.clone())
             out.push_str("\n\n")
             if tid == TAG_H1 { out.push_str("# ") }
             else if tid == TAG_H2 { out.push_str("## ") }
@@ -2239,6 +2434,7 @@ priv fn emit_markdown_node(
             else { out.push_str("#### ") }
             out.push_str(txt)
             out.push_str("\n\n")
+            headings.push(move txt)
         }
         return
     }
@@ -2262,7 +2458,7 @@ priv fn emit_markdown_node(
     }
     if tid == TAG_PRE {
         let code: str = extract_raw_pre_text(raw, sdom, keep, idx)
-        if !code.trim().is_empty() {
+        if !is_trim_empty(code) {
             let lang: str = detect_pre_code_lang(raw, sdom, keep, idx)
             let fence: str = make_code_fence(code)
             out.push_str("\n\n")
@@ -2288,36 +2484,7 @@ priv fn emit_markdown_node(
     }
     if tid == TAG_TABLE {
         if extract_table(raw, sdom, keep, idx) is .Some(tbl) {
-            out.push_str("\n\n")
-            if tbl.headers.len() > 0 {
-                out.push_str("| ")
-                let hi: u64 = 0
-                while hi < tbl.headers.len() {
-                    if hi > 0 { out.push_str(" | ") }
-                    push_md_table_cell(mut out, tbl.headers[hi])
-                    hi += 1
-                }
-                out.push_str(" |\n|")
-                let hi2: u64 = 0
-                while hi2 < tbl.headers.len() {
-                    out.push_str(" --- |")
-                    hi2 += 1
-                }
-                out.push_str("\n")
-            }
-            let ri: u64 = 0
-            while ri < tbl.rows.len() {
-                out.push_str("| ")
-                let ci: u64 = 0
-                while ci < tbl.rows[ri].len() {
-                    if ci > 0 { out.push_str(" | ") }
-                    push_md_table_cell(mut out, tbl.rows[ri][ci])
-                    ci += 1
-                }
-                out.push_str(" |\n")
-                ri += 1
-            }
-            out.push_str("\n")
+            emit_markdown_table(tbl, mut out)
             tables.push(move tbl)
             return
         }
@@ -2336,13 +2503,13 @@ priv fn emit_markdown_node(
     }
     if tid == TAG_A {
         let txt: str = extract_node_text(raw, sdom, keep, idx)
-        let href: view str = span_get_attr_view(raw, sdom, nd, ATTR_HREF)
-        if !txt.is_empty() && !href.is_empty() {
-            links.push(HtmlLink { text: txt.clone(), href: href.to_owned() })
-        }
         if !txt.is_empty() {
             out.push_str(txt)
             out.push_str(" ")
+            let href: view str = span_get_attr_view(raw, sdom, nd, ATTR_HREF)
+            if !href.is_empty() {
+                links.push(HtmlLink { text: move txt, href: href.to_owned() })
+            }
         }
         return
     }
@@ -2401,11 +2568,6 @@ pub fn extract_plain_text_detailed(raw_html: str, opts: ExtractOptions) -> Plain
             let ns_bytes: u64 = bytes_scanned + ns_dom.bytes_scanned
             let ns_nodes: u64 = nodes_allocated + ns_dom.nodes.len()
             let ns_trunc: bool = truncated || ns_dom.truncated
-            let ns_trunc_str: str = if ns_dom.truncated {
-                truncation_reason_str(ns_dom.truncation_reason)
-            } else {
-                trunc_str.clone()
-            }
             let ns_sel = select_main_content_span_opts(ns_html, ns_dom, opts.include_comments, !opts.include_figures)
             let ns_root_idx: u64 = ns_sel.0
             let ns_keep: Vec<bool> = ns_sel.1
@@ -2424,10 +2586,13 @@ pub fn extract_plain_text_detailed(raw_html: str, opts: ExtractOptions) -> Plain
                 ns_text = into_trimmed_str_fast(move ns_buf3)
             }
             if ns_text.len() > text.len() {
+                if ns_dom.truncated {
+                    trunc_str = truncation_reason_str(ns_dom.truncation_reason)
+                }
                 return PlainTextResult {
                     text: move ns_text,
                     truncated: ns_trunc,
-                    truncation_reason: move ns_trunc_str,
+                    truncation_reason: move trunc_str,
                     bytes_scanned: ns_bytes,
                     nodes_allocated: ns_nodes,
                 }
@@ -2486,13 +2651,12 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
             } else if tid == TAG_META {
                 let nm: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_NAME)
                 if !nm.is_empty() {
-                    let nlow: str = ascii_lower(nm)
-                    if nlow == "description" && desc.is_empty() {
+                    if desc.is_empty() && str_eq_ci(nm, "description") {
                         let cval: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_CONTENT)
                         if !cval.is_empty() {
                             desc = cval.to_owned()
                         }
-                    } else if nlow == "author" && author.is_empty() {
+                    } else if author.is_empty() && str_eq_ci(nm, "author") {
                         let raw_a: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_CONTENT)
                         if !raw_a.is_empty() {
                             let at: str = raw_a.trim()
@@ -2500,7 +2664,7 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
                                 author = move at
                             }
                         }
-                    } else if nlow == "date" && published.is_empty() {
+                    } else if published.is_empty() && str_eq_ci(nm, "date") {
                         let raw_d: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_CONTENT)
                         if !raw_d.is_empty() {
                             let dt: str = raw_d.trim()
@@ -2512,8 +2676,7 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
                 }
                 let prop: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_PROPERTY)
                 if !prop.is_empty() {
-                    let plow: str = ascii_lower(prop)
-                    if plow == "article:author" && author.is_empty() {
+                    if author.is_empty() && str_eq_ci(prop, "article:author") {
                         let raw_a: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_CONTENT)
                         if !raw_a.is_empty() {
                             let at: str = raw_a.trim()
@@ -2521,7 +2684,7 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
                                 author = move at
                             }
                         }
-                    } else if plow == "article:published_time" && published.is_empty() {
+                    } else if published.is_empty() && str_eq_ci(prop, "article:published_time") {
                         let raw_d: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_CONTENT)
                         if !raw_d.is_empty() {
                             let dt: str = raw_d.trim()
@@ -2529,7 +2692,7 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
                                 published = move dt
                             }
                         }
-                    } else if plow == "product:price:amount" && price.is_empty() {
+                    } else if price.is_empty() && str_eq_ci(prop, "product:price:amount") {
                         let raw_p: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_CONTENT)
                         if !raw_p.is_empty() {
                             let pt: str = raw_p.trim()
@@ -2551,7 +2714,7 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
 
             if price.is_empty() && nd.attr_len > 0u16 {
                 let ip: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_ITEMPROP)
-                let is_itemprop_price: bool = !ip.is_empty() && ascii_lower(ip) == "price"
+                let is_itemprop_price: bool = !ip.is_empty() && str_eq_ci(ip, "price")
                 if is_itemprop_price {
                     let pc: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_CONTENT)
                     if !pc.is_empty() {
@@ -2568,7 +2731,7 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
                     }
                 } else {
                     let cls: view str = span_get_attr_view(raw_html, sdom, nd, ATTR_CLASS)
-                    if !cls.is_empty() && ascii_lower(cls).contains("price-box") {
+                    if !cls.is_empty() && slice_contains_ci(cls, 0, cls.len(), "price-box") {
                         let ptxt: str = extract_price_text_bounded(raw_html, sdom, i)
                         if starts_with_currency(ptxt) && ptxt.len() <= 24 {
                             price = move ptxt

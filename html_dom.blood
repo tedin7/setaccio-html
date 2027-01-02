@@ -1490,6 +1490,141 @@ priv fn auto_close_implicit_span(mut stack: Vec<OpenFrame>, nodes: [SpanNode], n
     }
 }
 
+@derive(Copy)
+priv struct CapBudget {
+    cap: u64
+    projected: bool
+}
+
+priv fn grow_span_nodes(move old: Vec<SpanNode>, new_cap: u64) -> Vec<SpanNode> {
+    let out: Vec<SpanNode> = Vec.with_capacity(new_cap)
+    let k: u64 = 0
+    let ol: u64 = old.len()
+    while k < ol {
+        out.push(old[k])
+        k += 1
+    }
+    out
+}
+
+priv fn grow_span_attrs(move old: Vec<SpanAttr>, new_cap: u64) -> Vec<SpanAttr> {
+    let out: Vec<SpanAttr> = Vec.with_capacity(new_cap)
+    let k: u64 = 0
+    let ol: u64 = old.len()
+    while k < ol {
+        out.push(old[k])
+        k += 1
+    }
+    out
+}
+
+priv fn maybe_grow_nodes(
+    mut nodes: Vec<SpanNode>,
+    mut budget: CapBudget,
+    pos: u64,
+    n: u64,
+    max_nodes: u64,
+) {
+    if budget.cap < 131072 || nodes.len() < budget.cap || pos == 0 {
+        return
+    }
+    let target_cap: u64 = if !budget.projected {
+        budget.projected = true
+        if pos < n {
+            let proj: u64 = (nodes.len() * n) / pos
+            let with_margin: u64 = proj + proj / 12 + 1024
+            let min_p: u64 = budget.cap + 65536
+            let max_p: u64 = budget.cap * 8
+            let clamped: u64 = if with_margin < min_p {
+                min_p
+            } else if with_margin > max_p {
+                max_p
+            } else {
+                with_margin
+            }
+            if max_nodes > 0 && clamped > max_nodes { max_nodes } else { clamped }
+        } else {
+            let end_cap: u64 = budget.cap + 1024
+            if max_nodes > 0 && end_cap > max_nodes { max_nodes } else { end_cap }
+        }
+    } else {
+        let step_cap: u64 = if pos < n { budget.cap + 131072 } else { budget.cap + 1024 }
+        if max_nodes > 0 && step_cap > max_nodes { max_nodes } else { step_cap }
+    }
+    let final_cap: u64 = if target_cap <= nodes.len() { nodes.len() + 1 } else { target_cap }
+    let empty: Vec<SpanNode> = []
+    let old: Vec<SpanNode> = std.mem.replace(mut nodes, move empty)
+    nodes = grow_span_nodes(move old, final_cap)
+    budget.cap = final_cap
+}
+
+priv fn maybe_grow_attrs(
+    mut attrs_pool: Vec<SpanAttr>,
+    mut budget: CapBudget,
+    pos: u64,
+    n: u64,
+) {
+    if budget.cap < 65536 || attrs_pool.len() < budget.cap || pos == 0 {
+        return
+    }
+    let target_cap: u64 = if !budget.projected {
+        budget.projected = true
+        if pos < n {
+            let proj: u64 = (attrs_pool.len() * n) / pos
+            let with_margin: u64 = proj + proj / 12 + 1024
+            let min_p: u64 = budget.cap + 32768
+            let max_p: u64 = budget.cap * 8
+            if with_margin < min_p {
+                min_p
+            } else if with_margin > max_p {
+                max_p
+            } else {
+                with_margin
+            }
+        } else {
+            budget.cap + 1024
+        }
+    } else if pos < n {
+        budget.cap + 65536
+    } else {
+        budget.cap + 1024
+    }
+    let final_cap: u64 = if target_cap <= attrs_pool.len() { attrs_pool.len() + 1 } else { target_cap }
+    let empty: Vec<SpanAttr> = []
+    let old: Vec<SpanAttr> = std.mem.replace(mut attrs_pool, move empty)
+    attrs_pool = grow_span_attrs(move old, final_cap)
+    budget.cap = final_cap
+}
+
+@inline
+priv fn push_span_node(
+    mut nodes: Vec<SpanNode>,
+    mut budget: CapBudget,
+    pos: u64,
+    n: u64,
+    max_nodes: u64,
+    nd: SpanNode,
+) {
+    if budget.cap >= 131072 && nodes.len() >= budget.cap && pos > 0 {
+        maybe_grow_nodes(mut nodes, mut budget, pos, n, max_nodes)
+    }
+    nodes.push(nd)
+}
+
+@inline
+priv fn push_span_attr(
+    mut attrs_pool: Vec<SpanAttr>,
+    mut budget: CapBudget,
+    pos: u64,
+    n: u64,
+    a: SpanAttr,
+) {
+    if budget.cap >= 65536 && attrs_pool.len() >= budget.cap && pos > 0 {
+        maybe_grow_attrs(mut attrs_pool, mut budget, pos, n)
+    }
+    attrs_pool.push(a)
+}
+
 priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -> SpanDom {
     let bs: [u8] = html
     let input_over_cap: bool = max_input_bytes > 0 && bs.len() > max_input_bytes
@@ -1503,8 +1638,11 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
     let est: u64 = n / 64 + 64
     let base_cap: u64 = if est > 131072 { 131072 } else { est }
     let init_cap: u64 = if max_nodes > 0 && max_nodes < base_cap { max_nodes } else { base_cap }
+    let attrs_init_cap: u64 = init_cap / 2 + 32
     let nodes: Vec<SpanNode> = Vec.with_capacity(init_cap)
-    let attrs_pool: Vec<SpanAttr> = Vec.with_capacity(init_cap / 2 + 32)
+    let attrs_pool: Vec<SpanAttr> = Vec.with_capacity(attrs_init_cap)
+    let nodes_budget: CapBudget = CapBudget { cap: init_cap, projected: false }
+    let attrs_budget: CapBudget = CapBudget { cap: attrs_init_cap, projected: false }
     let other_tags: Vec<SpanSlice> = []
     let decoded_buf = std.bytes.Bytes.with_capacity(n / 128 + 64)
     // Pre-seed "64" at offset 0..2 for zero-alloc clamped colspan/rowspan values.
@@ -1654,7 +1792,10 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                 let tinfo: (u8, u16) = classify_tag_slice(bs, t_st, t_en)
                 let tid: u8 = tinfo.0
                 let tflags: u16 = tinfo.1
-                let skip_dead_attrs: bool = tid == TAG_SCRIPT || tid == TAG_STYLE || tid == TAG_NOSCRIPT || tid == TAG_XMP || tid == TAG_SVG
+                let at_max_depth_elide: bool = stack.len() >= max_depth
+                    && (tid == TAG_DIV || tid == TAG_SPAN || tid == TAG_SECTION || (tflags & TF_ELIDED_FMT) != 0u16)
+                let skip_dead_attrs: bool = at_max_depth_elide
+                    || tid == TAG_SCRIPT || tid == TAG_STYLE || tid == TAG_NOSCRIPT || tid == TAG_XMP || tid == TAG_SVG
                 let is_cell_tag: bool = tid == TAG_TD || tid == TAG_TH
                 let a_start: u32 = attrs_pool.len().to_u32()
                 let a_count: u16 = 0u16
@@ -1774,13 +1915,20 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                         skip_attr = true
                     }
                     if want_attr && !val_too_large && !skip_attr {
-                        attrs_pool.push(SpanAttr { val_start: aval_start, meta: aval_meta })
+                        push_span_attr(mut attrs_pool, mut attrs_budget, j, n, SpanAttr { val_start: aval_start, meta: aval_meta })
                         a_count += 1u16
                     } else if j == a_st && j < n {
                         j += 1
                     }
                 }
                 i = j
+
+                if at_max_depth_elide {
+                    if (tflags & TF_ELIDED_FMT) != 0u16 {
+                        any_fmt_elided = true
+                    }
+                    continue
+                }
 
                 if stack.len() >= 24 && a_count == 0u16 && !self_closing && (tflags & TF_ELIDED_FMT) != 0u16 {
                     any_fmt_elided = true
@@ -1803,7 +1951,7 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                 } else {
                     0u16
                 }
-                nodes.push(SpanNode {
+                push_span_node(mut nodes, mut nodes_budget, i, n, max_nodes, SpanNode {
                     parent: parent_idx_u32,
                     first_or_tstart: 0u32,
                     next_sibling: 0u32,
@@ -1837,7 +1985,7 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                             }
                         }
                         let t_idx_u32: u32 = nodes.len().to_u32()
-                        nodes.push(SpanNode {
+                        push_span_node(mut nodes, mut nodes_budget, close_pos, n, max_nodes, SpanNode {
                             parent: new_idx_u32,
                             first_or_tstart: rt_start,
                             next_sibling: 0u32,
@@ -1912,7 +2060,7 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
             }
             let parent_idx_u32: u32 = stack[stack.len() - 1].node_idx
             let t_idx_u32: u32 = nodes.len().to_u32()
-            nodes.push(SpanNode {
+            push_span_node(mut nodes, mut nodes_budget, i, n, max_nodes, SpanNode {
                 parent: parent_idx_u32,
                 first_or_tstart: t_start,
                 next_sibling: 0u32,

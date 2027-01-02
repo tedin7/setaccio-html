@@ -1353,3 +1353,283 @@ test "v050_dl_link_farm_pruned_and_substantive_glossary_dl_kept" {
     assert glossary_plain.contains("Arena Allocation")
     assert glossary_plain.contains("Zero-Copy Slicing")
 }
+
+test "test_spandom_table_text_node_no_trap" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><head><title>Large Table Regression</title></head><body><main><article><h1>Large Table Test</h1>")
+    let i: u64 = 0
+    while i < 45 {
+        buf.push_str("<p>Leading prose paragraph ")
+        buf.push_u64(i)
+        buf.push_str(": deterministic streaming parser benchmark notes covering flat arena memory layouts and bounded traversal across documents.</p>")
+        i += 1
+    }
+    buf.push_str("<table>loose table prefix text<thead><tr><th>Metric</th><th>Score</th></tr></thead>loose text before tbody<tbody>bare text before row1<tr><td>Throughput</td><td>980 MB/s</td></tr>bare text between rows<tr><td>Latency</td><td>1.2 ms</td></tr>bare text after row2</tbody>loose text after tbody</table>")
+    buf.push_str("</article></main></body></html>")
+    let html: str = bytes_to_str_safe(buf)
+    assert html.len() > 5000
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Leading prose paragraph 0:")
+    assert plain.contains("Leading prose paragraph 44:")
+    assert plain.contains("Throughput")
+    assert plain.contains("980 MB/s")
+    assert plain.contains("Latency")
+    assert plain.contains("1.2 ms")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("Leading prose paragraph 0:")
+    assert res.markdown.contains("Leading prose paragraph 44:")
+    assert res.markdown.contains("Throughput")
+    assert res.markdown.contains("980 MB/s")
+    assert res.markdown.contains("Latency")
+    assert res.markdown.contains("1.2 ms")
+    assert res.tables.len() == 1
+    assert res.tables[0].headers.len() == 2
+    assert res.tables[0].rows.len() == 2
+}
+
+test "test_spandom_custom_tags_colspan_clamp_and_entities" {
+    let html: str = "<html><head><title>Entity &mdash; Roundtrip</title></head><body><main><article><h1>Custom &mdash; Elements</h1><My-Custom-Card id=\"card&mdash;1\" aria-label=\"Editor&#x2019;s&nbsp;pick\"><p>Custom card prose&nbsp;&mdash; editor&#x2019;s\u{00a0}deterministic summary across flat arenas.</p></MY-CUSTOM-CARD><p>Second substantive paragraph confirming full entity decoding and custom element traversal.</p><fieldset><legend>Comments</legend><p>Fieldset note inside article.</p></fieldset><cite>Author Name</cite><table><thead><tr><th>Column</th><th>Metric</th></tr></thead><tbody><tr><td colspan=\"99999\" rowspan=\"500\">Cell&nbsp;Alpha&mdash;1</td></tr></tbody></table></article></main></body></html>"
+    let dom: HtmlDom = parse_html_dom(html)
+    let saw_custom: bool = false
+    let saw_fieldset: bool = false
+    let saw_legend: bool = false
+    let saw_cite: bool = false
+    let saw_clamped_td: bool = false
+    let custom_idx: u64 = 0
+    let cite_idx: u64 = 0
+    let i: u64 = 0
+    while i < dom.nodes.len() {
+        let nd: HtmlNode = dom.nodes[i]
+        if nd.kind == .Element {
+            if nd.text == "my-custom-card" {
+                saw_custom = true
+                custom_idx = i
+                if html_get_attr(dom, i, "id") is .Some(idv) {
+                    assert idv == "card—1"
+                } else {
+                    assert false
+                }
+                if html_get_attr(dom, i, "aria-label") is .Some(al) {
+                    assert al == "Editor\u{2019}s pick"
+                } else {
+                    assert false
+                }
+            } else if nd.text == "fieldset" {
+                saw_fieldset = true
+            } else if nd.text == "legend" {
+                saw_legend = true
+            } else if nd.text == "cite" {
+                saw_cite = true
+                cite_idx = i
+            } else if nd.text == "td" {
+                if html_get_attr(dom, i, "colspan") is .Some(cs) {
+                    assert cs == "64"
+                } else {
+                    assert false
+                }
+                if html_get_attr(dom, i, "rowspan") is .Some(rs) {
+                    assert rs == "64"
+                    saw_clamped_td = true
+                } else {
+                    assert false
+                }
+            }
+        }
+        i += 1
+    }
+    assert saw_custom
+    assert saw_fieldset
+    assert saw_legend
+    assert saw_cite
+    assert saw_clamped_td
+    assert dom.nodes[cite_idx].parent == dom.nodes[custom_idx].parent
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Custom card prose — editor\u{2019}s deterministic summary")
+    assert plain.contains("Author Name")
+    assert plain.contains("Cell Alpha—1")
+    assert !plain.contains("\u{00a0}")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.title == "Entity — Roundtrip"
+    assert res.markdown.contains("Custom card prose — editor\u{2019}s deterministic summary")
+    assert res.markdown.contains("Author Name")
+    assert res.markdown.contains("Cell Alpha—1")
+    assert !res.markdown.contains("\u{00a0}")
+}
+
+test "test_include_comments_negative_control_and_xss_sanitization" {
+    let opts: ExtractOptions = extract_options_with_comments()
+
+    let comment_free_html: str = "<html><head><title>Comment-Free Report</title></head><body><div id=\"wrapper\"><main><article><h1>Zero Comments Architecture</h1><p>Primary article paragraph detailing deterministic streaming parsers, bounded arena allocations, and reproducible verification across large corpora.</p><p>Second substantive paragraph confirming that opt-in comment extraction never pulls in unrelated sidebars, newsletter forms, or related link lists.</p><form class=\"newsletter-form\"><p>Subscribe to our weekly newsletter digest today.</p><input type=\"email\" name=\"email\"><button>Subscribe</button></form><div class=\"related-posts\"><h3>Related Stories</h3><ul><li><a href=\"https://example.org/r1\">Related Story Alpha</a></li><li><a href=\"https://example.org/r2\">Related Story Beta</a></li><li><a href=\"https://example.org/r3\">Related Story Gamma</a></li></ul></div></article></main><aside class=\"sidebar\"><p>Sidebar advertisement and promotional widget text that must remain excluded.</p></aside></div></body></html>"
+    let cf_default: str = extract_plain_text(comment_free_html)
+    let cf_comments: str = extract_plain_text_with(comment_free_html, opts)
+    assert cf_default.contains("Primary article paragraph detailing deterministic")
+    assert cf_comments.contains("Primary article paragraph detailing deterministic")
+    assert !cf_comments.contains("Sidebar advertisement")
+    assert !cf_comments.contains("Subscribe to our weekly newsletter")
+    assert !cf_comments.contains("Related Story Alpha")
+
+    let html: str = "<html><head><title>Security Audit</title></head><body><div id=\"wrapper\"><main><article><h1>Sanitization Report</h1><p>First substantive paragraph explaining deterministic DOM pruning, raw-text script skipping, and embedded danger-tag sanitization across untrusted pages.</p><p>Second substantive paragraph confirming that opt-in comment mode preserves genuine discussion text without re-enabling chrome or script execution vectors.</p><p>Third substantive paragraph documenting zero raw NBSP normalization across both plain text and Markdown renderers.</p><form class=\"newsletter-form\"><p>Subscribe to our weekly newsletter digest today.</p><input type=\"email\" name=\"email\"><button>Subscribe</button></form><div class=\"related-posts\"><h3>Related Stories</h3><ul><li><a href=\"https://example.org/rel/1\">Related Story One</a></li><li><a href=\"https://example.org/rel/2\">Related Story Two</a></li><li><a href=\"https://example.org/rel/3\">Related Story Three</a></li></ul></div></article></main><div id=\"comments\"><ol class=\"commentlist\"><li class=\"comment\"><p>Genuine reader discussion note\u{00a0}with&nbsp;verified benchmark observations.</p><script>alert(1)</script><iframe src=\"https://evil.example.com/x\"></iframe><p>Escaped payload check &lt;script&gt;injected()&lt;/script&gt; trailing comment prose.</p></li></ol></div><aside class=\"sidebar\"><p>Sidebar promo block and unrelated widget copy that must stay pruned.</p></aside></div></body></html>"
+
+    let plain_default: str = extract_plain_text(html)
+    assert plain_default.contains("First substantive paragraph explaining deterministic")
+    assert !plain_default.contains("Genuine reader discussion note")
+    assert !plain_default.contains("Sidebar promo block")
+    assert !plain_default.contains("Subscribe to our weekly newsletter")
+    assert !plain_default.contains("Related Story One")
+    assert !plain_default.contains("alert(1)")
+    assert !plain_default.contains("evil.example.com")
+    assert !plain_default.contains("<script")
+    assert !plain_default.contains("</script")
+    assert !plain_default.contains("<iframe")
+    assert !plain_default.contains("\u{00a0}")
+
+    let res_default: HtmlResult = extract_html(html)
+    assert res_default.markdown.contains("First substantive paragraph explaining deterministic")
+    assert !res_default.markdown.contains("Genuine reader discussion note")
+    assert !res_default.markdown.contains("Sidebar promo block")
+    assert !res_default.markdown.contains("Subscribe to our weekly newsletter")
+    assert !res_default.markdown.contains("Related Story One")
+    assert !res_default.markdown.contains("alert(1)")
+    assert !res_default.markdown.contains("evil.example.com")
+    assert !res_default.markdown.contains("<script")
+    assert !res_default.markdown.contains("</script")
+    assert !res_default.markdown.contains("<iframe")
+    assert !res_default.markdown.contains("\u{00a0}")
+
+    let plain_cmt: str = extract_plain_text_with(html, opts)
+    assert plain_cmt.contains("First substantive paragraph explaining deterministic")
+    assert plain_cmt.contains("Genuine reader discussion note with verified benchmark observations.")
+    assert plain_cmt.contains("Escaped payload check")
+    assert !plain_cmt.contains("Sidebar promo block")
+    assert !plain_cmt.contains("Subscribe to our weekly newsletter")
+    assert !plain_cmt.contains("Related Story One")
+    assert !plain_cmt.contains("alert(1)")
+    assert !plain_cmt.contains("evil.example.com")
+    assert !plain_cmt.contains("<script")
+    assert !plain_cmt.contains("</script")
+    assert !plain_cmt.contains("<iframe")
+    assert !plain_cmt.contains("\u{00a0}")
+
+    let res_cmt: HtmlResult = extract_html_with(html, opts)
+    assert res_cmt.markdown.contains("First substantive paragraph explaining deterministic")
+    assert res_cmt.markdown.contains("Genuine reader discussion note with verified benchmark observations.")
+    assert res_cmt.markdown.contains("Escaped payload check")
+    assert !res_cmt.markdown.contains("Sidebar promo block")
+    assert !res_cmt.markdown.contains("Subscribe to our weekly newsletter")
+    assert !res_cmt.markdown.contains("Related Story One")
+    assert !res_cmt.markdown.contains("alert(1)")
+    assert !res_cmt.markdown.contains("evil.example.com")
+    assert !res_cmt.markdown.contains("<script")
+    assert !res_cmt.markdown.contains("</script")
+    assert !res_cmt.markdown.contains("<iframe")
+    assert !res_cmt.markdown.contains("\u{00a0}")
+}
+
+test "test_attr_flags_itemprop_p_vs_div_and_first_occurrence" {
+    let p_html: str = "<html><body><div id=\"story\"><p itemprop=\"articleBody\">Lead paragraph inside p-tagged articleBody describing deterministic flat arena storage and bounded linear traversal.</p><p>Follow-up sibling paragraph that must survive alongside the first paragraph because p is not promoted to an exclusive root.</p></div></body></html>"
+    let p_dom: HtmlDom = parse_html_dom(p_html)
+    let p_sel = select_main_content(p_dom)
+    assert p_sel.1[p_sel.0]
+    assert p_dom.nodes[p_sel.0].text != "p"
+    let p_plain: str = extract_plain_text(p_html)
+    assert p_plain.contains("Lead paragraph inside p-tagged articleBody")
+    assert p_plain.contains("Follow-up sibling paragraph that must survive")
+
+    let div_html: str = "<html><body><div id=\"page\"><div itemprop=\"articleBody\"><p>Primary body inside div-tagged articleBody covering deterministic DOM cleaning and stable extraction.</p><p>Second paragraph inside div articleBody confirming semantic root promotion.</p></div><div class=\"sidebar widget\"><p>Long unrelated sidebar widget blurb repeating promotional newsletter calls and author notes that must stay excluded.</p></div></div></body></html>"
+    let d_dom: HtmlDom = parse_html_dom(div_html)
+    let d_sel = select_main_content(d_dom)
+    assert d_sel.1[d_sel.0]
+    assert d_dom.nodes[d_sel.0].text == "div"
+    if html_get_attr(d_dom, d_sel.0, "itemprop") is .Some(ip) {
+        assert ip == "articleBody"
+    } else {
+        assert false
+    }
+    let d_plain: str = extract_plain_text(div_html)
+    assert d_plain.contains("Primary body inside div-tagged articleBody")
+    assert !d_plain.contains("Long unrelated sidebar widget blurb")
+
+    let art_html: str = "<html><body><main><article><h1>Invariant Check</h1><span itemprop=\"datePublished\">2026-01-01</span><p>First substantive article paragraph establishing sufficient prose mass for clean structural extraction and microdata filtering.</p><p>Second substantive article paragraph verifying carousel slide pruning and ARIA table role semantics across both plain text and Markdown.</p><div class=\"owl-stage\"><div class=\"owl-item cloned\"><p>Duplicate slide text</p></div><div class=\"owl-item\"><p>Real slide text</p></div></div><table role=\"presentation\"><tr><td>Layout Cell One</td><td>Layout Cell Two</td></tr><tr><td>Layout Cell Three</td><td>Layout Cell Four</td></tr></table><table role=\"table\"><thead><tr><th>Name</th><th>Value</th></tr></thead><tbody><tr><td>Latency</td><td>1.1 ms</td></tr><tr><td>Throughput</td><td>950 MB/s</td></tr></tbody></table><table role=\"table\" role=\"presentation\"><thead><tr><th>Stage</th><th>Status</th></tr></thead><tbody><tr><td>Parse</td><td>Pass</td></tr><tr><td>Clean</td><td>Pass</td></tr></tbody></table></article></main></body></html>"
+    let art_plain: str = extract_plain_text(art_html)
+    assert art_plain.contains("First substantive article paragraph")
+    assert art_plain.contains("Real slide text")
+    assert !art_plain.contains("Duplicate slide text")
+    assert !art_plain.contains("2026-01-01")
+
+    let art_res: HtmlResult = extract_html(art_html)
+    assert art_res.markdown.contains("First substantive article paragraph")
+    assert art_res.markdown.contains("Real slide text")
+    assert !art_res.markdown.contains("Duplicate slide text")
+    assert !art_res.markdown.contains("2026-01-01")
+    assert art_res.tables.len() == 2
+    assert art_res.tables[0].headers[0] == "Name"
+    assert art_res.tables[1].headers[0] == "Stage"
+}
+
+test "test_attr_flags_pass3_chrome_aria_label_vs_body_cue" {
+    let html_basic: str = "<html><body><div id=\"page\"><div aria-label=\"article body\"><p>Primary engineering report inside an aria-label article body container describing deterministic arena allocation and linear-time HTML extraction.</p><p>Second substantive paragraph confirming that article body content survives cleanly while sidebar widgets are pruned.</p><p>Third substantive paragraph establishing strong prose density and punctuation across the document body.</p></div><div class=\"sidebar widget\"><p>Sidebar widget promotional text listing unrelated archive links and newsletter teasers that must be pruned cleanly.</p><p>Additional sidebar widget filler paragraph repeating navigation promos.</p></div></div></body></html>"
+    let plain_basic: str = extract_plain_text(html_basic)
+    assert plain_basic.contains("Primary engineering report inside an aria-label article body container")
+    assert !plain_basic.contains("Sidebar widget promotional text")
+
+    let res_basic: HtmlResult = extract_html(html_basic)
+    assert res_basic.markdown.contains("Primary engineering report inside an aria-label article body container")
+    assert !res_basic.markdown.contains("Sidebar widget promotional text")
+
+    let html_guard: str = "<html><body><div class=\"widget\" aria-label=\"article body\"><p>First guarded paragraph inside a widget container carrying an explicit aria-label article body cue so Pass 3 chrome scoring does not falsely penalize substantive prose.</p><p>Second guarded paragraph verifying that linear-time DOM traversal preserves multi-paragraph editorial bodies wrapped in generic CMS widget shells.</p><p>Third guarded paragraph confirming deterministic scoring margins against unguarded sibling widget boxes across repeated extraction passes.</p><p>Fourth guarded paragraph concluding the primary report with clear sentence boundaries, balanced punctuation, and zero boilerplate links.</p></div><div class=\"widget\"><p>First unguarded sibling widget paragraph containing generic promotional summaries and archival announcements that Pass 3 chrome detection should down-score cleanly.</p><p>Second unguarded sibling widget paragraph repeating secondary portal descriptions and recurring site notices unrelated to the main editorial report.</p><p>Third unguarded sibling widget paragraph providing additional non-article filler text to verify the chrome penalty separates it from the guarded article body.</p></div></body></html>"
+    let g_dom: HtmlDom = parse_html_dom(html_guard)
+    let g_sel = select_main_content(g_dom)
+    assert g_sel.1[g_sel.0]
+    if html_get_attr(g_dom, g_sel.0, "aria-label") is .Some(al) {
+        assert al == "article body"
+    } else {
+        assert false
+    }
+    let plain_guard: str = extract_plain_text(html_guard)
+    assert plain_guard.contains("First guarded paragraph inside a widget container")
+    assert !plain_guard.contains("First unguarded sibling widget paragraph")
+
+    let res_guard: HtmlResult = extract_html(html_guard)
+    assert res_guard.markdown.contains("First guarded paragraph inside a widget container")
+    assert !res_guard.markdown.contains("First unguarded sibling widget paragraph")
+}
+
+test "test_include_comments_determinism_bit_exact" {
+    let html: str = "<html><head><title>Determinism &mdash; Verification Report</title><meta name=\"description\" content=\"Bit-exact extraction check\"><meta name=\"author\" content=\"Alex Rivera\"></head><body><div id=\"wrapper\"><main><article><h1>Bit-Exact Comments Mode</h1><p>First substantive paragraph explaining deterministic flat arena allocation, entity decoding&nbsp;&mdash; editor&#x2019;s baseline, and reproducible output bytes.</p><p>Second substantive paragraph covering structured code fences and occupancy-grid tables across repeated runs.</p><pre><code class=\"language-rust\">fn hash(x: u64) -&gt; u64 { x ^ 0x9E37 }</code></pre><table><thead><tr><th>Stage</th><th>Budget</th></tr></thead><tbody><tr><td>Parse</td><td>O(N)</td></tr><tr><td>Clean</td><td>O(N)</td></tr></tbody></table></article></main><section id=\"comments\"><ol class=\"commentlist\"><li><p>First reader comment verifying deterministic comment ordering and clean text output.</p></li><li><p>Second reader comment confirming stable Markdown and table serialization across repeated calls.</p></li></ol><form id=\"respond\"><p>Leave a Reply</p><input type=\"email\" name=\"email\"></form></section><aside class=\"sidebar\"><p>Sidebar promo text that must stay excluded.</p></aside></div></body></html>"
+    let opts: ExtractOptions = extract_options_with_comments()
+
+    let p1: str = extract_plain_text_with(html, opts)
+    let p2: str = extract_plain_text_with(html, opts)
+    assert p1 == p2
+    assert p1.contains("First reader comment verifying deterministic")
+    assert p1.contains("Second reader comment confirming stable")
+    assert p1.contains("fn hash(x: u64) -> u64")
+    assert p1.contains("Parse")
+    assert !p1.contains("Leave a Reply")
+    assert !p1.contains("Sidebar promo text")
+
+    let r1: HtmlResult = extract_html_with(html, opts)
+    let r2: HtmlResult = extract_html_with(html, opts)
+    assert r1.title == r2.title
+    assert r1.markdown == r2.markdown
+    assert r1.clean_bytes == r2.clean_bytes
+    assert r1.raw_bytes == r2.raw_bytes
+    assert r1.headings.len() == r2.headings.len()
+    assert r1.links.len() == r2.links.len()
+    assert r1.meta.description == r2.meta.description
+    assert r1.meta.author == r2.meta.author
+    assert r1.tables.len() == 1
+    assert r2.tables.len() == 1
+    assert r1.tables[0].headers.len() == r2.tables[0].headers.len()
+    assert r1.tables[0].rows.len() == r2.tables[0].rows.len()
+    assert r1.tables[0].rows[0][0] == r2.tables[0].rows[0][0]
+    assert r1.tables[0].rows[1][1] == r2.tables[0].rows[1][1]
+    assert r1.markdown.contains("```rust")
+    assert r1.markdown.contains("First reader comment verifying deterministic")
+    assert !r1.markdown.contains("Leave a Reply")
+    assert !r1.markdown.contains("Sidebar promo text")
+}

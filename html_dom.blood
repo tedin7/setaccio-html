@@ -1703,15 +1703,61 @@ priv fn auto_close_implicit_span(
         }
     } else if (new_id == TAG_DT || new_id == TAG_DD) && (top_id == TAG_DT || top_id == TAG_DD) {
         pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
-    } else if (new_id == TAG_TD || new_id == TAG_TH) && (top_id == TAG_TD || top_id == TAG_TH) {
-        pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
-    } else if new_id == TAG_TR && (top_id == TAG_TD || top_id == TAG_TH || top_id == TAG_TR) {
-        while stack.len() > 1 {
-            let cur_id: u8 = span_node_tag_id(slab_node_at(node_slabs, stack[stack.len() - 1].node_idx.to_u64()))
-            if cur_id == TAG_TD || cur_id == TAG_TH || cur_id == TAG_TR {
-                pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
-            } else {
-                break
+    } else if new_id == TAG_TD || new_id == TAG_TH {
+        if top_id == TAG_TD || top_id == TAG_TH {
+            pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
+        } else if top_id != TAG_TR && top_id != TAG_TABLE && top_id != TAG_TBODY && top_id != TAG_THEAD && top_id != TAG_TFOOT {
+            let si: u64 = stack.len()
+            let steps: u64 = 0
+            let cell_pos: Option<u64> = .None
+            while si > 1 && steps < 24 {
+                si -= 1
+                steps += 1
+                let sid: u8 = span_node_tag_id(slab_node_at(node_slabs, stack[si].node_idx.to_u64()))
+                if sid == TAG_TD || sid == TAG_TH {
+                    cell_pos = .Some(si)
+                    break
+                }
+                if sid == TAG_TR || sid == TAG_TABLE || sid == TAG_TBODY || sid == TAG_THEAD || sid == TAG_TFOOT || sid == TAG_BODY || sid == TAG_HTML {
+                    break
+                }
+            }
+            if cell_pos is .Some(cp) {
+                while stack.len() > cp {
+                    pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
+                }
+            }
+        }
+    } else if new_id == TAG_TR {
+        if top_id == TAG_TD || top_id == TAG_TH || top_id == TAG_TR {
+            while stack.len() > 1 {
+                let cur_id: u8 = span_node_tag_id(slab_node_at(node_slabs, stack[stack.len() - 1].node_idx.to_u64()))
+                if cur_id == TAG_TD || cur_id == TAG_TH || cur_id == TAG_TR {
+                    pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
+                } else {
+                    break
+                }
+            }
+        } else if top_id != TAG_TABLE && top_id != TAG_TBODY && top_id != TAG_THEAD && top_id != TAG_TFOOT {
+            let si: u64 = stack.len()
+            let steps: u64 = 0
+            let row_pos: Option<u64> = .None
+            while si > 1 && steps < 24 {
+                si -= 1
+                steps += 1
+                let sid: u8 = span_node_tag_id(slab_node_at(node_slabs, stack[si].node_idx.to_u64()))
+                if sid == TAG_TR {
+                    row_pos = .Some(si)
+                    break
+                }
+                if sid == TAG_TABLE || sid == TAG_TBODY || sid == TAG_THEAD || sid == TAG_TFOOT || sid == TAG_BODY || sid == TAG_HTML {
+                    break
+                }
+            }
+            if row_pos is .Some(rp) {
+                while stack.len() > rp {
+                    pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
+                }
             }
         }
     }

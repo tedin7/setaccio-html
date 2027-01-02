@@ -3523,3 +3523,16 @@ test "test_wave33c_pure_forum_and_link_post_discussion_preserved" {
     assert rb.markdown.contains("Link post technical reply 1")
     assert rb.markdown.contains("Link post technical reply 6")
 }
+
+test "test_wave34b0_html5_table_cell_implicit_close_unclosed_hidden_div" {
+    let html: str = "<html><head><title>Table Scope Rescue</title></head><body><div class=\"header\"><span>Welcome Guest</span></div><table><tr><td><div class=\"menu\"><div id=\"submenu_1\" style=\"display:none;\"><a href=\"/m1\">Hidden menu item</a><td><div class=\"menu\"><div id=\"submenu_2\" style=\"display:none;\"><a href=\"/m2\">Hidden menu 2</a></tr></table><div id=\"mainstory\"><h1>Emergency Crews Stabilize Historic Market</h1><p>Firefighters and structural engineers spent twelve hours reinforcing the historic market building after an overnight blaze threatened adjacent commercial blocks.</p><p>Municipal officials confirmed that water pressure has been restored and neighboring streets will reopen once safety inspections conclude tomorrow morning.</p></div></body></html>"
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Firefighters and structural engineers spent twelve hours")
+    assert plain.contains("Municipal officials confirmed that water pressure")
+    assert !plain.contains("Hidden menu item")
+    assert !plain.contains("Welcome Guest")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("Firefighters and structural engineers spent twelve hours")
+    assert !res.markdown.contains("Hidden menu item")
+}

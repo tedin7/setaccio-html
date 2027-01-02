@@ -172,6 +172,12 @@ priv const SPAN_TEXT_LEN_MASK: u32 = 0x7FFFFFFFu32
 priv const SPAN_ATTR_LEN_MASK: u32 = 0x00FFFFFFu32
 priv const SPAN_ATTR_ID_SHIFT: u32 = 24u32
 
+priv const SPAN_SLAB_SHIFT: u64 = 12
+priv const SPAN_SLAB_CAP: u64 = 4096
+priv const SPAN_SLAB_MASK: u64 = 4095
+priv const SPAN_KIND_DOC: u8 = 254u8
+priv const SPAN_KIND_TEXT: u8 = 255u8
+
 @derive(Copy)
 priv struct SpanAttr {
     val_start: u32
@@ -190,16 +196,16 @@ priv struct SpanNode {
     first_or_tstart: u32
     next_sibling: u32
     attr_or_tmeta: u32
-    tag_flags: u16
-    attr_len: u16
-    kind: HtmlNodeKind
-    tag_id: u8
     other_tag_slot: u16
+    attr_len: u8
+    kind_tag: u8
 }
 
 priv struct SpanDom {
-    nodes: Vec<SpanNode>
-    attrs_pool: Vec<SpanAttr>
+    node_slabs: Vec<Vec<SpanNode>>
+    node_len: u64
+    attr_slabs: Vec<Vec<SpanAttr>>
+    attr_len: u64
     other_tags: Vec<SpanSlice>
     decoded_str: str
     truncated: bool
@@ -223,6 +229,25 @@ priv const TF_PRUNED_TAG: u16 = 4096u16
 priv const TF_LIST: u16 = 8192u16
 priv const TF_TABLE_PART: u16 = 16384u16
 priv const TF_A_BARRIER: u16 = 32768u16
+
+priv const TAG_FLAGS_LUT: [u16; 128] = [
+    0x0000, 0x0430, 0x0000, 0x0008, 0x0008, 0x0008, 0x0008, 0x0001, //   0..  7: OTHER, P, A, B, I, S, U, BR
+    0x0400, 0x0110, 0x0400, 0x0000, 0x0830, 0x0C30, 0x0C30, 0x0C30, //   8.. 15: DD, DL, DT, EM, H1, H2, H3, H4
+    0x0C30, 0x0C30, 0x0011, 0x0000, 0x2590, 0xC000, 0x4000, 0xC080, //  16.. 23: H5, H6, HR, LI, OL, TD, TH, TR
+    0x0008, 0x2590, 0x0008, 0x0001, 0x0000, 0x8710, 0x0001, 0x0000, //  24.. 31: TT, UL, BIG, COL, DEL, DIV, IMG, INS
+    0x1030, 0x0010, 0x0000, 0x0000, 0x1004, 0x1006, 0x0001, 0x0000, //  32.. 39: NAV, PRE, SUB, SUP, SVG, XMP, WBR, ABBR
+    0x0001, 0x0041, 0x8200, 0x0000, 0x0008, 0x0010, 0x1084, 0x8080, //  40.. 47: AREA, BASE, BODY, CODE, FONT, FORM, HEAD, HTML
+    0x0041, 0x8230, 0x0000, 0x1000, 0x0041, 0x0008, 0x0000, 0x0000, //  48.. 55: LINK, MAIN, MATH, MENU, META, NOBR, SPAN, TIME
+    0x0030, 0x0001, 0x1021, 0x0000, 0x0001, 0x0000, 0x1046, 0x85B0, //  56.. 63: ASIDE, EMBED, INPUT, LABEL, PARAM, SMALL, STYLE, TABLE
+    0x4080, 0x4080, 0x4080, 0x0042, 0x0001, 0x1000, 0x1004, 0x1000, //  64.. 71: TBODY, TFOOT, THEAD, TITLE, TRACK, BUTTON, CANVAS, DIALOG
+    0x0010, 0x1030, 0x0110, 0x1004, 0x0040, 0x1000, 0x1046, 0x10A0, //  72.. 79: FIGURE, FOOTER, HEADER, IFRAME, OBJECT, OPTION, SCRIPT, SELECT
+    0x0001, 0x0008, 0x0000, 0x0010, 0x8630, 0x0400, 0x0010, 0x8730, //  80.. 87: SOURCE, STRIKE, STRONG, ADDRESS, ARTICLE, CAPTION, DETAILS, SECTION
+    0x0010, 0x1000, 0x0010, 0x1046, 0x1080, 0x1044, 0x1022, 0x0410, //  88.. 95: SUMMARY, DATALIST, FIELDSET, NOSCRIPT, OPTGROUP, TEMPLATE, TEXTAREA, BLOCKQUOTE
+    0x0010, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, //  96..103: FIGCAPTION, LEGEND, CITE, -, -, -, -, -
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, // 104..111: -, -, -, -, -, -, -, -
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, // 112..119: -, -, -, -, -, -, -, -
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000  // 120..127: -, -, -, -, -, -, -, -
+]
 
 pub struct HtmlDom {
     pub nodes: Vec<HtmlNode>
@@ -407,8 +432,53 @@ priv fn attr_name_from_id(aid: u8) -> str {
 }
 
 @inline
+priv fn span_node(sdom: SpanDom, idx: u64) -> SpanNode {
+    sdom.node_slabs[idx >> SPAN_SLAB_SHIFT][idx & SPAN_SLAB_MASK]
+}
+
+@inline
+priv fn span_node_count(sdom: SpanDom) -> u64 {
+    sdom.node_len
+}
+
+@inline
+priv fn span_attr(sdom: SpanDom, idx: u64) -> SpanAttr {
+    sdom.attr_slabs[idx >> SPAN_SLAB_SHIFT][idx & SPAN_SLAB_MASK]
+}
+
+@inline
+priv fn span_attr_count(sdom: SpanDom) -> u64 {
+    sdom.attr_len
+}
+
+@inline
+priv fn span_node_is_elem(nd: SpanNode) -> bool {
+    nd.kind_tag < SPAN_KIND_DOC
+}
+
+@inline
+priv fn span_node_is_text(nd: SpanNode) -> bool {
+    nd.kind_tag == SPAN_KIND_TEXT
+}
+
+@inline
+priv fn span_node_is_doc(nd: SpanNode) -> bool {
+    nd.kind_tag == SPAN_KIND_DOC
+}
+
+@inline
+priv fn span_node_tag_id(nd: SpanNode) -> u8 {
+    if nd.kind_tag < SPAN_KIND_DOC { nd.kind_tag } else { TAG_OTHER }
+}
+
+@inline
+priv fn span_node_tag_flags(nd: SpanNode) -> u16 {
+    TAG_FLAGS_LUT[(nd.kind_tag & 127u8).to_u64()]
+}
+
+@inline
 priv fn span_first_child(nd: SpanNode) -> u64 {
-    if nd.kind == .Text { 0 } else { nd.first_or_tstart.to_u64() }
+    if span_node_is_text(nd) { 0 } else { nd.first_or_tstart.to_u64() }
 }
 
 priv fn span_attr_id(a: SpanAttr) -> u8 {
@@ -455,11 +525,12 @@ priv fn span_slice_view(raw: str, sdom: SpanDom, sl: SpanSlice) -> view str from
 }
 
 priv fn span_node_tag_view(raw: str, sdom: SpanDom, nd: SpanNode) -> view str from { raw, sdom } {
-    if nd.kind != .Element {
+    if !span_node_is_elem(nd) {
         return ""
     }
-    if nd.tag_id != TAG_OTHER {
-        return tag_name_from_id(nd.tag_id)
+    let tid: u8 = nd.kind_tag
+    if tid != TAG_OTHER {
+        return tag_name_from_id(tid)
     }
     let slot: u64 = nd.other_tag_slot.to_u64()
     if slot > 0 && slot <= sdom.other_tags.len() {
@@ -469,14 +540,15 @@ priv fn span_node_tag_view(raw: str, sdom: SpanDom, nd: SpanNode) -> view str fr
 }
 
 priv fn span_get_attr_view(raw: str, sdom: SpanDom, nd: SpanNode, aid: u8) -> view str from { raw, sdom } {
-    if nd.kind != .Element || nd.attr_len == 0u16 {
+    if !span_node_is_elem(nd) || nd.attr_len == 0u8 {
         return ""
     }
     let st: u64 = nd.attr_or_tmeta.to_u64()
     let en: u64 = st + nd.attr_len.to_u64()
+    let na: u64 = span_attr_count(sdom)
     let i: u64 = st
-    while i < en && i < sdom.attrs_pool.len() {
-        let a: SpanAttr = sdom.attrs_pool[i]
+    while i < en && i < na {
+        let a: SpanAttr = span_attr(sdom, i)
         if span_attr_id(a) == aid {
             return span_attr_val_view(raw, sdom, a)
         }
@@ -485,13 +557,64 @@ priv fn span_get_attr_view(raw: str, sdom: SpanDom, nd: SpanNode, aid: u8) -> vi
     ""
 }
 
-priv fn link_top_child_span(mut nodes: Vec<SpanNode>, mut stack: Vec<OpenFrame>, child_idx: u32) {
+@inline
+priv fn slab_node_at(node_slabs: Vec<Vec<SpanNode>>, idx: u64) -> SpanNode {
+    node_slabs[idx >> SPAN_SLAB_SHIFT][idx & SPAN_SLAB_MASK]
+}
+
+@inline
+priv fn push_span_node_slab(mut node_slabs: Vec<Vec<SpanNode>>, mut node_len: u64, nd: SpanNode) {
+    let slab_i: u64 = node_len >> SPAN_SLAB_SHIFT
+    if slab_i >= node_slabs.len() {
+        let slab: Vec<SpanNode> = Vec.with_capacity(SPAN_SLAB_CAP)
+        node_slabs.push(move slab)
+    }
+    node_slabs[slab_i].push(nd)
+    node_len += 1
+}
+
+@inline
+priv fn push_span_attr_slab(mut attr_slabs: Vec<Vec<SpanAttr>>, mut attr_len: u64, a: SpanAttr) {
+    let slab_i: u64 = attr_len >> SPAN_SLAB_SHIFT
+    if slab_i >= attr_slabs.len() {
+        let slab: Vec<SpanAttr> = Vec.with_capacity(SPAN_SLAB_CAP)
+        attr_slabs.push(move slab)
+    }
+    attr_slabs[slab_i].push(a)
+    attr_len += 1
+}
+
+@inline
+priv fn pop_span_node_slab(mut node_slabs: Vec<Vec<SpanNode>>, mut node_len: u64) {
+    if node_len == 0 {
+        return
+    }
+    let last_idx: u64 = node_len - 1
+    let slab_i: u64 = last_idx >> SPAN_SLAB_SHIFT
+    let _ = node_slabs[slab_i].pop() catch { NotFound => return }
+    node_len = last_idx
+    if slab_i > 0 && node_slabs[slab_i].is_empty() {
+        let _ = node_slabs.pop() catch { NotFound => return }
+    }
+}
+
+@inline
+priv fn set_span_node_first_child(mut node_slabs: Vec<Vec<SpanNode>>, idx: u64, val: u32) {
+    node_slabs[idx >> SPAN_SLAB_SHIFT][idx & SPAN_SLAB_MASK].first_or_tstart = val
+}
+
+@inline
+priv fn set_span_node_next_sibling(mut node_slabs: Vec<Vec<SpanNode>>, idx: u64, val: u32) {
+    node_slabs[idx >> SPAN_SLAB_SHIFT][idx & SPAN_SLAB_MASK].next_sibling = val
+}
+
+priv fn link_top_child_span(mut node_slabs: Vec<Vec<SpanNode>>, mut stack: Vec<OpenFrame>, child_idx: u32) {
     let top: u64 = stack.len() - 1
     let frame: OpenFrame = stack[top]
     if frame.last_child == 0u32 {
-        nodes[frame.node_idx.to_u64()].first_or_tstart = child_idx
+        set_span_node_first_child(mut node_slabs, frame.node_idx.to_u64(), child_idx)
     } else {
-        nodes[frame.last_child.to_u64()].next_sibling = child_idx
+        set_span_node_next_sibling(mut node_slabs, frame.last_child.to_u64(), child_idx)
     }
     stack[top] = OpenFrame {
         node_idx: frame.node_idx,
@@ -501,28 +624,29 @@ priv fn link_top_child_span(mut nodes: Vec<SpanNode>, mut stack: Vec<OpenFrame>,
 }
 
 priv fn pop_frame_maybe_rollback(
-    mut nodes: Vec<SpanNode>,
+    mut node_slabs: Vec<Vec<SpanNode>>,
+    mut node_len: u64,
     mut stack: Vec<OpenFrame>,
     mismatched_fmt_close: bool,
 ) {
     let fr: OpenFrame = stack.pop() catch { NotFound => return }
     let idx: u64 = fr.node_idx.to_u64()
-    if idx > 0 && idx + 1 == nodes.len() && stack.len() > 0 {
-        let nd: SpanNode = nodes[idx]
-        if nd.kind == .Element
+    if idx > 0 && idx + 1 == node_len && stack.len() > 0 {
+        let nd: SpanNode = slab_node_at(node_slabs, idx)
+        if span_node_is_elem(nd)
             && nd.first_or_tstart == 0u32
-            && nd.attr_len == 0u16
-            && ((nd.tag_flags & TF_ELIDED_FMT) != 0u16
-                || (mismatched_fmt_close && nd.tag_id == TAG_DIV))
+            && nd.attr_len == 0u8
+            && ((span_node_tag_flags(nd) & TF_ELIDED_FMT) != 0u16
+                || (mismatched_fmt_close && nd.kind_tag == TAG_DIV))
         {
-            let _ = nodes.pop() catch { NotFound => nd }
+            pop_span_node_slab(mut node_slabs, mut node_len)
             let ptop: u64 = stack.len() - 1
             let pfr: OpenFrame = stack[ptop]
             let prev: u32 = fr.prev_last_child
             if prev == 0u32 {
-                nodes[pfr.node_idx.to_u64()].first_or_tstart = 0u32
+                set_span_node_first_child(mut node_slabs, pfr.node_idx.to_u64(), 0u32)
             } else {
-                nodes[prev.to_u64()].next_sibling = 0u32
+                set_span_node_next_sibling(mut node_slabs, prev.to_u64(), 0u32)
             }
             stack[ptop] = OpenFrame {
                 node_idx: pfr.node_idx,
@@ -1519,17 +1643,23 @@ priv fn is_whitespace_only_slice(bs: [u8], st: u64, en: u64) -> bool {
     true
 }
 
-priv fn auto_close_implicit_span(mut stack: Vec<OpenFrame>, mut nodes: Vec<SpanNode>, new_id: u8, new_flags: u16) {
+priv fn auto_close_implicit_span(
+    mut stack: Vec<OpenFrame>,
+    mut node_slabs: Vec<Vec<SpanNode>>,
+    mut node_len: u64,
+    new_id: u8,
+    new_flags: u16,
+) {
     if stack.len() <= 1 {
         return
     }
     if new_id == TAG_BODY {
         while stack.len() > 1 {
-            let cur_id: u8 = nodes[stack[stack.len() - 1].node_idx.to_u64()].tag_id
+            let cur_id: u8 = span_node_tag_id(slab_node_at(node_slabs, stack[stack.len() - 1].node_idx.to_u64()))
             if cur_id == TAG_HEAD || cur_id == TAG_A || cur_id == TAG_P || cur_id == TAG_OPTION
                 || cur_id == TAG_OPTGROUP || cur_id == TAG_SELECT || cur_id == TAG_FONT
                 || cur_id == TAG_B || cur_id == TAG_I || cur_id == TAG_SPAN {
-                pop_frame_maybe_rollback(mut nodes, mut stack, false)
+                pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
             } else {
                 break
             }
@@ -1540,7 +1670,7 @@ priv fn auto_close_implicit_span(mut stack: Vec<OpenFrame>, mut nodes: Vec<SpanN
         let head_pos: Option<u64> = .None
         while k > min_k {
             k -= 1
-            let tid: u8 = nodes[stack[k].node_idx.to_u64()].tag_id
+            let tid: u8 = span_node_tag_id(slab_node_at(node_slabs, stack[k].node_idx.to_u64()))
             if tid == TAG_HEAD {
                 head_pos = .Some(k)
                 break
@@ -1551,187 +1681,52 @@ priv fn auto_close_implicit_span(mut stack: Vec<OpenFrame>, mut nodes: Vec<SpanN
         }
         if head_pos is .Some(hp) {
             while stack.len() > hp {
-                pop_frame_maybe_rollback(mut nodes, mut stack, false)
+                pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
             }
         }
         return
     }
-    let top_id: u8 = nodes[stack[stack.len() - 1].node_idx.to_u64()].tag_id
+    let top_id: u8 = span_node_tag_id(slab_node_at(node_slabs, stack[stack.len() - 1].node_idx.to_u64()))
     if top_id == TAG_HEAD && (new_flags & TF_HEAD_CHILD) == 0u16 {
-        pop_frame_maybe_rollback(mut nodes, mut stack, false)
+        pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
     } else if top_id == TAG_P && (new_flags & TF_CLOSES_P) != 0u16 {
-        pop_frame_maybe_rollback(mut nodes, mut stack, false)
+        pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
     } else if (top_id == TAG_SELECT || top_id == TAG_OPTION || top_id == TAG_OPTGROUP) && (new_flags & TF_CLOSES_SELECT) != 0u16 {
         while stack.len() > 1 {
-            let cur_id: u8 = nodes[stack[stack.len() - 1].node_idx.to_u64()].tag_id
+            let cur_id: u8 = span_node_tag_id(slab_node_at(node_slabs, stack[stack.len() - 1].node_idx.to_u64()))
             if cur_id == TAG_OPTION || cur_id == TAG_OPTGROUP || cur_id == TAG_SELECT {
-                pop_frame_maybe_rollback(mut nodes, mut stack, false)
+                pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
             } else {
                 break
             }
         }
     } else if new_id == TAG_LI && top_id == TAG_LI {
-        pop_frame_maybe_rollback(mut nodes, mut stack, false)
+        pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
     } else if new_id == TAG_OPTION && top_id == TAG_OPTION {
-        pop_frame_maybe_rollback(mut nodes, mut stack, false)
+        pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
     } else if new_id == TAG_OPTGROUP && (top_id == TAG_OPTION || top_id == TAG_OPTGROUP) {
         while stack.len() > 1 {
-            let cur_id: u8 = nodes[stack[stack.len() - 1].node_idx.to_u64()].tag_id
+            let cur_id: u8 = span_node_tag_id(slab_node_at(node_slabs, stack[stack.len() - 1].node_idx.to_u64()))
             if cur_id == TAG_OPTION || cur_id == TAG_OPTGROUP {
-                pop_frame_maybe_rollback(mut nodes, mut stack, false)
+                pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
             } else {
                 break
             }
         }
     } else if (new_id == TAG_DT || new_id == TAG_DD) && (top_id == TAG_DT || top_id == TAG_DD) {
-        pop_frame_maybe_rollback(mut nodes, mut stack, false)
+        pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
     } else if (new_id == TAG_TD || new_id == TAG_TH) && (top_id == TAG_TD || top_id == TAG_TH) {
-        pop_frame_maybe_rollback(mut nodes, mut stack, false)
+        pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
     } else if new_id == TAG_TR && (top_id == TAG_TD || top_id == TAG_TH || top_id == TAG_TR) {
         while stack.len() > 1 {
-            let cur_id: u8 = nodes[stack[stack.len() - 1].node_idx.to_u64()].tag_id
+            let cur_id: u8 = span_node_tag_id(slab_node_at(node_slabs, stack[stack.len() - 1].node_idx.to_u64()))
             if cur_id == TAG_TD || cur_id == TAG_TH || cur_id == TAG_TR {
-                pop_frame_maybe_rollback(mut nodes, mut stack, false)
+                pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
             } else {
                 break
             }
         }
     }
-}
-
-@derive(Copy)
-priv struct CapBudget {
-    cap: u64
-    projected: bool
-}
-
-priv fn grow_span_nodes(move old: Vec<SpanNode>, new_cap: u64) -> Vec<SpanNode> {
-    let out: Vec<SpanNode> = Vec.with_capacity(new_cap)
-    let k: u64 = 0
-    let ol: u64 = old.len()
-    while k < ol {
-        out.push(old[k])
-        k += 1
-    }
-    out
-}
-
-priv fn grow_span_attrs(move old: Vec<SpanAttr>, new_cap: u64) -> Vec<SpanAttr> {
-    let out: Vec<SpanAttr> = Vec.with_capacity(new_cap)
-    let k: u64 = 0
-    let ol: u64 = old.len()
-    while k < ol {
-        out.push(old[k])
-        k += 1
-    }
-    out
-}
-
-priv fn maybe_grow_nodes(
-    mut nodes: Vec<SpanNode>,
-    mut budget: CapBudget,
-    pos: u64,
-    n: u64,
-    max_nodes: u64,
-) {
-    if budget.cap < 131072 || nodes.len() < budget.cap || pos == 0 {
-        return
-    }
-    let target_cap: u64 = if !budget.projected {
-        budget.projected = true
-        if pos < n {
-            let proj: u64 = (nodes.len() * n) / pos
-            let with_margin: u64 = proj + proj / 12 + 1024
-            let min_p: u64 = budget.cap + 65536
-            let max_p: u64 = budget.cap * 8
-            let clamped: u64 = if with_margin < min_p {
-                min_p
-            } else if with_margin > max_p {
-                max_p
-            } else {
-                with_margin
-            }
-            if max_nodes > 0 && clamped > max_nodes { max_nodes } else { clamped }
-        } else {
-            let end_cap: u64 = budget.cap + 1024
-            if max_nodes > 0 && end_cap > max_nodes { max_nodes } else { end_cap }
-        }
-    } else {
-        let step_cap: u64 = if pos < n { budget.cap + 131072 } else { budget.cap + 1024 }
-        if max_nodes > 0 && step_cap > max_nodes { max_nodes } else { step_cap }
-    }
-    let final_cap: u64 = if target_cap <= nodes.len() { nodes.len() + 1 } else { target_cap }
-    let empty: Vec<SpanNode> = []
-    let old: Vec<SpanNode> = std.mem.replace(mut nodes, move empty)
-    nodes = grow_span_nodes(move old, final_cap)
-    budget.cap = final_cap
-}
-
-priv fn maybe_grow_attrs(
-    mut attrs_pool: Vec<SpanAttr>,
-    mut budget: CapBudget,
-    pos: u64,
-    n: u64,
-) {
-    if budget.cap < 65536 || attrs_pool.len() < budget.cap || pos == 0 {
-        return
-    }
-    let target_cap: u64 = if !budget.projected {
-        budget.projected = true
-        if pos < n {
-            let proj: u64 = (attrs_pool.len() * n) / pos
-            let with_margin: u64 = proj + proj / 12 + 1024
-            let min_p: u64 = budget.cap + 32768
-            let max_p: u64 = budget.cap * 8
-            if with_margin < min_p {
-                min_p
-            } else if with_margin > max_p {
-                max_p
-            } else {
-                with_margin
-            }
-        } else {
-            budget.cap + 1024
-        }
-    } else if pos < n {
-        budget.cap + 65536
-    } else {
-        budget.cap + 1024
-    }
-    let final_cap: u64 = if target_cap <= attrs_pool.len() { attrs_pool.len() + 1 } else { target_cap }
-    let empty: Vec<SpanAttr> = []
-    let old: Vec<SpanAttr> = std.mem.replace(mut attrs_pool, move empty)
-    attrs_pool = grow_span_attrs(move old, final_cap)
-    budget.cap = final_cap
-}
-
-@inline
-priv fn push_span_node(
-    mut nodes: Vec<SpanNode>,
-    mut budget: CapBudget,
-    pos: u64,
-    n: u64,
-    max_nodes: u64,
-    nd: SpanNode,
-) {
-    if budget.cap >= 131072 && nodes.len() >= budget.cap && pos > 0 {
-        maybe_grow_nodes(mut nodes, mut budget, pos, n, max_nodes)
-    }
-    nodes.push(nd)
-}
-
-@inline
-priv fn push_span_attr(
-    mut attrs_pool: Vec<SpanAttr>,
-    mut budget: CapBudget,
-    pos: u64,
-    n: u64,
-    a: SpanAttr,
-) {
-    if budget.cap >= 65536 && attrs_pool.len() >= budget.cap && pos > 0 {
-        maybe_grow_attrs(mut attrs_pool, mut budget, pos, n)
-    }
-    attrs_pool.push(a)
 }
 
 priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -> SpanDom {
@@ -1745,29 +1740,32 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
     let truncated: bool = input_over_cap
     let trunc_reason: TruncationReason = if input_over_cap { .MaxInputBytes } else { .None }
     let est: u64 = n / 64 + 64
-    let base_cap: u64 = if est > 131072 { 131072 } else { est }
+    let base_cap: u64 = if est > SPAN_SLAB_CAP { SPAN_SLAB_CAP } else { est }
     let init_cap: u64 = if max_nodes > 0 && max_nodes < base_cap { max_nodes } else { base_cap }
-    let attrs_init_cap: u64 = init_cap / 2 + 32
-    let nodes: Vec<SpanNode> = Vec.with_capacity(init_cap)
-    let attrs_pool: Vec<SpanAttr> = Vec.with_capacity(attrs_init_cap)
-    let nodes_budget: CapBudget = CapBudget { cap: init_cap, projected: false }
-    let attrs_budget: CapBudget = CapBudget { cap: attrs_init_cap, projected: false }
+    let attrs_est: u64 = init_cap / 2 + 32
+    let attrs_init_cap: u64 = if attrs_est > SPAN_SLAB_CAP { SPAN_SLAB_CAP } else { attrs_est }
+    let node_slabs: Vec<Vec<SpanNode>> = Vec.with_capacity(8)
+    let first_node_slab: Vec<SpanNode> = Vec.with_capacity(init_cap)
+    node_slabs.push(move first_node_slab)
+    let node_len: u64 = 0
+    let attr_slabs: Vec<Vec<SpanAttr>> = Vec.with_capacity(8)
+    let first_attr_slab: Vec<SpanAttr> = Vec.with_capacity(attrs_init_cap)
+    attr_slabs.push(move first_attr_slab)
+    let attr_len: u64 = 0
     let other_tags: Vec<SpanSlice> = []
     let decoded_buf = std.bytes.Bytes.with_capacity(n / 128 + 64)
     // Pre-seed "64" at offset 0..2 for zero-alloc clamped colspan/rowspan values.
     decoded_buf.push_byte('6')
     decoded_buf.push_byte('4')
 
-    nodes.push(SpanNode {
+    push_span_node_slab(mut node_slabs, mut node_len, SpanNode {
         parent: 0u32,
         first_or_tstart: 0u32,
         next_sibling: 0u32,
         attr_or_tmeta: 0u32,
-        tag_flags: 0u16,
-        attr_len: 0u16,
-        kind: .Document,
-        tag_id: TAG_OTHER,
         other_tag_slot: 0u16,
+        attr_len: 0u8,
+        kind_tag: SPAN_KIND_DOC,
     })
 
     let stack: Vec<OpenFrame> = Vec.with_capacity(32)
@@ -1776,7 +1774,7 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
 
     let max_depth: u64 = 512
     let max_close_scan: u64 = 48
-    let max_attrs: u16 = 64u16
+    let max_attrs: u8 = 64u8
     let max_attr_value_bytes: u64 = 16384
     let max_tokens: u64 = if max_nodes > 0 {
         let t: u64 = max_nodes * 8
@@ -1788,7 +1786,7 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
 
     let i: u64 = 0
     while i < n {
-        if max_nodes > 0 && nodes.len() >= max_nodes {
+        if max_nodes > 0 && node_len >= max_nodes {
             truncated = true
             trunc_reason = .MaxNodes
             break
@@ -1850,8 +1848,8 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                     n
                 }
                 i = if gt < n { gt + 1 } else { n }
-                if any_fmt_elided && (stack.len() >= 24 || nodes.len() >= 65536) && (close_flags & TF_ELIDED_FMT) != 0u16 {
-                    if nodes[stack[stack.len() - 1].node_idx.to_u64()].tag_id != close_id {
+                if any_fmt_elided && (stack.len() >= 24 || node_len >= 65536) && (close_flags & TF_ELIDED_FMT) != 0u16 {
+                    if span_node_tag_id(slab_node_at(node_slabs, stack[stack.len() - 1].node_idx.to_u64())) != close_id {
                         continue
                     }
                 }
@@ -1861,8 +1859,8 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                 let match_pos: Option<u64> = .None
                 while k > min_k {
                     k -= 1
-                    let st_nd: SpanNode = nodes[stack[k].node_idx.to_u64()]
-                    let st_id: u8 = st_nd.tag_id
+                    let st_nd: SpanNode = slab_node_at(node_slabs, stack[k].node_idx.to_u64())
+                    let st_id: u8 = span_node_tag_id(st_nd)
                     if st_id == close_id {
                         if close_id != TAG_OTHER {
                             match_pos = .Some(k)
@@ -1879,7 +1877,7 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                             break
                         }
                     }
-                    if close_id == TAG_A && (st_nd.tag_flags & TF_A_BARRIER) != 0u16 {
+                    if close_id == TAG_A && (span_node_tag_flags(st_nd) & TF_A_BARRIER) != 0u16 {
                         break
                     }
                 }
@@ -1887,7 +1885,7 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                     let close_is_fmt: bool = (close_flags & TF_ELIDED_FMT) != 0u16
                     while stack.len() > mp {
                         let is_mismatched_fmt: bool = close_is_fmt && stack.len() > mp + 1
-                        pop_frame_maybe_rollback(mut nodes, mut stack, is_mismatched_fmt)
+                        pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, is_mismatched_fmt)
                     }
                 }
                 continue
@@ -1907,8 +1905,8 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                     && (tid == TAG_DIV || tid == TAG_SPAN || tid == TAG_SECTION || (tflags & TF_ELIDED_FMT) != 0u16)
                 let skip_dead_attrs: bool = at_max_depth_elide || is_dead_attr_tag(tid, tflags)
                 let is_cell_tag: bool = tid == TAG_TD || tid == TAG_TH
-                let a_start: u32 = attrs_pool.len().to_u32()
-                let a_count: u16 = 0u16
+                let a_start: u32 = attr_len.to_u32()
+                let a_count: u8 = 0u8
                 let self_closing: bool = false
 
                 while j < n {
@@ -2089,8 +2087,8 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                         skip_attr = true
                     }
                     if want_attr && !val_too_large && !skip_attr {
-                        push_span_attr(mut attrs_pool, mut attrs_budget, j, n, SpanAttr { val_start: aval_start, meta: aval_meta })
-                        a_count += 1u16
+                        push_span_attr_slab(mut attr_slabs, mut attr_len, SpanAttr { val_start: aval_start, meta: aval_meta })
+                        a_count += 1u8
                     } else if j == a_st && j < n {
                         j += 1
                     }
@@ -2104,16 +2102,16 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                     continue
                 }
 
-                if (stack.len() >= 24 || nodes.len() >= 65536) && a_count == 0u16 && !self_closing && (tflags & TF_ELIDED_FMT) != 0u16 {
+                if (stack.len() >= 24 || node_len >= 65536) && a_count == 0u8 && !self_closing && (tflags & TF_ELIDED_FMT) != 0u16 {
                     any_fmt_elided = true
                     continue
                 }
 
-                auto_close_implicit_span(mut stack, mut nodes, tid, tflags)
+                auto_close_implicit_span(mut stack, mut node_slabs, mut node_len, tid, tflags)
                 let parent_frame: OpenFrame = stack[stack.len() - 1]
                 let parent_idx_u32: u32 = parent_frame.node_idx
                 let prev_last_child: u32 = parent_frame.last_child
-                let new_idx: u64 = nodes.len()
+                let new_idx: u64 = node_len
                 let new_idx_u32: u32 = new_idx.to_u32()
                 let is_raw: bool = (tflags & TF_RAW_TEXT) != 0u16
                 let is_title_tag: bool = tid == TAG_TITLE
@@ -2127,23 +2125,21 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                 } else {
                     0u16
                 }
-                push_span_node(mut nodes, mut nodes_budget, i, n, max_nodes, SpanNode {
+                push_span_node_slab(mut node_slabs, mut node_len, SpanNode {
                     parent: parent_idx_u32,
                     first_or_tstart: 0u32,
                     next_sibling: 0u32,
                     attr_or_tmeta: a_start,
-                    tag_flags: tflags,
-                    attr_len: a_count,
-                    kind: .Element,
-                    tag_id: tid,
                     other_tag_slot: o_slot,
+                    attr_len: a_count,
+                    kind_tag: tid,
                 })
-                link_top_child_span(mut nodes, mut stack, new_idx_u32)
+                link_top_child_span(mut node_slabs, mut stack, new_idx_u32)
 
                 if is_raw && !self_closing {
                     let close_pos: u64 = find_close_raw_tag(bs, i, n, tag_name_from_id(tid))
                     if close_pos > i && (is_title_tag || is_textarea_tag) {
-                        if max_nodes > 0 && nodes.len() >= max_nodes {
+                        if max_nodes > 0 && node_len >= max_nodes {
                             truncated = true
                             trunc_reason = .MaxNodes
                             break
@@ -2160,19 +2156,17 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                                 rt_meta = SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_TEXT_LEN_MASK)
                             }
                         }
-                        let t_idx_u32: u32 = nodes.len().to_u32()
-                        push_span_node(mut nodes, mut nodes_budget, close_pos, n, max_nodes, SpanNode {
+                        let t_idx_u32: u32 = node_len.to_u32()
+                        push_span_node_slab(mut node_slabs, mut node_len, SpanNode {
                             parent: new_idx_u32,
                             first_or_tstart: rt_start,
                             next_sibling: 0u32,
                             attr_or_tmeta: rt_meta,
-                            tag_flags: 0u16,
-                            attr_len: 0u16,
-                            kind: .Text,
-                            tag_id: TAG_OTHER,
                             other_tag_slot: 0u16,
+                            attr_len: 0u8,
+                            kind_tag: SPAN_KIND_TEXT,
                         })
-                        nodes[new_idx].first_or_tstart = t_idx_u32
+                        set_span_node_first_child(mut node_slabs, new_idx, t_idx_u32)
                     }
                     if close_pos < n {
                         let gt2: u64 = std.bytes.find_byte(bs, close_pos, n, '>')
@@ -2214,16 +2208,16 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
             }
             i = hit + 1
         }
-        if max_nodes == 0 || nodes.len() < max_nodes {
+        if max_nodes == 0 || node_len < max_nodes {
             let ws_only: bool = is_whitespace_only_slice(bs, txt_st, i)
             if ws_only {
-                let ws_parent_nd: SpanNode = nodes[stack[stack.len() - 1].node_idx.to_u64()]
-                if ws_parent_nd.kind == .Document || (ws_parent_nd.tag_flags & TF_WS_ELIDE) != 0u16 {
+                let ws_parent_nd: SpanNode = slab_node_at(node_slabs, stack[stack.len() - 1].node_idx.to_u64())
+                if span_node_is_doc(ws_parent_nd) || (span_node_tag_flags(ws_parent_nd) & TF_WS_ELIDE) != 0u16 {
                     continue
                 }
             }
-            if stack.len() > 1 && nodes[stack[stack.len() - 1].node_idx.to_u64()].tag_id == TAG_HEAD && !ws_only {
-                pop_frame_maybe_rollback(mut nodes, mut stack, false)
+            if stack.len() > 1 && span_node_tag_id(slab_node_at(node_slabs, stack[stack.len() - 1].node_idx.to_u64())) == TAG_HEAD && !ws_only {
+                pop_frame_maybe_rollback(mut node_slabs, mut node_len, mut stack, false)
             }
             let t_start: u32 = txt_st.to_u32()
             let t_meta: u32 = (i - txt_st).to_u32() & SPAN_TEXT_LEN_MASK
@@ -2235,19 +2229,17 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                 t_meta = SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_TEXT_LEN_MASK)
             }
             let parent_idx_u32: u32 = stack[stack.len() - 1].node_idx
-            let t_idx_u32: u32 = nodes.len().to_u32()
-            push_span_node(mut nodes, mut nodes_budget, i, n, max_nodes, SpanNode {
+            let t_idx_u32: u32 = node_len.to_u32()
+            push_span_node_slab(mut node_slabs, mut node_len, SpanNode {
                 parent: parent_idx_u32,
                 first_or_tstart: t_start,
                 next_sibling: 0u32,
                 attr_or_tmeta: t_meta,
-                tag_flags: 0u16,
-                attr_len: 0u16,
-                kind: .Text,
-                tag_id: TAG_OTHER,
                 other_tag_slot: 0u16,
+                attr_len: 0u8,
+                kind_tag: SPAN_KIND_TEXT,
             })
-            link_top_child_span(mut nodes, mut stack, t_idx_u32)
+            link_top_child_span(mut node_slabs, mut stack, t_idx_u32)
         }
     }
 
@@ -2255,8 +2247,10 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
         std.Malformed { .. } => "64"
     }
     SpanDom {
-        nodes: move nodes,
-        attrs_pool: move attrs_pool,
+        node_slabs: move node_slabs,
+        node_len: node_len,
+        attr_slabs: move attr_slabs,
+        attr_len: attr_len,
         other_tags: move other_tags,
         decoded_str: move decoded_str,
         truncated: truncated,
@@ -2270,13 +2264,13 @@ priv fn parse_span_dom_with(raw_html: str, opts: ExtractOptions) -> SpanDom {
 }
 
 priv fn html_dom_from_span_dom(raw_html: str, sdom: SpanDom) -> HtmlDom {
-    let nn: u64 = sdom.nodes.len()
-    let na: u64 = sdom.attrs_pool.len()
+    let nn: u64 = span_node_count(sdom)
+    let na: u64 = span_attr_count(sdom)
     let out_nodes: Vec<HtmlNode> = Vec.with_capacity(nn)
     let out_attrs: Vec<HtmlAttr> = Vec.with_capacity(na)
     let ai: u64 = 0
     while ai < na {
-        let a: SpanAttr = sdom.attrs_pool[ai]
+        let a: SpanAttr = span_attr(sdom, ai)
         let aname: str = attr_name_from_id(span_attr_id(a))
         let aval: str = span_attr_val_view(raw_html, sdom, a).to_owned()
         out_attrs.push(HtmlAttr { name: move aname, value: move aval })
@@ -2284,33 +2278,42 @@ priv fn html_dom_from_span_dom(raw_html: str, sdom: SpanDom) -> HtmlDom {
     }
     let ni: u64 = 0
     while ni < nn {
-        let nd: SpanNode = sdom.nodes[ni]
+        let nd: SpanNode = span_node(sdom, ni)
         let depth: u16 = if ni == 0 {
             0u16
         } else {
             let pd: u16 = out_nodes[nd.parent.to_u64()].depth
             if pd < 512u16 { pd + 1u16 } else { 512u16 }
         }
-        let txt: str = if nd.kind == .Text {
+        let is_txt: bool = span_node_is_text(nd)
+        let is_elem: bool = span_node_is_elem(nd)
+        let txt: str = if is_txt {
             span_text_view(raw_html, sdom, nd).to_owned()
-        } else if nd.kind == .Element {
+        } else if is_elem {
             span_node_tag_view(raw_html, sdom, nd).to_owned()
         } else {
             ""
         }
-        let fc: u32 = if nd.kind == .Text { 0u32 } else { nd.first_or_tstart }
-        let ast: u32 = if nd.kind == .Element { nd.attr_or_tmeta } else { 0u32 }
+        let kind: HtmlNodeKind = if is_elem {
+            .Element
+        } else if is_txt {
+            .Text
+        } else {
+            .Document
+        }
+        let fc: u32 = if is_txt { 0u32 } else { nd.first_or_tstart }
+        let ast: u32 = if is_elem { nd.attr_or_tmeta } else { 0u32 }
         out_nodes.push(HtmlNode {
             text: move txt,
             parent: nd.parent,
             first_child: fc,
             next_sibling: nd.next_sibling,
             attr_start: ast,
-            attr_len: nd.attr_len,
+            attr_len: nd.attr_len.to_u16(),
             depth: depth,
-            kind: nd.kind,
-            tag_id: nd.tag_id,
-            tag_flags: nd.tag_flags,
+            kind: kind,
+            tag_id: span_node_tag_id(nd),
+            tag_flags: span_node_tag_flags(nd),
         })
         ni += 1
     }
@@ -2326,8 +2329,16 @@ priv fn html_dom_from_span_dom(raw_html: str, sdom: SpanDom) -> HtmlDom {
 priv fn span_dom_from_html_dom(dom: HtmlDom) -> SpanDom {
     let nn: u64 = dom.nodes.len()
     let na: u64 = dom.attrs_pool.len()
-    let out_nodes: Vec<SpanNode> = Vec.with_capacity(nn)
-    let out_attrs: Vec<SpanAttr> = Vec.with_capacity(na)
+    let node_slab0_cap: u64 = if nn > SPAN_SLAB_CAP { SPAN_SLAB_CAP } else { nn }
+    let attr_slab0_cap: u64 = if na > SPAN_SLAB_CAP { SPAN_SLAB_CAP } else { na }
+    let node_slabs: Vec<Vec<SpanNode>> = Vec.with_capacity((nn >> SPAN_SLAB_SHIFT) + 1)
+    let first_node_slab: Vec<SpanNode> = Vec.with_capacity(node_slab0_cap)
+    node_slabs.push(move first_node_slab)
+    let node_len: u64 = 0
+    let attr_slabs: Vec<Vec<SpanAttr>> = Vec.with_capacity((na >> SPAN_SLAB_SHIFT) + 1)
+    let first_attr_slab: Vec<SpanAttr> = Vec.with_capacity(attr_slab0_cap)
+    attr_slabs.push(move first_attr_slab)
+    let attr_len: u64 = 0
     let other_tags: Vec<SpanSlice> = []
     let decoded_buf = std.bytes.Bytes.with_capacity(nn * 16 + na * 16 + 64)
     let ai: u64 = 0
@@ -2336,7 +2347,7 @@ priv fn span_dom_from_html_dom(dom: HtmlDom) -> SpanDom {
         let d_st: u64 = decoded_buf.len()
         decoded_buf.push_str(dom.attrs_pool[ai].value)
         let d_len: u64 = decoded_buf.len() - d_st
-        out_attrs.push(SpanAttr {
+        push_span_attr_slab(mut attr_slabs, mut attr_len, SpanAttr {
             val_start: d_st.to_u32(),
             meta: SPAN_DECODED_BIT | ((ha_aid.to_u32()) << SPAN_ATTR_ID_SHIFT) | (d_len.to_u32() & SPAN_ATTR_LEN_MASK),
         })
@@ -2349,19 +2360,18 @@ priv fn span_dom_from_html_dom(dom: HtmlDom) -> SpanDom {
             let d_st: u64 = decoded_buf.len()
             decoded_buf.push_str(nd.text)
             let d_len: u64 = decoded_buf.len() - d_st
-            out_nodes.push(SpanNode {
+            push_span_node_slab(mut node_slabs, mut node_len, SpanNode {
                 parent: nd.parent,
                 first_or_tstart: d_st.to_u32(),
                 next_sibling: nd.next_sibling,
                 attr_or_tmeta: SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_TEXT_LEN_MASK),
-                tag_flags: 0u16,
-                attr_len: 0u16,
-                kind: .Text,
-                tag_id: TAG_OTHER,
                 other_tag_slot: 0u16,
+                attr_len: 0u8,
+                kind_tag: SPAN_KIND_TEXT,
             })
         } else if nd.kind == .Element {
-            let o_slot: u16 = if nd.tag_id == TAG_OTHER && !nd.text.is_empty() && other_tags.len() < 65535 {
+            let kt: u8 = if nd.tag_id <= TAG_CITE { nd.tag_id } else { TAG_OTHER }
+            let o_slot: u16 = if kt == TAG_OTHER && !nd.text.is_empty() && other_tags.len() < 65535 {
                 let d_st: u64 = decoded_buf.len()
                 decoded_buf.push_str(nd.text)
                 let d_len: u64 = decoded_buf.len() - d_st
@@ -2370,36 +2380,35 @@ priv fn span_dom_from_html_dom(dom: HtmlDom) -> SpanDom {
             } else {
                 0u16
             }
-            out_nodes.push(SpanNode {
+            let alen: u8 = if nd.attr_len > 255u16 { 255u8 } else { nd.attr_len.to_u8() }
+            push_span_node_slab(mut node_slabs, mut node_len, SpanNode {
                 parent: nd.parent,
                 first_or_tstart: nd.first_child,
                 next_sibling: nd.next_sibling,
                 attr_or_tmeta: nd.attr_start,
-                tag_flags: nd.tag_flags,
-                attr_len: nd.attr_len,
-                kind: .Element,
-                tag_id: nd.tag_id,
                 other_tag_slot: o_slot,
+                attr_len: alen,
+                kind_tag: kt,
             })
         } else {
-            out_nodes.push(SpanNode {
+            push_span_node_slab(mut node_slabs, mut node_len, SpanNode {
                 parent: nd.parent,
                 first_or_tstart: nd.first_child,
                 next_sibling: nd.next_sibling,
                 attr_or_tmeta: 0u32,
-                tag_flags: 0u16,
-                attr_len: 0u16,
-                kind: .Document,
-                tag_id: TAG_OTHER,
                 other_tag_slot: 0u16,
+                attr_len: 0u8,
+                kind_tag: SPAN_KIND_DOC,
             })
         }
         ni += 1
     }
     let decoded_str: str = bytes_to_str_safe(decoded_buf)
     SpanDom {
-        nodes: move out_nodes,
-        attrs_pool: move out_attrs,
+        node_slabs: move node_slabs,
+        node_len: node_len,
+        attr_slabs: move attr_slabs,
+        attr_len: attr_len,
         other_tags: move other_tags,
         decoded_str: move decoded_str,
         truncated: dom.truncated,

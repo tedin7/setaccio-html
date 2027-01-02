@@ -1,65 +1,182 @@
 namespace setaccio_html
 
-/// Lowercase ASCII string with ASCII whitespace removed (zero-alloc fast-path when clean).
-priv fn strip_ws_lower(s: view str) -> str {
-    let n: u64 = s.len()
-    let bs: [u8] = s
-    let i: u64 = 0
-    while i < n {
-        let b: u8 = bs[i]
-        if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 12u8 || (b >= 'A' && b <= 'Z') {
-            break
-        }
-        i += 1
+/// Zero-alloc case-insensitive equality on `bs[st..en]` against lowercase ASCII `lower`.
+priv fn bytes_eq_ci_range(bs: [u8], st: u64, en: u64, lower: str) -> bool {
+    let m: u64 = lower.len()
+    if en - st != m {
+        return false
     }
-    if i == n {
-        return s.to_owned()
-    }
-    let out = std.bytes.Bytes.with_capacity(n)
-    if i > 0 {
-        out.push_bytes(bs[0..i])
-    }
-    let j: u64 = i
-    while j < n {
-        let b: u8 = bs[j]
-        if b != ' ' && b != '\t' && b != '\n' && b != '\r' && b != 12u8 {
-            out.push_byte(to_lower_ascii(b))
+    let lb: [u8] = lower
+    let j: u64 = 0
+    while j < m {
+        if to_lower_ascii(bs[st + j]) != lb[j] {
+            return false
         }
         j += 1
     }
-    std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => ascii_lower_view(s) }
+    true
 }
 
-/// Lowercase ASCII string with attribute delimiters normalized to single ASCII spaces.
-priv fn normalize_attr_lower(s: view str) -> str {
-    let n: u64 = s.len()
-    let bs: [u8] = s
-    let i: u64 = 0
-    while i < n {
-        let b: u8 = bs[i]
-        if (b >= 'A' && b <= 'Z') || (b != ' ' && is_attr_delim(b)) {
-            break
-        }
-        i += 1
+/// Zero-alloc case-insensitive prefix check on `bs[st..en]` against lowercase ASCII `lower`.
+priv fn bytes_starts_with_ci_range(bs: [u8], st: u64, en: u64, lower: str) -> bool {
+    let m: u64 = lower.len()
+    if en - st < m {
+        return false
     }
-    if i == n {
-        return s.to_owned()
-    }
-    let out = std.bytes.Bytes.with_capacity(n)
-    if i > 0 {
-        out.push_bytes(bs[0..i])
-    }
-    let j: u64 = i
-    while j < n {
-        let b: u8 = bs[j]
-        if is_attr_delim(b) {
-            out.push_byte(' ')
-        } else {
-            out.push_byte(to_lower_ascii(b))
+    let lb: [u8] = lower
+    let j: u64 = 0
+    while j < m {
+        if to_lower_ascii(bs[st + j]) != lb[j] {
+            return false
         }
         j += 1
     }
-    std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => ascii_lower_view(s) }
+    true
+}
+
+/// Zero-alloc ASCII case-insensitive substring search in raw bytes `bs[0..n]`.
+priv fn bytes_contains_ci_raw(bs: [u8], n: u64, lower: str) -> bool {
+    let m: u64 = lower.len()
+    if m == 0 {
+        return true
+    }
+    if n < m {
+        return false
+    }
+    let lb: [u8] = lower
+    let b0: u8 = lb[0]
+    let lim: u64 = n - m + 1
+    let i: u64 = 0
+    while i < lim {
+        if to_lower_ascii(bs[i]) == b0 {
+            let j: u64 = 1
+            while j < m && to_lower_ascii(bs[i + j]) == lb[j] {
+                j += 1
+            }
+            if j == m {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn norm_attr_byte(b: u8) -> u8 {
+    if is_attr_delim(b) { ' ' } else { to_lower_ascii(b) }
+}
+
+priv fn bytes_has_attr_delim(bs: [u8], n: u64) -> bool {
+    let i: u64 = 0
+    while i < n {
+        if is_attr_delim(bs[i]) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Zero-alloc substring search equivalent to `normalize_attr_lower(val).contains(norm_lower)`:
+/// `' '` in `norm_lower` matches any `is_attr_delim(b)` and other bytes match `to_lower_ascii(b)`.
+priv fn bytes_norm_contains_ci(bs: [u8], n: u64, norm_lower: str) -> bool {
+    let m: u64 = norm_lower.len()
+    if m == 0 {
+        return true
+    }
+    if n < m {
+        return false
+    }
+    let lb: [u8] = norm_lower
+    let b0: u8 = lb[0]
+    let lim: u64 = n - m + 1
+    let i: u64 = 0
+    if b0 == ' ' {
+        while i < lim {
+            if is_attr_delim(bs[i]) {
+                let j: u64 = 1
+                while j < m && norm_attr_byte(bs[i + j]) == lb[j] {
+                    j += 1
+                }
+                if j == m {
+                    return true
+                }
+            }
+            i += 1
+        }
+    } else {
+        while i < lim {
+            if to_lower_ascii(bs[i]) == b0 {
+                let j: u64 = 1
+                while j < m && norm_attr_byte(bs[i + j]) == lb[j] {
+                    j += 1
+                }
+                if j == m {
+                    return true
+                }
+            }
+            i += 1
+        }
+    }
+    false
+}
+
+/// Zero-alloc equality equivalent to `strip_ws_lower(val) == lower_no_ws`.
+priv fn bytes_eq_strip_ws_ci(bs: [u8], n: u64, lower_no_ws: str) -> bool {
+    let tn: u64 = lower_no_ws.len()
+    if n < tn {
+        return false
+    }
+    let lb: [u8] = lower_no_ws
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < n {
+        let b: u8 = bs[i]
+        if !is_ascii_ws(b) {
+            if j >= tn || to_lower_ascii(b) != lb[j] {
+                return false
+            }
+            j += 1
+        }
+        i += 1
+    }
+    j == tn
+}
+
+/// Zero-alloc substring search equivalent to `strip_ws_lower(val).contains(lower_no_ws)`.
+priv fn bytes_strip_ws_contains_ci(bs: [u8], n: u64, lower_no_ws: str) -> bool {
+    let m: u64 = lower_no_ws.len()
+    if m == 0 {
+        return true
+    }
+    if n < m {
+        return false
+    }
+    let lb: [u8] = lower_no_ws
+    let b0: u8 = lb[0]
+    let i: u64 = 0
+    while i < n {
+        let b: u8 = bs[i]
+        if !is_ascii_ws(b) && to_lower_ascii(b) == b0 {
+            let k: u64 = i + 1
+            let j: u64 = 1
+            while k < n && j < m {
+                let bk: u8 = bs[k]
+                if !is_ascii_ws(bk) {
+                    if to_lower_ascii(bk) != lb[j] {
+                        break
+                    }
+                    j += 1
+                }
+                k += 1
+            }
+            if j == m {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
 }
 
 /// Zero-alloc single-pass byte check for `starts_with_related_heading` triggers:
@@ -142,12 +259,13 @@ priv fn is_positive_article_aside(raw: str, sdom: SpanDom, nd: SpanNode) -> bool
         let aid: u8 = span_attr_id(a)
         if aid == ATTR_CLASS || aid == ATTR_ID {
             let av: view str = span_attr_val_view(raw, sdom, a)
-            if !av.is_empty() {
-                let low: str = normalize_attr_lower(av)
-                if low.contains("blogpost") || low.contains("blog post")
-                    || low.contains("blogcontent") || low.contains("blog content")
-                    || low.contains("article post") || low.contains("entry post")
-                    || low.contains("single post")
+            let an: u64 = av.len()
+            if an >= 8 {
+                let bs: [u8] = av
+                if bytes_contains_ci_raw(bs, an, "blogpost") || bytes_norm_contains_ci(bs, an, "blog post")
+                    || bytes_contains_ci_raw(bs, an, "blogcontent") || bytes_norm_contains_ci(bs, an, "blog content")
+                    || bytes_norm_contains_ci(bs, an, "article post") || bytes_norm_contains_ci(bs, an, "entry post")
+                    || bytes_norm_contains_ci(bs, an, "single post")
                 {
                     return true
                 }
@@ -160,21 +278,8 @@ priv fn is_positive_article_aside(raw: str, sdom: SpanDom, nd: SpanNode) -> bool
 
 /// Zero-allocation check equivalent to `strip_ws_lower(s) == target_lower`.
 priv fn eq_strip_ws_lower(s: str, target_lower: str) -> bool {
-    let i: u64 = 0
-    let j: u64 = 0
-    let sn: u64 = s.len()
-    let tn: u64 = target_lower.len()
-    while i < sn {
-        let b: u8 = s.byte(i)
-        if b != ' ' && b != '\t' && b != '\n' && b != '\r' && b != 12u8 {
-            if j >= tn || to_lower_ascii(b) != target_lower.byte(j) {
-                return false
-            }
-            j += 1
-        }
-        i += 1
-    }
-    j == tn
+    let bs: [u8] = s
+    bytes_eq_strip_ws_ci(bs, s.len(), target_lower)
 }
 
 /// True when an `id` value matches `{p}{marker}:{k}` (optional prefix `<= 32` bytes,
@@ -266,14 +371,15 @@ priv fn is_boilerplate_form(raw: str, sdom: SpanDom, nd: SpanNode) -> bool {
             || aid == ATTR_ARIA_LABEL || aid == ATTR_DATA_TESTID
         {
             let val: view str = span_attr_val_view(raw, sdom, a)
-            if !val.is_empty() {
-                let low: str = normalize_attr_lower(val)
-                if low.contains("commentform") || low.contains("comment form")
-                    || low.contains("wp comments post") || low.contains("post comment")
-                    || low.contains("add comment") || low.contains("leave a reply")
-                    || low.contains("respond") || low.contains("newsletter")
-                    || low.contains("subscribe") || low.contains("mailing list")
-                    || low.contains("searchform") || low.contains("search form")
+            let vn: u64 = val.len()
+            if vn >= 7 {
+                let bs: [u8] = val
+                if bytes_contains_ci_raw(bs, vn, "commentform") || bytes_norm_contains_ci(bs, vn, "comment form")
+                    || bytes_norm_contains_ci(bs, vn, "wp comments post") || bytes_norm_contains_ci(bs, vn, "post comment")
+                    || bytes_norm_contains_ci(bs, vn, "add comment") || bytes_norm_contains_ci(bs, vn, "leave a reply")
+                    || bytes_contains_ci_raw(bs, vn, "respond") || bytes_contains_ci_raw(bs, vn, "newsletter")
+                    || bytes_contains_ci_raw(bs, vn, "subscribe") || bytes_norm_contains_ci(bs, vn, "mailing list")
+                    || bytes_contains_ci_raw(bs, vn, "searchform") || bytes_norm_contains_ci(bs, vn, "search form")
                 {
                     return true
                 }
@@ -329,22 +435,44 @@ priv fn is_pruned_element_inner(raw: str, sdom: SpanDom, nd: SpanNode, allow_asi
             }
         } else if aid == ATTR_ROLE {
             let av: view str = span_attr_val_view(raw, sdom, a)
-            let rlow: str = strip_ws_lower(av)
-            if rlow == "navigation" || rlow == "banner" || rlow == "contentinfo"
-                || rlow == "dialog" || rlow == "alertdialog" || rlow == "complementary"
-                || rlow == "search"
-                || rlow == "menubar" || rlow == "toolbar" || rlow == "menu"
-            {
-                return true
+            let an: u64 = av.len()
+            if an >= 4 {
+                let bs: [u8] = av
+                let p: u64 = 0
+                while p < an && is_ascii_ws(bs[p]) {
+                    p += 1
+                }
+                if p < an {
+                    let b0: u8 = to_lower_ascii(bs[p])
+                    if (b0 == 'n' && bytes_eq_strip_ws_ci(bs, an, "navigation"))
+                        || (b0 == 'b' && bytes_eq_strip_ws_ci(bs, an, "banner"))
+                        || (b0 == 'c' && (bytes_eq_strip_ws_ci(bs, an, "contentinfo")
+                            || bytes_eq_strip_ws_ci(bs, an, "complementary")))
+                        || (b0 == 'd' && bytes_eq_strip_ws_ci(bs, an, "dialog"))
+                        || (b0 == 'a' && bytes_eq_strip_ws_ci(bs, an, "alertdialog"))
+                        || (b0 == 's' && bytes_eq_strip_ws_ci(bs, an, "search"))
+                        || (b0 == 'm' && (bytes_eq_strip_ws_ci(bs, an, "menubar")
+                            || bytes_eq_strip_ws_ci(bs, an, "menu")))
+                        || (b0 == 't' && bytes_eq_strip_ws_ci(bs, an, "toolbar"))
+                    {
+                        return true
+                    }
+                }
             }
         } else if aid == ATTR_STYLE {
             let av: view str = span_attr_val_view(raw, sdom, a)
-            let slow: str = strip_ws_lower(av)
-            if slow.contains("display:none") || slow.contains("visibility:hidden")
-                || slow.contains("left:-9999") || slow.contains("top:-9999")
-                || slow.contains("text-indent:-9999") || slow.contains("clip:rect(0")
-            {
-                return true
+            let an: u64 = av.len()
+            if an >= 9 {
+                let bs: [u8] = av
+                if bytes_strip_ws_contains_ci(bs, an, "display:none")
+                    || bytes_strip_ws_contains_ci(bs, an, "visibility:hidden")
+                    || bytes_strip_ws_contains_ci(bs, an, "left:-9999")
+                    || bytes_strip_ws_contains_ci(bs, an, "top:-9999")
+                    || bytes_strip_ws_contains_ci(bs, an, "text-indent:-9999")
+                    || bytes_strip_ws_contains_ci(bs, an, "clip:rect(0")
+                {
+                    return true
+                }
             }
         }
         ai += 1
@@ -376,8 +504,10 @@ priv fn is_layout_role(raw: str, sdom: SpanDom, nd: SpanNode) -> bool {
     while ai < a_en && ai < sdom.attrs_pool.len() {
         let a: SpanAttr = sdom.attrs_pool[ai]
         if span_attr_id(a) == ATTR_ROLE {
-            let rlow: str = strip_ws_lower(span_attr_val_view(raw, sdom, a))
-            return rlow == "presentation" || rlow == "none"
+            let av: view str = span_attr_val_view(raw, sdom, a)
+            let an: u64 = av.len()
+            let bs: [u8] = av
+            return bytes_eq_strip_ws_ci(bs, an, "presentation") || bytes_eq_strip_ws_ci(bs, an, "none")
         }
         ai += 1
     }
@@ -414,8 +544,13 @@ priv fn is_structural_layout_table(raw: str, sdom: SpanDom, tbl_idx: u64, tbl_ch
         while ai < a_en && ai < sdom.attrs_pool.len() {
             let a: SpanAttr = sdom.attrs_pool[ai]
             if span_attr_id(a) == ATTR_ROLE {
-                let rlow: str = strip_ws_lower(span_attr_val_view(raw, sdom, a))
-                if rlow == "table" || rlow == "grid" || rlow == "treegrid" {
+                let av: view str = span_attr_val_view(raw, sdom, a)
+                let an: u64 = av.len()
+                let bs: [u8] = av
+                if bytes_eq_strip_ws_ci(bs, an, "table")
+                    || bytes_eq_strip_ws_ci(bs, an, "grid")
+                    || bytes_eq_strip_ws_ci(bs, an, "treegrid")
+                {
                     return false
                 }
             }
@@ -661,46 +796,52 @@ priv fn is_ascii_ws(b: u8) -> bool {
 }
 
 /// Exact CSS class token cues for inline edit, reaction, breadcrumb, and overlay chrome.
-priv fn is_chrome_class_token(tok: str) -> bool {
-    let tl: u64 = tok.len()
+priv fn is_chrome_class_token_range(bs: [u8], st: u64, en: u64) -> bool {
+    let tl: u64 = en - st
     if tl < 7 || tl > 24 {
         return false
     }
-    let b0: u8 = tok.byte(0)
+    let b0: u8 = to_lower_ascii(bs[st])
     if b0 == 's' {
-        return tok == "social-share" || tok == "share-buttons"
-            || tok == "sticky-cart" || tok == "sr-only"
-            || tok == "screen-reader-text" || tok == "skip-link"
+        return bytes_eq_ci_range(bs, st, en, "social-share")
+            || bytes_eq_ci_range(bs, st, en, "share-buttons")
+            || bytes_eq_ci_range(bs, st, en, "sticky-cart")
+            || bytes_eq_ci_range(bs, st, en, "sr-only")
+            || bytes_eq_ci_range(bs, st, en, "screen-reader-text")
+            || bytes_eq_ci_range(bs, st, en, "skip-link")
     }
     if b0 == 'm' {
-        return tok == "mw-editsection" || tok == "mega-menu"
+        return bytes_eq_ci_range(bs, st, en, "mw-editsection")
+            || bytes_eq_ci_range(bs, st, en, "mega-menu")
     }
     if b0 == 'b' {
-        return tok == "breadcrumb" || tok == "breadcrumbs"
+        return bytes_eq_ci_range(bs, st, en, "breadcrumb")
+            || bytes_eq_ci_range(bs, st, en, "breadcrumbs")
     }
     if b0 == 'r' {
-        return tok == "reaction" || tok == "reactions"
+        return bytes_eq_ci_range(bs, st, en, "reaction")
+            || bytes_eq_ci_range(bs, st, en, "reactions")
     }
     if b0 == 'e' {
-        return tok == "editsection"
+        return bytes_eq_ci_range(bs, st, en, "editsection")
     }
     if b0 == 't' {
-        return tok == "timeline-comment-actions"
+        return bytes_eq_ci_range(bs, st, en, "timeline-comment-actions")
     }
     if b0 == 'g' {
-        return tok == "gh-header-actions"
+        return bytes_eq_ci_range(bs, st, en, "gh-header-actions")
     }
     if b0 == 'n' {
-        return tok == "newsletter-box"
+        return bytes_eq_ci_range(bs, st, en, "newsletter-box")
     }
     if b0 == 'p' {
-        return tok == "paywall-banner"
+        return bytes_eq_ci_range(bs, st, en, "paywall-banner")
     }
     if b0 == 'c' {
-        return tok == "countdown-banner"
+        return bytes_eq_ci_range(bs, st, en, "countdown-banner")
     }
     if b0 == 'v' {
-        return tok == "visually-hidden"
+        return bytes_eq_ci_range(bs, st, en, "visually-hidden")
     }
     false
 }
@@ -716,25 +857,22 @@ priv fn has_chrome_class_token(raw: str, sdom: SpanDom, nd: SpanNode) -> bool {
         let a: SpanAttr = sdom.attrs_pool[ai]
         if span_attr_id(a) == ATTR_CLASS {
             let cls: view str = span_attr_val_view(raw, sdom, a)
-            if cls.is_empty() {
+            let n: u64 = cls.len()
+            if n < 7 {
                 return false
             }
-            let low: str = ascii_lower_view(cls)
-            let n: u64 = low.len()
+            let bs: [u8] = cls
             let i: u64 = 0
             while i < n {
-                while i < n && is_ascii_ws(low.byte(i)) {
+                while i < n && is_ascii_ws(bs[i]) {
                     i += 1
                 }
                 let st: u64 = i
-                while i < n && !is_ascii_ws(low.byte(i)) {
+                while i < n && !is_ascii_ws(bs[i]) {
                     i += 1
                 }
-                if i > st {
-                    let tok: view str = low[st..i]
-                    if is_chrome_class_token(tok) {
-                        return true
-                    }
+                if i > st && is_chrome_class_token_range(bs, st, i) {
+                    return true
                 }
             }
             return false
@@ -897,18 +1035,18 @@ priv fn is_attr_delim(b: u8) -> bool {
 
 /// Score universal web boilerplate cues in class/id/aria-label/data-testid (0=none, 1=mild, 2=strong).
 priv fn str_boilerplate_level(raw: str) -> u64 {
-    if raw.len() < 2 {
+    let n: u64 = raw.len()
+    if n < 2 {
         return 0
     }
-    let low: str = ascii_lower(raw)
-    let n: u64 = low.len()
+    let bs: [u8] = raw
     let has_dash: bool = false
     let has_under: bool = false
     let has_space: bool = false
     if n >= 6 {
         let di: u64 = 0
         while di < n {
-            let db: u8 = low.byte(di)
+            let db: u8 = bs[di]
             if db == '-' {
                 has_dash = true
             } else if db == '_' {
@@ -922,177 +1060,199 @@ priv fn str_boilerplate_level(raw: str) -> u64 {
             di += 1
         }
         if has_dash {
-            if low.contains("ad-")
-                && (low.contains("ad-slot") || low.contains("ad-box")
-                    || low.contains("ad-banner") || low.contains("ad-unit")
-                    || low.contains("ad-container") || low.contains("read-more"))
+            if bytes_contains_ci_raw(bs, n, "ad-")
+                && (bytes_contains_ci_raw(bs, n, "ad-slot") || bytes_contains_ci_raw(bs, n, "ad-box")
+                    || bytes_contains_ci_raw(bs, n, "ad-banner") || bytes_contains_ci_raw(bs, n, "ad-unit")
+                    || bytes_contains_ci_raw(bs, n, "ad-container") || bytes_contains_ci_raw(bs, n, "read-more"))
             {
                 return 2
             }
-            if low.contains("cookie-banner") || low.contains("consent-banner") {
+            if bytes_contains_ci_raw(bs, n, "cookie-banner") || bytes_contains_ci_raw(bs, n, "consent-banner") {
                 return 2
             }
-            if low.contains("related")
-                && (low.contains("related-stories") || low.contains("related-posts"))
+            if bytes_contains_ci_raw(bs, n, "related")
+                && (bytes_contains_ci_raw(bs, n, "related-stories") || bytes_contains_ci_raw(bs, n, "related-posts"))
             {
                 return 2
             }
-            if low.contains("-meta")
-                && (low.contains("article-meta") || low.contains("post-meta")
-                    || low.contains("entry-meta"))
+            if bytes_contains_ci_raw(bs, n, "-meta")
+                && (bytes_contains_ci_raw(bs, n, "article-meta") || bytes_contains_ci_raw(bs, n, "post-meta")
+                    || bytes_contains_ci_raw(bs, n, "entry-meta"))
             {
                 return 2
             }
-            if low.contains("most-")
-                && (low.contains("most-popular") || low.contains("most-read"))
+            if bytes_contains_ci_raw(bs, n, "most-")
+                && (bytes_contains_ci_raw(bs, n, "most-popular") || bytes_contains_ci_raw(bs, n, "most-read"))
             {
                 return 2
             }
-            if low.contains("share")
-                && (low.contains("share-bar") || low.contains("social-share"))
+            if bytes_contains_ci_raw(bs, n, "share")
+                && (bytes_contains_ci_raw(bs, n, "share-bar") || bytes_contains_ci_raw(bs, n, "social-share"))
             {
                 return 2
             }
-            if low.contains("reply-cta") || low.contains("action-bar")
-                || low.contains("post-actions") || low.contains("sign-in")
-                || low.contains("log-in") || low.contains("author-bio")
-                || low.contains("more-stories") || low.contains("copyright-notice")
+            if bytes_contains_ci_raw(bs, n, "reply-cta") || bytes_contains_ci_raw(bs, n, "action-bar")
+                || bytes_contains_ci_raw(bs, n, "post-actions") || bytes_contains_ci_raw(bs, n, "sign-in")
+                || bytes_contains_ci_raw(bs, n, "log-in") || bytes_contains_ci_raw(bs, n, "author-bio")
+                || bytes_contains_ci_raw(bs, n, "more-stories") || bytes_contains_ci_raw(bs, n, "copyright-notice")
             {
                 return 2
             }
         }
-        if has_under && n >= 7 && low.contains("ad_slot") {
+        if has_under && n >= 7 && bytes_contains_ci_raw(bs, n, "ad_slot") {
             return 2
         }
         if has_space && n >= 14
-            && (low.contains("cookie consent") || low.contains("related articles"))
+            && (bytes_contains_ci_raw(bs, n, "cookie consent") || bytes_contains_ci_raw(bs, n, "related articles"))
         {
             return 2
         }
-        if n >= 8 && low.contains("reprints") {
+        if n >= 8 && bytes_contains_ci_raw(bs, n, "reprints") {
             return 2
         }
     }
     let level: u64 = 0
     let i: u64 = 0
     while i < n {
-        while i < n && is_attr_delim(low.byte(i)) {
+        while i < n && is_attr_delim(bs[i]) {
             i += 1
         }
         let st: u64 = i
-        while i < n && !is_attr_delim(low.byte(i)) {
+        while i < n && !is_attr_delim(bs[i]) {
             i += 1
         }
         let tl: u64 = i - st
         if tl >= 2 && tl <= 13 {
-            let b0: u8 = low.byte(st)
-            let tok: view str = low[st..i]
+            let b0: u8 = to_lower_ascii(bs[st])
             if b0 == 'a' {
-                if tok == "ad" || tok == "ads" || tok == "advert" || tok == "advertisement"
-                    || tok == "adslot" || tok == "adbox" || tok == "adsense"
+                if bytes_eq_ci_range(bs, st, i, "ad") || bytes_eq_ci_range(bs, st, i, "ads")
+                    || bytes_eq_ci_range(bs, st, i, "advert") || bytes_eq_ci_range(bs, st, i, "advertisement")
+                    || bytes_eq_ci_range(bs, st, i, "adslot") || bytes_eq_ci_range(bs, st, i, "adbox")
+                    || bytes_eq_ci_range(bs, st, i, "adsense")
                 {
                     return 2
                 }
-                if level == 0 && tok == "actions" {
+                if level == 0 && bytes_eq_ci_range(bs, st, i, "actions") {
                     level = 1
                 }
             } else if b0 == 'c' {
                 if tl >= 6 {
-                    if tok == "cookie" || tok == "cookies" || tok == "consent" {
+                    if bytes_eq_ci_range(bs, st, i, "cookie") || bytes_eq_ci_range(bs, st, i, "cookies")
+                        || bytes_eq_ci_range(bs, st, i, "consent")
+                    {
                         return 2
                     }
-                    if level == 0 && (tok == "carousel" || tok == "copyright" || tok == "colophon") {
+                    if level == 0 && (bytes_eq_ci_range(bs, st, i, "carousel")
+                        || bytes_eq_ci_range(bs, st, i, "copyright")
+                        || bytes_eq_ci_range(bs, st, i, "colophon"))
+                    {
                         level = 1
                     }
                 }
             } else if b0 == 's' {
                 if tl >= 5 && tl <= 9 {
-                    if tok == "sponsored" || tok == "sponsor" || tok == "signup"
-                        || tok == "signin" || tok == "subscribe" || tok == "snackbar"
+                    if bytes_eq_ci_range(bs, st, i, "sponsored") || bytes_eq_ci_range(bs, st, i, "sponsor")
+                        || bytes_eq_ci_range(bs, st, i, "signup") || bytes_eq_ci_range(bs, st, i, "signin")
+                        || bytes_eq_ci_range(bs, st, i, "subscribe") || bytes_eq_ci_range(bs, st, i, "snackbar")
                     {
                         return 2
                     }
                     if level == 0 {
-                        if tok == "sidenav" || tok == "share" || tok == "social" {
+                        if bytes_eq_ci_range(bs, st, i, "sidenav") || bytes_eq_ci_range(bs, st, i, "share")
+                            || bytes_eq_ci_range(bs, st, i, "social")
+                        {
                             level = 1
-                        } else if tok == "sidebar" && low_has_sidebar_token(normalize_attr_lower(low)) {
+                        } else if bytes_eq_ci_range(bs, st, i, "sidebar") && bytes_has_sidebar_token(bs, n) {
                             level = 1
                         }
                     }
                 }
             } else if b0 == 'p' {
                 if tl >= 5 && tl <= 11 {
-                    if tok == "promo" || tok == "promotion" || tok == "promotional"
-                        || tok == "paywall" || tok == "popup"
+                    if bytes_eq_ci_range(bs, st, i, "promo") || bytes_eq_ci_range(bs, st, i, "promotion")
+                        || bytes_eq_ci_range(bs, st, i, "promotional") || bytes_eq_ci_range(bs, st, i, "paywall")
+                        || bytes_eq_ci_range(bs, st, i, "popup")
                     {
                         return 2
                     }
-                    if level == 0 && (tok == "popular" || tok == "pagination" || tok == "pager") {
+                    if level == 0 && (bytes_eq_ci_range(bs, st, i, "popular")
+                        || bytes_eq_ci_range(bs, st, i, "pagination")
+                        || bytes_eq_ci_range(bs, st, i, "pager"))
+                    {
                         level = 1
                     }
                 }
             } else if b0 == 'n' {
                 if tl >= 6 && tl <= 10 {
-                    if tok == "newsletter" || tok == "navbox" {
+                    if bytes_eq_ci_range(bs, st, i, "newsletter") || bytes_eq_ci_range(bs, st, i, "navbox") {
                         return 2
                     }
-                    if level == 0 && tok == "navbar" {
+                    if level == 0 && bytes_eq_ci_range(bs, st, i, "navbar") {
                         level = 1
                     }
                 }
             } else if b0 == 't' {
                 if tl >= 5 && tl <= 8 {
-                    if tok == "toaster" || tok == "toast" {
+                    if bytes_eq_ci_range(bs, st, i, "toaster") || bytes_eq_ci_range(bs, st, i, "toast") {
                         return 2
                     }
-                    if level == 0 && (tok == "topbar" || tok == "trending" || tok == "toolbar") {
+                    if level == 0 && (bytes_eq_ci_range(bs, st, i, "topbar")
+                        || bytes_eq_ci_range(bs, st, i, "trending")
+                        || bytes_eq_ci_range(bs, st, i, "toolbar"))
+                    {
                         level = 1
                     }
                 }
             } else if b0 == 'm' {
-                if tl == 5 && tok == "modal" {
+                if tl == 5 && bytes_eq_ci_range(bs, st, i, "modal") {
                     return 2
                 }
-                if level == 0 && tl == 4 && tok == "meta" {
+                if level == 0 && tl == 4 && bytes_eq_ci_range(bs, st, i, "meta") {
                     level = 1
                 }
             } else if b0 == 'g' {
-                if tl == 4 && tok == "gdpr" {
+                if tl == 4 && bytes_eq_ci_range(bs, st, i, "gdpr") {
                     return 2
                 }
             } else if b0 == 'o' {
-                if tl == 7 && tok == "overlay" {
+                if tl == 7 && bytes_eq_ci_range(bs, st, i, "overlay") {
                     return 2
                 }
             } else if b0 == 'u' {
-                if tl == 6 && tok == "upsell" {
+                if tl == 6 && bytes_eq_ci_range(bs, st, i, "upsell") {
                     return 2
                 }
             } else if level == 0 {
                 if b0 == 'b' {
-                    if tl >= 6 && tl <= 11 && (tok == "breadcrumb" || tok == "breadcrumbs"
-                        || tok == "banner" || tok == "byline")
+                    if tl >= 6 && tl <= 11 && (bytes_eq_ci_range(bs, st, i, "breadcrumb")
+                        || bytes_eq_ci_range(bs, st, i, "breadcrumbs")
+                        || bytes_eq_ci_range(bs, st, i, "banner")
+                        || bytes_eq_ci_range(bs, st, i, "byline"))
                     {
                         level = 1
                     }
                 } else if b0 == 'd' {
-                    if (tl == 8 && tok == "dateline") || (tl == 10 && tok == "disclaimer") {
+                    if (tl == 8 && bytes_eq_ci_range(bs, st, i, "dateline"))
+                        || (tl == 10 && bytes_eq_ci_range(bs, st, i, "disclaimer"))
+                    {
                         level = 1
                     }
                 } else if b0 == 'f' {
-                    if tl == 6 && (tok == "footer" || tok == "follow") {
+                    if tl == 6 && (bytes_eq_ci_range(bs, st, i, "footer") || bytes_eq_ci_range(bs, st, i, "follow")) {
                         level = 1
                     }
                 } else if b0 == 'l' {
-                    if tl == 5 && tok == "legal" {
+                    if tl == 5 && bytes_eq_ci_range(bs, st, i, "legal") {
                         level = 1
                     }
                 } else if b0 == 'r' {
-                    if (tl == 7 && tok == "related") || (tl == 11 && tok == "recommended") {
+                    if (tl == 7 && bytes_eq_ci_range(bs, st, i, "related"))
+                        || (tl == 11 && bytes_eq_ci_range(bs, st, i, "recommended"))
+                    {
                         level = 1
                     }
                 } else if b0 == 'w' {
-                    if tl == 6 && tok == "widget" {
+                    if tl == 6 && bytes_eq_ci_range(bs, st, i, "widget") {
                         level = 1
                     }
                 }
@@ -1152,88 +1312,87 @@ priv fn eq_ascii_ci(s: str, target_lower: str) -> bool {
     true
 }
 
-priv fn is_comment_prev_guard(tok: str) -> bool {
-    let tl: u64 = tok.len()
+priv fn bytes_is_comment_prev_guard(bs: [u8], st: u64, en: u64) -> bool {
+    let tl: u64 = en - st
     if tl < 2 || tl > 7 {
         return false
     }
-    let b0: u8 = tok.byte(0)
-    (b0 == 'n' && tl == 2 && tok == "no")
-        || (b0 == 'i' && tl == 2 && tok == "is")
-        || (b0 == 'h' && tl == 3 && tok == "has")
-        || (b0 == 'c' && tl == 3 && tok == "can")
-        || (b0 == 'w' && tl == 4 && tok == "with")
-        || (b0 == 's' && tl == 4 && tok == "show")
-        || (b0 == 'h' && tl == 4 && tok == "hide")
-        || (b0 == 'a' && tl == 5 && tok == "allow")
-        || (b0 == 'e' && tl == 6 && tok == "enable")
-        || (b0 == 'd' && tl == 7 && tok == "disable")
-        || (b0 == 'w' && tl == 7 && tok == "without")
+    let b0: u8 = to_lower_ascii(bs[st])
+    (b0 == 'n' && tl == 2 && bytes_eq_ci_range(bs, st, en, "no"))
+        || (b0 == 'i' && tl == 2 && bytes_eq_ci_range(bs, st, en, "is"))
+        || (b0 == 'h' && tl == 3 && bytes_eq_ci_range(bs, st, en, "has"))
+        || (b0 == 'c' && tl == 3 && bytes_eq_ci_range(bs, st, en, "can"))
+        || (b0 == 'w' && tl == 4 && bytes_eq_ci_range(bs, st, en, "with"))
+        || (b0 == 's' && tl == 4 && bytes_eq_ci_range(bs, st, en, "show"))
+        || (b0 == 'h' && tl == 4 && bytes_eq_ci_range(bs, st, en, "hide"))
+        || (b0 == 'a' && tl == 5 && bytes_eq_ci_range(bs, st, en, "allow"))
+        || (b0 == 'e' && tl == 6 && bytes_eq_ci_range(bs, st, en, "enable"))
+        || (b0 == 'd' && tl == 7 && bytes_eq_ci_range(bs, st, en, "disable"))
+        || (b0 == 'w' && tl == 7 && bytes_eq_ci_range(bs, st, en, "without"))
 }
 
-priv fn is_comment_next_guard(tok: str) -> bool {
-    let tl: u64 = tok.len()
+priv fn bytes_is_comment_next_guard(bs: [u8], st: u64, en: u64) -> bool {
+    let tl: u64 = en - st
     if tl < 3 || tl > 10 {
         return false
     }
-    let b0: u8 = tok.byte(0)
+    let b0: u8 = to_lower_ascii(bs[st])
     if b0 == 'n' {
-        (tl == 3 && tok == "num") || (tl == 6 && tok == "number")
+        (tl == 3 && bytes_eq_ci_range(bs, st, en, "num")) || (tl == 6 && bytes_eq_ci_range(bs, st, en, "number"))
     } else if b0 == 'o' {
-        tl == 4 && tok == "open"
+        tl == 4 && bytes_eq_ci_range(bs, st, en, "open")
     } else if b0 == 'l' {
-        tl == 4 && tok == "link"
+        tl == 4 && bytes_eq_ci_range(bs, st, en, "link")
     } else if b0 == 'c' {
-        (tl == 5 && tok == "count") || (tl == 6 && tok == "closed")
+        (tl == 5 && bytes_eq_ci_range(bs, st, en, "count")) || (tl == 6 && bytes_eq_ci_range(bs, st, en, "closed"))
     } else if b0 == 'p' {
-        tl == 6 && tok == "policy"
+        tl == 6 && bytes_eq_ci_range(bs, st, en, "policy")
     } else if b0 == 's' {
-        tl == 6 && tok == "status"
+        tl == 6 && bytes_eq_ci_range(bs, st, en, "status")
     } else if b0 == 'e' {
-        tl == 7 && tok == "enabled"
+        tl == 7 && bytes_eq_ci_range(bs, st, en, "enabled")
     } else if b0 == 'a' {
-        tl == 7 && tok == "allowed"
+        tl == 7 && bytes_eq_ci_range(bs, st, en, "allowed")
     } else if b0 == 'd' {
-        tl == 8 && tok == "disabled"
+        tl == 8 && bytes_eq_ci_range(bs, st, en, "disabled")
     } else if b0 == 'g' {
-        tl == 10 && tok == "guidelines"
+        tl == 10 && bytes_eq_ci_range(bs, st, en, "guidelines")
     } else {
         false
     }
 }
 
-priv fn is_sidebar_prev_guard(tok: str) -> bool {
-    let tl: u64 = tok.len()
+priv fn bytes_is_sidebar_prev_guard(bs: [u8], st: u64, en: u64) -> bool {
+    let tl: u64 = en - st
     if tl < 2 || tl > 7 {
         return false
     }
-    let b0: u8 = tok.byte(0)
-    (b0 == 'n' && tl == 2 && tok == "no")
-        || (b0 == 'i' && tl == 2 && tok == "is")
-        || (b0 == 'h' && tl == 3 && tok == "has")
-        || (b0 == 'w' && tl == 4 && tok == "with")
-        || (b0 == 'w' && tl == 7 && tok == "without")
+    let b0: u8 = to_lower_ascii(bs[st])
+    (b0 == 'n' && tl == 2 && bytes_eq_ci_range(bs, st, en, "no"))
+        || (b0 == 'i' && tl == 2 && bytes_eq_ci_range(bs, st, en, "is"))
+        || (b0 == 'h' && tl == 3 && bytes_eq_ci_range(bs, st, en, "has"))
+        || (b0 == 'w' && tl == 4 && bytes_eq_ci_range(bs, st, en, "with"))
+        || (b0 == 'w' && tl == 7 && bytes_eq_ci_range(bs, st, en, "without"))
 }
 
-priv fn is_page_wrapper_token(tok: str) -> bool {
-    let tl: u64 = tok.len()
+priv fn bytes_is_page_wrapper_token(bs: [u8], st: u64, en: u64) -> bool {
+    let tl: u64 = en - st
     if tl < 4 || tl > 7 {
         return false
     }
-    let b0: u8 = tok.byte(0)
-    (b0 == 'b' && tl == 4 && tok == "body")
-        || (b0 == 'p' && tl == 4 && tok == "page")
-        || (b0 == 's' && tl == 4 && tok == "site")
-        || (b0 == 'l' && tl == 6 && tok == "layout")
-        || (b0 == 'c' && tl == 7 && tok == "content")
-        || (b0 == 'w' && tl == 7 && tok == "wrapper")
+    let b0: u8 = to_lower_ascii(bs[st])
+    (b0 == 'b' && tl == 4 && bytes_eq_ci_range(bs, st, en, "body"))
+        || (b0 == 'p' && tl == 4 && bytes_eq_ci_range(bs, st, en, "page"))
+        || (b0 == 's' && tl == 4 && bytes_eq_ci_range(bs, st, en, "site"))
+        || (b0 == 'l' && tl == 6 && bytes_eq_ci_range(bs, st, en, "layout"))
+        || (b0 == 'c' && tl == 7 && bytes_eq_ci_range(bs, st, en, "content"))
+        || (b0 == 'w' && tl == 7 && bytes_eq_ci_range(bs, st, en, "wrapper"))
 }
 
-/// True when a normalized lowercase attribute string contains an unguarded `sidebar`
-/// token and does not co-occur with page-wrapper tokens.
-priv fn low_has_sidebar_token(low: str) -> bool {
-    let n: u64 = low.len()
-    if n < 7 || !low.contains("sidebar") {
+/// True when raw attribute bytes contain an unguarded `sidebar`
+/// token and do not co-occur with page-wrapper tokens.
+priv fn bytes_has_sidebar_token(bs: [u8], n: u64) -> bool {
+    if n < 7 || !bytes_contains_ci_raw(bs, n, "sidebar") {
         return false
     }
     let has_sidebar: bool = false
@@ -1241,51 +1400,49 @@ priv fn low_has_sidebar_token(low: str) -> bool {
     let prev_is_guard: bool = false
     let i: u64 = 0
     while i < n {
-        while i < n && low.byte(i) == ' ' {
+        while i < n && is_attr_delim(bs[i]) {
             i += 1
         }
         let st: u64 = i
-        while i < n && low.byte(i) != ' ' {
+        while i < n && !is_attr_delim(bs[i]) {
             i += 1
         }
         if i > st {
-            let tok: view str = low[st..i]
-            if tok.len() == 7 && tok == "sidebar" {
+            if i - st == 7 && bytes_eq_ci_range(bs, st, i, "sidebar") {
                 if !prev_is_guard {
                     has_sidebar = true
                 }
-            } else if is_page_wrapper_token(tok) {
+            } else if bytes_is_page_wrapper_token(bs, st, i) {
                 has_wrapper = true
             }
-            prev_is_guard = is_sidebar_prev_guard(tok)
+            prev_is_guard = bytes_is_sidebar_prev_guard(bs, st, i)
         }
     }
     has_sidebar && !has_wrapper
 }
 
-/// True when a normalized lowercase attribute carries a comment-state/topic guard phrase.
-priv fn has_comment_state_guard(low: str) -> bool {
-    let n: u64 = low.len()
+/// True when raw attribute bytes carry a comment-state/topic guard phrase.
+priv fn bytes_has_comment_state_guard(bs: [u8], n: u64) -> bool {
     if n < 11 {
         return false
     }
-    if low.contains("form allowed") {
+    if bytes_norm_contains_ci(bs, n, "form allowed") {
         return true
     }
-    if !low.contains("comment") {
+    if !bytes_contains_ci_raw(bs, n, "comment") {
         return false
     }
-    low.contains("has comments") || low.contains("no comments")
-        || low.contains("with comments") || low.contains("without comments")
-        || low.contains("allow comments") || low.contains("enable comments")
-        || low.contains("disable comments") || low.contains("comments open")
-        || low.contains("comments closed") || low.contains("comment open")
-        || low.contains("comment closed") || low.contains("comment enabled")
-        || low.contains("comment disabled") || low.contains("comments enabled")
-        || low.contains("comments disabled") || low.contains("comment status")
-        || low.contains("comment count") || low.contains("comments count")
-        || low.contains("comment policy") || low.contains("comment guidelines")
-        || low.contains("comment link") || low.contains("comments link")
+    bytes_norm_contains_ci(bs, n, "has comments") || bytes_norm_contains_ci(bs, n, "no comments")
+        || bytes_norm_contains_ci(bs, n, "with comments") || bytes_norm_contains_ci(bs, n, "without comments")
+        || bytes_norm_contains_ci(bs, n, "allow comments") || bytes_norm_contains_ci(bs, n, "enable comments")
+        || bytes_norm_contains_ci(bs, n, "disable comments") || bytes_norm_contains_ci(bs, n, "comments open")
+        || bytes_norm_contains_ci(bs, n, "comments closed") || bytes_norm_contains_ci(bs, n, "comment open")
+        || bytes_norm_contains_ci(bs, n, "comment closed") || bytes_norm_contains_ci(bs, n, "comment enabled")
+        || bytes_norm_contains_ci(bs, n, "comment disabled") || bytes_norm_contains_ci(bs, n, "comments enabled")
+        || bytes_norm_contains_ci(bs, n, "comments disabled") || bytes_norm_contains_ci(bs, n, "comment status")
+        || bytes_norm_contains_ci(bs, n, "comment count") || bytes_norm_contains_ci(bs, n, "comments count")
+        || bytes_norm_contains_ci(bs, n, "comment policy") || bytes_norm_contains_ci(bs, n, "comment guidelines")
+        || bytes_norm_contains_ci(bs, n, "comment link") || bytes_norm_contains_ci(bs, n, "comments link")
 }
 
 priv fn eq_bytes_ci_at(s: str, st: u64, target_lower: str) -> bool {
@@ -1355,43 +1512,34 @@ priv fn node_may_be_comment_attr(raw: str, sdom: SpanDom, nd: SpanNode) -> bool 
     false
 }
 
-/// Detect explicit comment containers/items on an already-normalized lowercase attribute.
-priv fn low_explicit_comment_match(low: str, allow_singular: bool) -> bool {
-    let n: u64 = low.len()
+/// Detect explicit comment containers/items directly on raw attribute bytes (zero alloc).
+priv fn bytes_explicit_comment_match(bs: [u8], n: u64, allow_singular: bool) -> bool {
     if n < 6 {
         return false
     }
-    let has_space: bool = false
-    if n >= 10 {
-        let si: u64 = 0
-        while si < n {
-            if low.byte(si) == ' ' {
-                has_space = true
-                break
-            }
-            si += 1
-        }
-    }
-    if has_space && n >= 10
-        && (low.contains("comment") || low.contains("disqus") || low.contains("coral"))
+    let has_delim: bool = n >= 10 && bytes_has_attr_delim(bs, n)
+    if has_delim
+        && (bytes_contains_ci_raw(bs, n, "comment")
+            || bytes_contains_ci_raw(bs, n, "disqus")
+            || bytes_contains_ci_raw(bs, n, "coral"))
     {
-        if low.contains("comment section") || low.contains("comment list")
-            || low.contains("comment box") || low.contains("comment area")
-            || low.contains("comment wrapper") || low.contains("comment container")
-            || low.contains("comments area") || low.contains("comments section")
-            || low.contains("comments wrapper") || low.contains("disqus thread")
-            || low.contains("coral talk") || low.contains("user comments")
-            || low.contains("reader comments") || low.contains("comments list")
-            || low.contains("comment thread") || low.contains("article comments")
-            || low.contains("post comments") || low.contains("story comments")
-            || low.contains("comment text") || low.contains("comment body")
-            || low.contains("comment content") || low.contains("comment item")
-            || low.contains("comment wrap") || low.contains("comments wrap")
-            || low.contains("comment block") || low.contains("comments block")
-            || low.contains("comments container") || low.contains("comment master list")
-            || low.contains("comments displayed") || low.contains("comments items")
-            || low.contains("dsq comments") || low.contains("discussion comments")
-            || low.contains("blog comments") || low.contains("individual comment")
+        if bytes_norm_contains_ci(bs, n, "comment section") || bytes_norm_contains_ci(bs, n, "comment list")
+            || bytes_norm_contains_ci(bs, n, "comment box") || bytes_norm_contains_ci(bs, n, "comment area")
+            || bytes_norm_contains_ci(bs, n, "comment wrapper") || bytes_norm_contains_ci(bs, n, "comment container")
+            || bytes_norm_contains_ci(bs, n, "comments area") || bytes_norm_contains_ci(bs, n, "comments section")
+            || bytes_norm_contains_ci(bs, n, "comments wrapper") || bytes_norm_contains_ci(bs, n, "disqus thread")
+            || bytes_norm_contains_ci(bs, n, "coral talk") || bytes_norm_contains_ci(bs, n, "user comments")
+            || bytes_norm_contains_ci(bs, n, "reader comments") || bytes_norm_contains_ci(bs, n, "comments list")
+            || bytes_norm_contains_ci(bs, n, "comment thread") || bytes_norm_contains_ci(bs, n, "article comments")
+            || bytes_norm_contains_ci(bs, n, "post comments") || bytes_norm_contains_ci(bs, n, "story comments")
+            || bytes_norm_contains_ci(bs, n, "comment text") || bytes_norm_contains_ci(bs, n, "comment body")
+            || bytes_norm_contains_ci(bs, n, "comment content") || bytes_norm_contains_ci(bs, n, "comment item")
+            || bytes_norm_contains_ci(bs, n, "comment wrap") || bytes_norm_contains_ci(bs, n, "comments wrap")
+            || bytes_norm_contains_ci(bs, n, "comment block") || bytes_norm_contains_ci(bs, n, "comments block")
+            || bytes_norm_contains_ci(bs, n, "comments container") || bytes_norm_contains_ci(bs, n, "comment master list")
+            || bytes_norm_contains_ci(bs, n, "comments displayed") || bytes_norm_contains_ci(bs, n, "comments items")
+            || bytes_norm_contains_ci(bs, n, "dsq comments") || bytes_norm_contains_ci(bs, n, "discussion comments")
+            || bytes_norm_contains_ci(bs, n, "blog comments") || bytes_norm_contains_ci(bs, n, "individual comment")
         {
             return true
         }
@@ -1399,81 +1547,85 @@ priv fn low_explicit_comment_match(low: str, allow_singular: bool) -> bool {
     let i: u64 = 0
     let prev_is_guard: bool = false
     while i < n {
-        while i < n && low.byte(i) == ' ' {
+        while i < n && is_attr_delim(bs[i]) {
             i += 1
         }
         let st: u64 = i
-        while i < n && low.byte(i) != ' ' {
+        while i < n && !is_attr_delim(bs[i]) {
             i += 1
         }
         let tl: u64 = i - st
         if tl == 0 {
             continue
         }
-        let tok: view str = low[st..i]
         if tl >= 6 && tl <= 17 {
-            let b0: u8 = low.byte(st)
+            let b0: u8 = to_lower_ascii(bs[st])
             if b0 == 'c' {
-                if tok == "commentlist" || tok == "commentslist"
-                    || tok == "commenttext" || tok == "commentcontent"
-                    || tok == "commentbody" || tok == "commentitem"
-                    || tok == "commentwrap" || tok == "commentblock"
-                    || tok == "commentbox" || tok == "commentthread"
-                    || tok == "commentcontainer"
-                {
-                    return true
-                }
-                if tl == 8 && tok == "comments" {
-                    if !prev_is_guard && !has_comment_state_guard(low) {
-                        return true
-                    }
-                } else if allow_singular && tl == 7 && tok == "comment" {
-                    if !prev_is_guard && !has_comment_state_guard(low) {
-                        let ni: u64 = i
-                        while ni < n && low.byte(ni) == ' ' {
-                            ni += 1
+                if tl >= 7 && bytes_starts_with_ci_range(bs, st, i, "comment") {
+                    if tl == 7 {
+                        if allow_singular && !prev_is_guard && !bytes_has_comment_state_guard(bs, n) {
+                            let ni: u64 = i
+                            while ni < n && is_attr_delim(bs[ni]) {
+                                ni += 1
+                            }
+                            let nst: u64 = ni
+                            while ni < n && !is_attr_delim(bs[ni]) {
+                                ni += 1
+                            }
+                            let next_is_guard: bool = ni > nst && bytes_is_comment_next_guard(bs, nst, ni)
+                            if !next_is_guard {
+                                return true
+                            }
                         }
-                        let nst: u64 = ni
-                        while ni < n && low.byte(ni) != ' ' {
-                            ni += 1
+                    } else if tl == 8 && to_lower_ascii(bs[st + 7]) == 's' {
+                        if !prev_is_guard && !bytes_has_comment_state_guard(bs, n) {
+                            return true
                         }
-                        let next_is_guard: bool = false
-                        if ni > nst {
-                            let ntok: view str = low[nst..ni]
-                            next_is_guard = is_comment_next_guard(ntok)
-                        }
-                        if !next_is_guard {
+                    } else if tl >= 10 {
+                        let tail_st: u64 = st + 7
+                        if bytes_eq_ci_range(bs, tail_st, i, "list")
+                            || bytes_eq_ci_range(bs, tail_st, i, "slist")
+                            || bytes_eq_ci_range(bs, tail_st, i, "text")
+                            || bytes_eq_ci_range(bs, tail_st, i, "content")
+                            || bytes_eq_ci_range(bs, tail_st, i, "body")
+                            || bytes_eq_ci_range(bs, tail_st, i, "item")
+                            || bytes_eq_ci_range(bs, tail_st, i, "wrap")
+                            || bytes_eq_ci_range(bs, tail_st, i, "block")
+                            || bytes_eq_ci_range(bs, tail_st, i, "box")
+                            || bytes_eq_ci_range(bs, tail_st, i, "thread")
+                            || bytes_eq_ci_range(bs, tail_st, i, "container")
+                        {
                             return true
                         }
                     }
                 }
             } else if b0 == 'i' {
-                if tl == 17 && tok == "individualcomment" {
+                if tl == 17 && bytes_eq_ci_range(bs, st, i, "individualcomment") {
                     return true
                 }
             } else if b0 == 'b' {
-                if tl == 12 && tok == "blogcomments" {
+                if tl == 12 && bytes_eq_ci_range(bs, st, i, "blogcomments") {
                     return true
                 }
             } else if b0 == 'd' {
-                if tl == 6 && tok == "disqus" {
+                if tl == 6 && bytes_eq_ci_range(bs, st, i, "disqus") {
                     return true
                 }
             } else if b0 == 'l' {
-                if tl == 8 && tok == "livefyre" {
+                if tl == 8 && bytes_eq_ci_range(bs, st, i, "livefyre") {
                     return true
                 }
             } else if b0 == 's' {
-                if tl == 6 && tok == "spotim" {
+                if tl == 6 && bytes_eq_ci_range(bs, st, i, "spotim") {
                     return true
                 }
             } else if b0 == 'v' {
-                if tl == 8 && tok == "viafoura" {
+                if tl == 8 && bytes_eq_ci_range(bs, st, i, "viafoura") {
                     return true
                 }
             }
         }
-        prev_is_guard = is_comment_prev_guard(tok)
+        prev_is_guard = bytes_is_comment_prev_guard(bs, st, i)
     }
     false
 }
@@ -1490,10 +1642,12 @@ priv fn node_has_explicit_comment_attr(raw: str, sdom: SpanDom, nd: SpanNode, al
         let aid: u8 = span_attr_id(a)
         if aid == ATTR_CLASS || aid == ATTR_ID || aid == ATTR_ARIA_LABEL || aid == ATTR_DATA_TESTID {
             let val: view str = span_attr_val_view(raw, sdom, a)
-            if val.len() >= 6 && str_may_be_comment_attr(val)
-                && low_explicit_comment_match(normalize_attr_lower(val), allow_singular)
-            {
-                return true
+            let vn: u64 = val.len()
+            if vn >= 6 && str_may_be_comment_attr(val) {
+                let bs: [u8] = val
+                if bytes_explicit_comment_match(bs, vn, allow_singular) {
+                    return true
+                }
             }
         }
         ai += 1
@@ -1514,12 +1668,14 @@ priv fn node_has_explicit_comment_attr_fast(raw: str, sdom: SpanDom, nd: SpanNod
         let aid: u8 = span_attr_id(a)
         if aid == ATTR_CLASS || aid == ATTR_ID || aid == ATTR_DATA_TESTID {
             let val: view str = span_attr_val_view(raw, sdom, a)
-            if val.len() >= 6
+            let vn: u64 = val.len()
+            if vn >= 6
                 && (val.contains("comment") || val.contains("Comment")
                     || val.contains("COMMENT") || val.contains("disqus")
                     || val.contains("Disqus"))
             {
-                if low_explicit_comment_match(normalize_attr_lower(val), allow_singular) {
+                let bs: [u8] = val
+                if bytes_explicit_comment_match(bs, vn, allow_singular) {
                     return true
                 }
             }
@@ -1542,11 +1698,12 @@ priv fn node_is_unambiguous_chrome(raw: str, sdom: SpanDom, nd: SpanNode) -> boo
         let aid: u8 = span_attr_id(a)
         if aid == ATTR_CLASS || aid == ATTR_ID || aid == ATTR_ARIA_LABEL || aid == ATTR_DATA_TESTID {
             let val: view str = span_attr_val_view(raw, sdom, a)
-            if val.len() >= 8 {
-                let low: str = normalize_attr_lower(val)
-                if low.contains("tag cloud") || low.contains("tagcloud")
-                    || low.contains("trackback") || low.contains("pingback")
-                    || low.contains("fat footer")
+            let vn: u64 = val.len()
+            if vn >= 8 {
+                let bs: [u8] = val
+                if bytes_norm_contains_ci(bs, vn, "tag cloud") || bytes_contains_ci_raw(bs, vn, "tagcloud")
+                    || bytes_contains_ci_raw(bs, vn, "trackback") || bytes_contains_ci_raw(bs, vn, "pingback")
+                    || bytes_norm_contains_ci(bs, vn, "fat footer")
                 {
                     return true
                 }
@@ -1589,28 +1746,28 @@ priv fn node_sidebar_or_widget_kind(raw: str, sdom: SpanDom, nd: SpanNode) -> u8
             let val: view str = span_attr_val_view(raw, sdom, a)
             let vn: u64 = val.len()
             if vn >= 6 {
-                let low: str = normalize_attr_lower(val)
-                if low_has_sidebar_token(low) {
+                let bs: [u8] = val
+                if bytes_has_sidebar_token(bs, vn) {
                     has_sidebar = true
                 }
-                let ln: u64 = low.len()
                 let li: u64 = 0
-                while li < ln {
-                    while li < ln && low.byte(li) == ' ' {
+                while li < vn {
+                    while li < vn && is_attr_delim(bs[li]) {
                         li += 1
                     }
                     let st: u64 = li
-                    while li < ln && low.byte(li) != ' ' {
+                    while li < vn && !is_attr_delim(bs[li]) {
                         li += 1
                     }
                     let tl: u64 = li - st
                     if tl >= 4 && tl <= 10 {
-                        let tok: view str = low[st..li]
-                        if tl == 6 && tok == "widget" {
+                        if tl == 6 && bytes_eq_ci_range(bs, st, li, "widget") {
                             has_widget = true
-                        } else if tl == 7 && tok == "profile" {
+                        } else if tl == 7 && bytes_eq_ci_range(bs, st, li, "profile") {
                             has_profile = true
-                        } else if (tl == 4 && tok == "text") || (tl == 10 && tok == "textwidget") {
+                        } else if (tl == 4 && bytes_eq_ci_range(bs, st, li, "text"))
+                            || (tl == 10 && bytes_eq_ci_range(bs, st, li, "textwidget"))
+                        {
                             has_text = true
                         }
                     }
@@ -1630,16 +1787,18 @@ priv fn node_sidebar_or_widget_kind(raw: str, sdom: SpanDom, nd: SpanNode) -> u8
     }
 }
 
-priv fn is_hidden_responsive_next(tok: str) -> bool {
-    let tl: u64 = tok.len()
+priv fn bytes_is_hidden_responsive_next(bs: [u8], st: u64, en: u64) -> bool {
+    let tl: u64 = en - st
     if tl == 2 {
-        tok == "xs" || tok == "sm" || tok == "md" || tok == "lg" || tok == "xl" || tok == "on"
+        bytes_eq_ci_range(bs, st, en, "xs") || bytes_eq_ci_range(bs, st, en, "sm")
+            || bytes_eq_ci_range(bs, st, en, "md") || bytes_eq_ci_range(bs, st, en, "lg")
+            || bytes_eq_ci_range(bs, st, en, "xl") || bytes_eq_ci_range(bs, st, en, "on")
     } else if tl == 5 {
-        tok == "phone" || tok == "print"
+        bytes_eq_ci_range(bs, st, en, "phone") || bytes_eq_ci_range(bs, st, en, "print")
     } else if tl == 6 {
-        tok == "mobile" || tok == "tablet"
+        bytes_eq_ci_range(bs, st, en, "mobile") || bytes_eq_ci_range(bs, st, en, "tablet")
     } else if tl == 7 {
-        tok == "desktop"
+        bytes_eq_ci_range(bs, st, en, "desktop")
     } else {
         false
     }
@@ -1647,63 +1806,57 @@ priv fn is_hidden_responsive_next(tok: str) -> bool {
 
 /// Comment chrome cues (hiddenbox, captcha, preview, disclaimer, comment(s) info,
 /// and optionally standalone non-overflow non-responsive `hidden`).
-priv fn low_has_comment_chrome_cue(low: str, allow_bare_hidden: bool) -> bool {
-    let n: u64 = low.len()
+priv fn bytes_has_comment_chrome_cue(bs: [u8], n: u64, allow_bare_hidden: bool) -> bool {
     if n < 6 {
         return false
     }
-    if n >= 9 && (low.contains("hiddenbox") || low.contains("hidden box")) {
+    if n >= 9 && (bytes_contains_ci_raw(bs, n, "hiddenbox") || bytes_norm_contains_ci(bs, n, "hidden box")) {
         return true
     }
-    if n >= 11 && (low.contains("comment info") || low.contains("comments info")
-        || low.contains("commentinfo") || low.contains("commentsinfo"))
+    if n >= 11 && (bytes_norm_contains_ci(bs, n, "comment info") || bytes_norm_contains_ci(bs, n, "comments info")
+        || bytes_contains_ci_raw(bs, n, "commentinfo") || bytes_contains_ci_raw(bs, n, "commentsinfo"))
     {
         return true
     }
-    if n >= 14 && (low.contains("commentcaptcha") || low.contains("comment captcha")
-        || low.contains("commentpreview") || low.contains("comment preview"))
+    if n >= 14 && (bytes_contains_ci_raw(bs, n, "commentcaptcha") || bytes_norm_contains_ci(bs, n, "comment captcha")
+        || bytes_contains_ci_raw(bs, n, "commentpreview") || bytes_norm_contains_ci(bs, n, "comment preview"))
     {
         return true
     }
-    if n >= 17 && (low.contains("commentdisclaimer") || low.contains("comment disclaimer")) {
+    if n >= 17 && (bytes_contains_ci_raw(bs, n, "commentdisclaimer") || bytes_norm_contains_ci(bs, n, "comment disclaimer")) {
         return true
     }
-    if low.contains("captcha") || (allow_bare_hidden && low.contains("hidden")) {
+    if bytes_contains_ci_raw(bs, n, "captcha") || (allow_bare_hidden && bytes_contains_ci_raw(bs, n, "hidden")) {
         let i: u64 = 0
         let prev_is_overflow: bool = false
         while i < n {
-            while i < n && low.byte(i) == ' ' {
+            while i < n && is_attr_delim(bs[i]) {
                 i += 1
             }
             let st: u64 = i
-            while i < n && low.byte(i) != ' ' {
+            while i < n && !is_attr_delim(bs[i]) {
                 i += 1
             }
             let tl: u64 = i - st
             if tl > 0 {
-                let tok: view str = low[st..i]
-                if tl == 7 && tok == "captcha" {
+                if tl == 7 && bytes_eq_ci_range(bs, st, i, "captcha") {
                     return true
                 }
-                if allow_bare_hidden && tl == 6 && tok == "hidden" && !prev_is_overflow {
+                if allow_bare_hidden && tl == 6 && bytes_eq_ci_range(bs, st, i, "hidden") && !prev_is_overflow {
                     let ni: u64 = i
-                    while ni < n && low.byte(ni) == ' ' {
+                    while ni < n && is_attr_delim(bs[ni]) {
                         ni += 1
                     }
                     let nst: u64 = ni
-                    while ni < n && low.byte(ni) != ' ' {
+                    while ni < n && !is_attr_delim(bs[ni]) {
                         ni += 1
                     }
-                    let is_resp: bool = false
-                    if ni > nst {
-                        let ntok: view str = low[nst..ni]
-                        is_resp = is_hidden_responsive_next(ntok)
-                    }
+                    let is_resp: bool = ni > nst && bytes_is_hidden_responsive_next(bs, nst, ni)
                     if !is_resp {
                         return true
                     }
                 }
-                prev_is_overflow = tl == 8 && tok == "overflow"
+                prev_is_overflow = tl == 8 && bytes_eq_ci_range(bs, st, i, "overflow")
             }
         }
     }
@@ -1722,8 +1875,12 @@ priv fn node_has_comment_chrome_cue(raw: str, sdom: SpanDom, nd: SpanNode, allow
         let aid: u8 = span_attr_id(a)
         if aid == ATTR_CLASS || aid == ATTR_ID || aid == ATTR_ARIA_LABEL || aid == ATTR_DATA_TESTID {
             let val: view str = span_attr_val_view(raw, sdom, a)
-            if val.len() >= 6 && low_has_comment_chrome_cue(normalize_attr_lower(val), allow_bare_hidden) {
-                return true
+            let vn: u64 = val.len()
+            if vn >= 6 {
+                let bs: [u8] = val
+                if bytes_has_comment_chrome_cue(bs, vn, allow_bare_hidden) {
+                    return true
+                }
             }
         }
         ai += 1
@@ -1748,26 +1905,23 @@ priv fn is_comment_blocker_ancestor(raw: str, sdom: SpanDom, nd: SpanNode) -> bo
         let aid: u8 = span_attr_id(a)
         if aid == ATTR_CLASS || aid == ATTR_ID || aid == ATTR_ARIA_LABEL || aid == ATTR_DATA_TESTID {
             let val: view str = span_attr_val_view(raw, sdom, a)
-            if val.len() >= 6 {
-                let low: str = normalize_attr_lower(val)
-                if low_has_sidebar_token(low) {
+            let vn: u64 = val.len()
+            if vn >= 6 {
+                let bs: [u8] = val
+                if bytes_has_sidebar_token(bs, vn) {
                     return true
                 }
-                let ln: u64 = low.len()
                 let li: u64 = 0
-                while li < ln {
-                    while li < ln && low.byte(li) == ' ' {
+                while li < vn {
+                    while li < vn && is_attr_delim(bs[li]) {
                         li += 1
                     }
                     let st: u64 = li
-                    while li < ln && low.byte(li) != ' ' {
+                    while li < vn && !is_attr_delim(bs[li]) {
                         li += 1
                     }
-                    if li - st == 6 {
-                        let tok: view str = low[st..li]
-                        if tok == "widget" {
-                            return true
-                        }
+                    if li - st == 6 && bytes_eq_ci_range(bs, st, li, "widget") {
+                        return true
                     }
                 }
             }
@@ -1807,45 +1961,46 @@ priv fn is_pass3_chrome_container(raw: str, sdom: SpanDom, nd: SpanNode, f: u16)
                 if str_has_article_body_cue(val) {
                     return false
                 }
-                let low: str = normalize_attr_lower(val)
-                if low_has_sidebar_token(low) {
+                let bs: [u8] = val
+                if bytes_has_sidebar_token(bs, vn) {
                     is_chrome = true
                     has_profile_peer = true
                 }
-                let ln: u64 = low.len()
-                if ln >= 8 && (low.contains("trackback") || low.contains("pingback")
-                    || low.contains("tag cloud") || low.contains("tagcloud"))
+                if vn >= 8 && (bytes_contains_ci_raw(bs, vn, "trackback")
+                    || bytes_contains_ci_raw(bs, vn, "pingback")
+                    || bytes_norm_contains_ci(bs, vn, "tag cloud")
+                    || bytes_contains_ci_raw(bs, vn, "tagcloud"))
                 {
                     is_chrome = true
                 }
                 let li: u64 = 0
                 let prev_is_guard: bool = false
-                while li < ln {
-                    while li < ln && low.byte(li) == ' ' {
+                while li < vn {
+                    while li < vn && is_attr_delim(bs[li]) {
                         li += 1
                     }
                     let st: u64 = li
-                    while li < ln && low.byte(li) != ' ' {
+                    while li < vn && !is_attr_delim(bs[li]) {
                         li += 1
                     }
                     let tl: u64 = li - st
                     if tl > 0 {
-                        let tok: view str = low[st..li]
-                        if tl == 6 && tok == "widget" {
+                        if tl == 6 && bytes_eq_ci_range(bs, st, li, "widget") {
                             has_widget = true
                             is_chrome = true
-                        } else if tl == 6 && tok == "footer" {
+                        } else if tl == 6 && bytes_eq_ci_range(bs, st, li, "footer") {
                             if !prev_is_guard {
                                 is_chrome = true
                             }
-                        } else if tl == 7 && tok == "profile" {
+                        } else if tl == 7 && bytes_eq_ci_range(bs, st, li, "profile") {
                             has_profile = true
-                        } else if (tl == 7 && (tok == "blogger" || tok == "sidebar"))
-                            || (tl == 4 && tok == "user")
+                        } else if (tl == 7 && (bytes_eq_ci_range(bs, st, li, "blogger")
+                                || bytes_eq_ci_range(bs, st, li, "sidebar")))
+                            || (tl == 4 && bytes_eq_ci_range(bs, st, li, "user"))
                         {
                             has_profile_peer = true
                         }
-                        prev_is_guard = is_sidebar_prev_guard(tok)
+                        prev_is_guard = bytes_is_sidebar_prev_guard(bs, st, li)
                     }
                 }
             } else if vn >= 4 {
@@ -1867,156 +2022,146 @@ priv fn is_pass3_chrome_container(raw: str, sdom: SpanDom, nd: SpanNode, f: u16)
     is_chrome
 }
 
-/// Detect unmistakable multi-paragraph boilerplate sections on an already-normalized
-/// lowercase attribute string (comments, recirculation, author bio, share tools, tags,
-/// article footers, breadcrumbs, newsletter/paywall boxes).
-/// When `comments_only` is true, match only explicit comment/disqus sections.
-priv fn low_heavy_boilerplate_match(low: str, comments_only: bool) -> bool {
-    let n: u64 = low.len()
+/// Detect unmistakable multi-paragraph boilerplate sections directly on raw attribute bytes
+/// (comments, recirculation, author bio, share tools, tags, article footers, breadcrumbs,
+/// newsletter/paywall boxes). When `comments_only` is true, match only explicit comment/disqus sections.
+priv fn bytes_heavy_boilerplate_match(bs: [u8], n: u64, comments_only: bool) -> bool {
     if n < 4 {
         return false
     }
-    let has_space: bool = false
-    if n >= 7 {
-        let si: u64 = 0
-        while si < n {
-            if low.byte(si) == ' ' {
-                has_space = true
-                break
-            }
-            si += 1
-        }
-    }
-    if has_space && n >= 10
-        && (low.contains("comment") || low.contains("disqus") || low.contains("coral"))
+    let has_delim: bool = n >= 7 && bytes_has_attr_delim(bs, n)
+    if has_delim && n >= 10
+        && (bytes_contains_ci_raw(bs, n, "comment")
+            || bytes_contains_ci_raw(bs, n, "disqus")
+            || bytes_contains_ci_raw(bs, n, "coral"))
     {
-        if low.contains("comment section") || low.contains("comment list")
-            || low.contains("comment box") || low.contains("comment area")
-            || low.contains("comment wrapper") || low.contains("comment container")
-            || low.contains("comments area") || low.contains("comments section")
-            || low.contains("comments wrapper") || low.contains("disqus thread")
-            || low.contains("coral talk") || low.contains("user comments")
-            || low.contains("reader comments") || low.contains("comments list")
-            || low.contains("comment thread") || low.contains("article comments")
-            || low.contains("post comments") || low.contains("story comments")
+        if bytes_norm_contains_ci(bs, n, "comment section") || bytes_norm_contains_ci(bs, n, "comment list")
+            || bytes_norm_contains_ci(bs, n, "comment box") || bytes_norm_contains_ci(bs, n, "comment area")
+            || bytes_norm_contains_ci(bs, n, "comment wrapper") || bytes_norm_contains_ci(bs, n, "comment container")
+            || bytes_norm_contains_ci(bs, n, "comments area") || bytes_norm_contains_ci(bs, n, "comments section")
+            || bytes_norm_contains_ci(bs, n, "comments wrapper") || bytes_norm_contains_ci(bs, n, "disqus thread")
+            || bytes_norm_contains_ci(bs, n, "coral talk") || bytes_norm_contains_ci(bs, n, "user comments")
+            || bytes_norm_contains_ci(bs, n, "reader comments") || bytes_norm_contains_ci(bs, n, "comments list")
+            || bytes_norm_contains_ci(bs, n, "comment thread") || bytes_norm_contains_ci(bs, n, "article comments")
+            || bytes_norm_contains_ci(bs, n, "post comments") || bytes_norm_contains_ci(bs, n, "story comments")
         {
             return true
         }
     }
     if !comments_only {
-        if has_space && n >= 7 {
-            if low.contains("related")
-                && (low.contains("related post") || low.contains("related stories")
-                    || low.contains("related story") || low.contains("related article")
-                    || low.contains("related news") || low.contains("related content")
-                    || low.contains("related links") || low.contains("related box")
-                    || low.contains("related items"))
+        if has_delim && n >= 7 {
+            if bytes_contains_ci_raw(bs, n, "related")
+                && (bytes_norm_contains_ci(bs, n, "related post") || bytes_norm_contains_ci(bs, n, "related stories")
+                    || bytes_norm_contains_ci(bs, n, "related story") || bytes_norm_contains_ci(bs, n, "related article")
+                    || bytes_norm_contains_ci(bs, n, "related news") || bytes_norm_contains_ci(bs, n, "related content")
+                    || bytes_norm_contains_ci(bs, n, "related links") || bytes_norm_contains_ci(bs, n, "related box")
+                    || bytes_norm_contains_ci(bs, n, "related items"))
             {
                 return true
             }
-            if low.contains("more ")
-                && (low.contains("more stories") || low.contains("more articles")
-                    || low.contains("more news"))
+            if bytes_norm_contains_ci(bs, n, "more ")
+                && (bytes_norm_contains_ci(bs, n, "more stories") || bytes_norm_contains_ci(bs, n, "more articles")
+                    || bytes_norm_contains_ci(bs, n, "more news"))
             {
                 return true
             }
-            if low.contains("recommend")
-                && (low.contains("recommended stories") || low.contains("recommended articles")
-                    || low.contains("recommended posts"))
+            if bytes_contains_ci_raw(bs, n, "recommend")
+                && (bytes_norm_contains_ci(bs, n, "recommended stories") || bytes_norm_contains_ci(bs, n, "recommended articles")
+                    || bytes_norm_contains_ci(bs, n, "recommended posts"))
             {
                 return true
             }
-            if low.contains("most ")
-                && (low.contains("most popular") || low.contains("most read"))
+            if bytes_norm_contains_ci(bs, n, "most ")
+                && (bytes_norm_contains_ci(bs, n, "most popular") || bytes_norm_contains_ci(bs, n, "most read"))
             {
                 return true
             }
-            if low.contains("trending")
-                && (low.contains("trending stories") || low.contains("trending posts"))
+            if bytes_contains_ci_raw(bs, n, "trending")
+                && (bytes_norm_contains_ci(bs, n, "trending stories") || bytes_norm_contains_ci(bs, n, "trending posts"))
             {
                 return true
             }
-            if low.contains("read")
-                && (low.contains("also read") || low.contains("read next"))
+            if bytes_contains_ci_raw(bs, n, "read")
+                && (bytes_norm_contains_ci(bs, n, "also read") || bytes_norm_contains_ci(bs, n, "read next"))
             {
                 return true
             }
-            if low.contains("up next") {
+            if bytes_norm_contains_ci(bs, n, "up next") {
                 return true
             }
-            if low.contains("author")
-                && (low.contains("author bio") || low.contains("author box")
-                    || low.contains("author card") || low.contains("author info")
-                    || low.contains("about author") || low.contains("about the author")
-                    || low.contains("author profile"))
+            if bytes_contains_ci_raw(bs, n, "author")
+                && (bytes_norm_contains_ci(bs, n, "author bio") || bytes_norm_contains_ci(bs, n, "author box")
+                    || bytes_norm_contains_ci(bs, n, "author card") || bytes_norm_contains_ci(bs, n, "author info")
+                    || bytes_norm_contains_ci(bs, n, "about author") || bytes_norm_contains_ci(bs, n, "about the author")
+                    || bytes_norm_contains_ci(bs, n, "author profile"))
             {
                 return true
             }
-            if low.contains("tag")
-                && (low.contains("article tag") || low.contains("post tag")
-                    || low.contains("entry tags") || low.contains("tag list")
-                    || low.contains("tags list") || low.contains("tag cloud"))
+            if bytes_contains_ci_raw(bs, n, "tag")
+                && (bytes_norm_contains_ci(bs, n, "article tag") || bytes_norm_contains_ci(bs, n, "post tag")
+                    || bytes_norm_contains_ci(bs, n, "entry tags") || bytes_norm_contains_ci(bs, n, "tag list")
+                    || bytes_norm_contains_ci(bs, n, "tags list") || bytes_norm_contains_ci(bs, n, "tag cloud"))
             {
                 return true
             }
-            if low.contains("share")
-                && (low.contains("share tools") || low.contains("share links")
-                    || low.contains("share box") || low.contains("share buttons")
-                    || low.contains("social share") || low.contains("article share")
-                    || low.contains("post share") || low.contains("share container")
-                    || low.contains("share wrapper"))
+            if bytes_contains_ci_raw(bs, n, "share")
+                && (bytes_norm_contains_ci(bs, n, "share tools") || bytes_norm_contains_ci(bs, n, "share links")
+                    || bytes_norm_contains_ci(bs, n, "share box") || bytes_norm_contains_ci(bs, n, "share buttons")
+                    || bytes_norm_contains_ci(bs, n, "social share") || bytes_norm_contains_ci(bs, n, "article share")
+                    || bytes_norm_contains_ci(bs, n, "post share") || bytes_norm_contains_ci(bs, n, "share container")
+                    || bytes_norm_contains_ci(bs, n, "share wrapper"))
             {
                 return true
             }
-            if low.contains("social")
-                && (low.contains("social links") || low.contains("social bar")
-                    || low.contains("social buttons"))
+            if bytes_contains_ci_raw(bs, n, "social")
+                && (bytes_norm_contains_ci(bs, n, "social links") || bytes_norm_contains_ci(bs, n, "social bar")
+                    || bytes_norm_contains_ci(bs, n, "social buttons"))
             {
                 return true
             }
-            if low.contains("footer")
-                && (low.contains("article footer") || low.contains("entry footer")
-                    || low.contains("post footer") || low.contains("fat footer")
-                    || low.contains("site footer") || low.contains("page footer"))
+            if bytes_contains_ci_raw(bs, n, "footer")
+                && (bytes_norm_contains_ci(bs, n, "article footer") || bytes_norm_contains_ci(bs, n, "entry footer")
+                    || bytes_norm_contains_ci(bs, n, "post footer") || bytes_norm_contains_ci(bs, n, "fat footer")
+                    || bytes_norm_contains_ci(bs, n, "site footer") || bytes_norm_contains_ci(bs, n, "page footer"))
             {
                 return true
             }
-            if low.contains("navigation")
-                && (low.contains("post navigation") || low.contains("article navigation"))
+            if bytes_contains_ci_raw(bs, n, "navigation")
+                && (bytes_norm_contains_ci(bs, n, "post navigation") || bytes_norm_contains_ci(bs, n, "article navigation"))
             {
                 return true
             }
-            if low.contains("newsletter")
-                && (low.contains("newsletter signup") || low.contains("newsletter box"))
+            if bytes_contains_ci_raw(bs, n, "newsletter")
+                && (bytes_norm_contains_ci(bs, n, "newsletter signup") || bytes_norm_contains_ci(bs, n, "newsletter box"))
             {
                 return true
             }
-            if low.contains("subscri")
-                && (low.contains("subscribe box") || low.contains("subscription box"))
+            if bytes_contains_ci_raw(bs, n, "subscri")
+                && (bytes_norm_contains_ci(bs, n, "subscribe box") || bytes_norm_contains_ci(bs, n, "subscription box"))
             {
                 return true
             }
-            if low.contains("email signup") || low.contains("paywall banner")
-                || low.contains("popular posts") || low.contains("recent posts")
+            if bytes_norm_contains_ci(bs, n, "email signup") || bytes_norm_contains_ci(bs, n, "paywall banner")
+                || bytes_norm_contains_ci(bs, n, "popular posts") || bytes_norm_contains_ci(bs, n, "recent posts")
             {
                 return true
             }
         }
-        if n >= 8 && (low.contains("trackback") || low.contains("pingback") || low.contains("tagcloud")) {
+        if n >= 8 && (bytes_contains_ci_raw(bs, n, "trackback") || bytes_contains_ci_raw(bs, n, "pingback") || bytes_contains_ci_raw(bs, n, "tagcloud")) {
             return true
         }
-        if n >= 10 && (low.contains("disclaimer") || low.contains("recirculation")) {
+        if n >= 10 && (bytes_contains_ci_raw(bs, n, "disclaimer") || bytes_contains_ci_raw(bs, n, "recirculation")) {
             return true
         }
     }
     let i: u64 = 0
     let prev_is_guard: bool = false
     while i < n {
-        while i < n && low.byte(i) == ' ' {
+        while i < n && is_attr_delim(bs[i]) {
             i += 1
         }
         let st: u64 = i
-        while i < n && low.byte(i) != ' ' {
+        while i < n && !is_attr_delim(bs[i]) {
             i += 1
         }
         let tl: u64 = i - st
@@ -2027,61 +2172,64 @@ priv fn low_heavy_boilerplate_match(low: str, comments_only: bool) -> bool {
             prev_is_guard = false
             continue
         }
-        let b0: u8 = low.byte(st)
-        let tok: view str = low[st..i]
         if tl >= 4 {
+            let b0: u8 = to_lower_ascii(bs[st])
             if b0 == 'c' {
-                if tok == "commentlist" || (!prev_is_guard && tok == "comments") {
+                if bytes_eq_ci_range(bs, st, i, "commentlist")
+                    || (!prev_is_guard && bytes_eq_ci_range(bs, st, i, "comments"))
+                {
                     return true
                 }
             } else if b0 == 'd' {
-                if tok == "disqus" {
+                if bytes_eq_ci_range(bs, st, i, "disqus") {
                     return true
                 }
             } else if b0 == 'l' {
-                if tok == "livefyre" {
+                if bytes_eq_ci_range(bs, st, i, "livefyre") {
                     return true
                 }
             } else if b0 == 's' {
-                if tok == "spotim" {
+                if bytes_eq_ci_range(bs, st, i, "spotim") {
                     return true
                 }
             } else if b0 == 'v' {
-                if tok == "viafoura" {
+                if bytes_eq_ci_range(bs, st, i, "viafoura") {
                     return true
                 }
             } else if b0 == 'r' {
-                if !prev_is_guard && tok == "respond" {
+                if !prev_is_guard && bytes_eq_ci_range(bs, st, i, "respond") {
                     return true
                 }
-                if !comments_only && (tok == "revcontent" || tok == "reprints") {
+                if !comments_only
+                    && (bytes_eq_ci_range(bs, st, i, "revcontent") || bytes_eq_ci_range(bs, st, i, "reprints"))
+                {
                     return true
                 }
             } else if !comments_only {
                 if b0 == 'o' {
-                    if tok == "outbrain" {
+                    if bytes_eq_ci_range(bs, st, i, "outbrain") {
                         return true
                     }
                 } else if b0 == 't' {
-                    if tok == "taboola" {
+                    if bytes_eq_ci_range(bs, st, i, "taboola") {
                         return true
                     }
                 } else if b0 == 'm' {
-                    if tok == "mgid" {
+                    if bytes_eq_ci_range(bs, st, i, "mgid") {
                         return true
                     }
                 } else if b0 == 'z' {
-                    if tok == "zergnet" {
+                    if bytes_eq_ci_range(bs, st, i, "zergnet") {
                         return true
                     }
                 } else if b0 == 'b' {
-                    if tok == "breadcrumb" || tok == "breadcrumbs" {
+                    if bytes_eq_ci_range(bs, st, i, "breadcrumb") || bytes_eq_ci_range(bs, st, i, "breadcrumbs") {
                         return true
                     }
                 }
             }
         }
-        prev_is_guard = is_comment_prev_guard(tok)
+        prev_is_guard = bytes_is_comment_prev_guard(bs, st, i)
     }
     false
 }
@@ -2098,8 +2246,12 @@ priv fn node_is_heavy_boilerplate_match(raw: str, sdom: SpanDom, nd: SpanNode, c
         let aid: u8 = span_attr_id(a)
         if aid == ATTR_CLASS || aid == ATTR_ID || aid == ATTR_ARIA_LABEL || aid == ATTR_DATA_TESTID {
             let val: view str = span_attr_val_view(raw, sdom, a)
-            if !val.is_empty() && low_heavy_boilerplate_match(normalize_attr_lower(val), comments_only) {
-                return true
+            let vn: u64 = val.len()
+            if vn >= 4 {
+                let bs: [u8] = val
+                if bytes_heavy_boilerplate_match(bs, vn, comments_only) {
+                    return true
+                }
             }
         }
         ai += 1
@@ -2107,8 +2259,8 @@ priv fn node_is_heavy_boilerplate_match(raw: str, sdom: SpanDom, nd: SpanNode, c
     false
 }
 
-/// Fused single-pass attribute scan for GDPR/IAB CMP consent modals, explicit comments,
-/// and heavy multi-paragraph boilerplate sections; normalizes each candidate attribute at most once.
+/// Fused single-pass zero-alloc attribute scan for GDPR/IAB CMP consent modals, explicit comments,
+/// and heavy multi-paragraph boilerplate sections.
 /// Returns `2u8` for CMP consent modal, `3u8` for explicit comments (when `check_unbounded_comments`
 /// is true), `1u8` for heavy boilerplate (when `check_heavy` is true), or `0u8` otherwise.
 priv fn node_match_cmp_or_heavy(
@@ -2136,45 +2288,45 @@ priv fn node_match_cmp_or_heavy(
         let aid: u8 = span_attr_id(a)
         if aid == ATTR_CLASS || aid == ATTR_ID || aid == ATTR_ARIA_LABEL || aid == ATTR_DATA_TESTID {
             let val: view str = span_attr_val_view(raw, sdom, a)
-            if !val.is_empty() {
-                if aid == ATTR_ID && is_div_or_sec && eq_strip_ws_lower(val, "advertising") {
+            let ln: u64 = val.len()
+            if ln > 0 {
+                let bs: [u8] = val
+                if aid == ATTR_ID && is_div_or_sec && bytes_eq_strip_ws_ci(bs, ln, "advertising") {
                     has_adv_id = true
                 }
-                let low: str = normalize_attr_lower(val)
-                let ln: u64 = low.len()
-                let has_cmp: bool = ln >= 3 && low.contains("cmp")
+                let has_cmp: bool = ln >= 3 && bytes_contains_ci_raw(bs, ln, "cmp")
                 if ln >= 6 {
-                    if low.contains("onetrust") || low.contains("didomi")
-                        || low.contains("cookiebot") || low.contains("trustarc")
+                    if bytes_contains_ci_raw(bs, ln, "onetrust") || bytes_contains_ci_raw(bs, ln, "didomi")
+                        || bytes_contains_ci_raw(bs, ln, "cookiebot") || bytes_contains_ci_raw(bs, ln, "trustarc")
                     {
                         return 2u8
                     }
-                    if low.contains(" ") {
-                        if has_cmp && (low.contains("mol ads cmp") || low.contains("qc cmp")) {
+                    if bytes_has_attr_delim(bs, ln) {
+                        if has_cmp && (bytes_norm_contains_ci(bs, ln, "mol ads cmp") || bytes_norm_contains_ci(bs, ln, "qc cmp")) {
                             return 2u8
                         }
                         if ln >= 10 {
-                            if low.contains("consent")
-                                && (low.contains("consent modal")
-                                    || low.contains("consent settings")
-                                    || low.contains("consent manager")
-                                    || low.contains("cookie consent")
-                                    || low.contains("gdpr consent"))
+                            if bytes_contains_ci_raw(bs, ln, "consent")
+                                && (bytes_norm_contains_ci(bs, ln, "consent modal")
+                                    || bytes_norm_contains_ci(bs, ln, "consent settings")
+                                    || bytes_norm_contains_ci(bs, ln, "consent manager")
+                                    || bytes_norm_contains_ci(bs, ln, "cookie consent")
+                                    || bytes_norm_contains_ci(bs, ln, "gdpr consent"))
                             {
                                 return 2u8
                             }
-                            if low.contains("privacy")
-                                && (low.contains("privacy manager")
-                                    || low.contains("privacy settings"))
+                            if bytes_contains_ci_raw(bs, ln, "privacy")
+                                && (bytes_norm_contains_ci(bs, ln, "privacy manager")
+                                    || bytes_norm_contains_ci(bs, ln, "privacy settings"))
                             {
                                 return 2u8
                             }
-                            if low.contains("cookie settings") || low.contains("gdpr modal") {
+                            if bytes_norm_contains_ci(bs, ln, "cookie settings") || bytes_norm_contains_ci(bs, ln, "gdpr modal") {
                                 return 2u8
                             }
-                            if low.contains("settings")
-                                && (low.contains("ad settings")
-                                    || low.contains("advertising settings"))
+                            if bytes_contains_ci_raw(bs, ln, "settings")
+                                && (bytes_norm_contains_ci(bs, ln, "ad settings")
+                                    || bytes_norm_contains_ci(bs, ln, "advertising settings"))
                             {
                                 return 2u8
                             }
@@ -2182,10 +2334,10 @@ priv fn node_match_cmp_or_heavy(
                     }
                 }
                 if aid == ATTR_CLASS && is_div_or_sec && !cls_has_adv_cue {
-                    if has_cmp || (ln >= 3 && (low.contains("consent")
-                        || low.contains("ads") || low.contains("tab")
-                        || low.contains("modal") || low.contains("overlay")
-                        || low.contains("privacy")))
+                    if has_cmp || (ln >= 3 && (bytes_contains_ci_raw(bs, ln, "consent")
+                        || bytes_contains_ci_raw(bs, ln, "ads") || bytes_contains_ci_raw(bs, ln, "tab")
+                        || bytes_contains_ci_raw(bs, ln, "modal") || bytes_contains_ci_raw(bs, ln, "overlay")
+                        || bytes_contains_ci_raw(bs, ln, "privacy")))
                     {
                         cls_has_adv_cue = true
                     }
@@ -2193,28 +2345,25 @@ priv fn node_match_cmp_or_heavy(
                 if has_cmp {
                     let j: u64 = 0
                     while j < ln {
-                        while j < ln && low.byte(j) == ' ' {
+                        while j < ln && is_attr_delim(bs[j]) {
                             j += 1
                         }
                         let st: u64 = j
-                        while j < ln && low.byte(j) != ' ' {
+                        while j < ln && !is_attr_delim(bs[j]) {
                             j += 1
                         }
-                        if j - st == 3 {
-                            let tok: view str = low[st..j]
-                            if tok == "cmp" {
-                                return 2u8
-                            }
+                        if j - st == 3 && bytes_eq_ci_range(bs, st, j, "cmp") {
+                            return 2u8
                         }
                     }
                 }
                 if check_unbounded_comments && !matched_comment && ln >= 6
-                    && low_explicit_comment_match(low, allow_singular_comment)
+                    && bytes_explicit_comment_match(bs, ln, allow_singular_comment)
                 {
                     matched_comment = true
                 }
                 if check_heavy && !matched_heavy && ln >= 4
-                    && low_heavy_boilerplate_match(low, comments_only)
+                    && bytes_heavy_boilerplate_match(bs, ln, comments_only)
                 {
                     matched_heavy = true
                 }
@@ -2238,44 +2387,45 @@ priv fn is_cmp_consent_modal(raw: str, sdom: SpanDom, nd: SpanNode) -> bool {
     node_match_cmp_or_heavy(raw, sdom, nd, false, false, false, false) == 2u8
 }
 
-/// Detect short metadata/dateline/photo-credit/tags cues in normalized `class` or `id`.
+/// Detect short metadata/dateline/photo-credit/tags cues in raw `class` or `id`.
 priv fn is_meta_credit_class(raw: str) -> bool {
-    if raw.len() < 6 {
+    let n: u64 = raw.len()
+    if n < 6 {
         return false
     }
-    let low: str = normalize_attr_lower(raw)
-    if low.contains("byline") || low.contains("dateline") || low.contains("timestamp") {
+    let bs: [u8] = raw
+    if bytes_contains_ci_raw(bs, n, "byline") || bytes_contains_ci_raw(bs, n, "dateline") || bytes_contains_ci_raw(bs, n, "timestamp") {
         return true
     }
-    if low.len() < 9 || !low.contains(" ") {
+    if n < 9 || !bytes_has_attr_delim(bs, n) {
         return false
     }
-    if low.contains("date")
-        && (low.contains("publish date") || low.contains("published date")
-            || low.contains("post date") || low.contains("article date")
-            || low.contains("entry date") || low.contains("updated date"))
+    if bytes_contains_ci_raw(bs, n, "date")
+        && (bytes_norm_contains_ci(bs, n, "publish date") || bytes_norm_contains_ci(bs, n, "published date")
+            || bytes_norm_contains_ci(bs, n, "post date") || bytes_norm_contains_ci(bs, n, "article date")
+            || bytes_norm_contains_ci(bs, n, "entry date") || bytes_norm_contains_ci(bs, n, "updated date"))
     {
         return true
     }
-    if low.contains("meta")
-        && (low.contains("article meta") || low.contains("post meta")
-            || low.contains("entry meta") || low.contains("story meta"))
+    if bytes_contains_ci_raw(bs, n, "meta")
+        && (bytes_norm_contains_ci(bs, n, "article meta") || bytes_norm_contains_ci(bs, n, "post meta")
+            || bytes_norm_contains_ci(bs, n, "entry meta") || bytes_norm_contains_ci(bs, n, "story meta"))
     {
         return true
     }
-    if low.contains("tags")
-        && (low.contains("article tags") || low.contains("post tags")
-            || low.contains("entry tags"))
+    if bytes_contains_ci_raw(bs, n, "tags")
+        && (bytes_norm_contains_ci(bs, n, "article tags") || bytes_norm_contains_ci(bs, n, "post tags")
+            || bytes_norm_contains_ci(bs, n, "entry tags"))
     {
         return true
     }
-    if low.contains("credit")
-        && (low.contains("photo credit") || low.contains("image credit"))
+    if bytes_contains_ci_raw(bs, n, "credit")
+        && (bytes_norm_contains_ci(bs, n, "photo credit") || bytes_norm_contains_ci(bs, n, "image credit"))
     {
         return true
     }
-    low.contains("img caption") || low.contains("featured image source")
-        || low.contains("author name")
+    bytes_norm_contains_ci(bs, n, "img caption") || bytes_norm_contains_ci(bs, n, "featured image source")
+        || bytes_norm_contains_ci(bs, n, "author name")
 }
 
 priv fn node_is_meta_credit(raw: str, sdom: SpanDom, nd: SpanNode) -> bool {
@@ -2360,76 +2510,75 @@ priv fn is_pure_comment_container(raw: str, sdom: SpanDom, nd: SpanNode) -> bool
         let aid: u8 = span_attr_id(a)
         if aid == ATTR_CLASS || aid == ATTR_ID || aid == ATTR_ARIA_LABEL || aid == ATTR_DATA_TESTID {
             let val: view str = span_attr_val_view(raw, sdom, a)
-            if !val.is_empty() {
-                let low: str = normalize_attr_lower(val)
-                if low.contains("respond") || low.contains("comment form")
-                    || low.contains("comment reply") || low.contains("reply link")
-                    || low.contains("form allowed") || low.contains("leave a reply")
-                    || low.contains("commentary") || low.contains("uncommented")
-                    || low.contains("recommended") || low.contains("has comments")
-                    || low.contains("no comments") || low.contains("with comments")
-                    || low.contains("comments open") || low.contains("comments closed")
-                    || low.contains("sidebar") || low.contains("widget")
-                    || low.contains("related") || low.contains("promo")
-                    || low.contains("newsletter") || low.contains("consent")
-                    || low.contains("cookie") || low.contains("cmp")
-                    || low.contains("footer") || low.contains("navbar")
-                    || low.contains("navigation") || low.contains("comment nav")
-                    || low.contains("comments nav") || low.contains("nav comments")
-                    || low.contains("nav comment") || low.contains("pagination")
-                    || low.contains("pager")
+            let ln: u64 = val.len()
+            if ln > 0 {
+                let bs: [u8] = val
+                if bytes_contains_ci_raw(bs, ln, "respond") || bytes_norm_contains_ci(bs, ln, "comment form")
+                    || bytes_norm_contains_ci(bs, ln, "comment reply") || bytes_norm_contains_ci(bs, ln, "reply link")
+                    || bytes_norm_contains_ci(bs, ln, "form allowed") || bytes_norm_contains_ci(bs, ln, "leave a reply")
+                    || bytes_contains_ci_raw(bs, ln, "commentary") || bytes_contains_ci_raw(bs, ln, "uncommented")
+                    || bytes_contains_ci_raw(bs, ln, "recommended") || bytes_norm_contains_ci(bs, ln, "has comments")
+                    || bytes_norm_contains_ci(bs, ln, "no comments") || bytes_norm_contains_ci(bs, ln, "with comments")
+                    || bytes_norm_contains_ci(bs, ln, "comments open") || bytes_norm_contains_ci(bs, ln, "comments closed")
+                    || bytes_contains_ci_raw(bs, ln, "sidebar") || bytes_contains_ci_raw(bs, ln, "widget")
+                    || bytes_contains_ci_raw(bs, ln, "related") || bytes_contains_ci_raw(bs, ln, "promo")
+                    || bytes_contains_ci_raw(bs, ln, "newsletter") || bytes_contains_ci_raw(bs, ln, "consent")
+                    || bytes_contains_ci_raw(bs, ln, "cookie") || bytes_contains_ci_raw(bs, ln, "cmp")
+                    || bytes_contains_ci_raw(bs, ln, "footer") || bytes_contains_ci_raw(bs, ln, "navbar")
+                    || bytes_contains_ci_raw(bs, ln, "navigation") || bytes_norm_contains_ci(bs, ln, "comment nav")
+                    || bytes_norm_contains_ci(bs, ln, "comments nav") || bytes_norm_contains_ci(bs, ln, "nav comments")
+                    || bytes_norm_contains_ci(bs, ln, "nav comment") || bytes_contains_ci_raw(bs, ln, "pagination")
+                    || bytes_contains_ci_raw(bs, ln, "pager")
                 {
                     return false
                 }
-                if low.contains("comment list") || low.contains("comments list")
-                    || low.contains("comment master list") || low.contains("comments displayed")
-                    || low.contains("comment items") || low.contains("comments items")
+                if bytes_norm_contains_ci(bs, ln, "comment list") || bytes_norm_contains_ci(bs, ln, "comments list")
+                    || bytes_norm_contains_ci(bs, ln, "comment master list") || bytes_norm_contains_ci(bs, ln, "comments displayed")
+                    || bytes_norm_contains_ci(bs, ln, "comment items") || bytes_norm_contains_ci(bs, ln, "comments items")
                 {
                     matched = true
                     has_explicit_list_cue = true
                 } else if !matched {
-                    if low.contains("comment section") || low.contains("comments section")
-                        || low.contains("comment area") || low.contains("comments area")
-                        || low.contains("comments wrapper") || low.contains("comment body")
-                        || low.contains("comment container") || low.contains("comments container")
-                        || low.contains("comment thread") || low.contains("comment box")
-                        || low.contains("comments box") || low.contains("disqus thread")
-                        || low.contains("dsq comments") || low.contains("discussion comments")
-                        || low.contains("reader comments") || low.contains("user comments")
-                        || low.contains("blog comments") || low.contains("post comments")
-                        || low.contains("article comments") || low.contains("comment wrap")
-                        || low.contains("comments wrap") || low.contains("comment block")
-                        || low.contains("comments block")
+                    if bytes_norm_contains_ci(bs, ln, "comment section") || bytes_norm_contains_ci(bs, ln, "comments section")
+                        || bytes_norm_contains_ci(bs, ln, "comment area") || bytes_norm_contains_ci(bs, ln, "comments area")
+                        || bytes_norm_contains_ci(bs, ln, "comments wrapper") || bytes_norm_contains_ci(bs, ln, "comment body")
+                        || bytes_norm_contains_ci(bs, ln, "comment container") || bytes_norm_contains_ci(bs, ln, "comments container")
+                        || bytes_norm_contains_ci(bs, ln, "comment thread") || bytes_norm_contains_ci(bs, ln, "comment box")
+                        || bytes_norm_contains_ci(bs, ln, "comments box") || bytes_norm_contains_ci(bs, ln, "disqus thread")
+                        || bytes_norm_contains_ci(bs, ln, "dsq comments") || bytes_norm_contains_ci(bs, ln, "discussion comments")
+                        || bytes_norm_contains_ci(bs, ln, "reader comments") || bytes_norm_contains_ci(bs, ln, "user comments")
+                        || bytes_norm_contains_ci(bs, ln, "blog comments") || bytes_norm_contains_ci(bs, ln, "post comments")
+                        || bytes_norm_contains_ci(bs, ln, "article comments") || bytes_norm_contains_ci(bs, ln, "comment wrap")
+                        || bytes_norm_contains_ci(bs, ln, "comments wrap") || bytes_norm_contains_ci(bs, ln, "comment block")
+                        || bytes_norm_contains_ci(bs, ln, "comments block")
                     {
                         matched = true
                     }
                 }
-                let ln: u64 = low.len()
                 let li: u64 = 0
                 while li < ln {
-                    while li < ln && low.byte(li) == ' ' {
+                    while li < ln && is_attr_delim(bs[li]) {
                         li += 1
                     }
                     let st: u64 = li
-                    while li < ln && low.byte(li) != ' ' {
+                    while li < ln && !is_attr_delim(bs[li]) {
                         li += 1
                     }
                     let tl: u64 = li - st
                     if tl > 0 {
-                        let tok: view str = low[st..li]
-                        if tl == 3 && tok == "nav" {
+                        if tl == 3 && bytes_eq_ci_range(bs, st, li, "nav") {
                             has_nav_token = true
-                        } else if tl == 11 && tok == "commentlist" {
+                        } else if tl == 11 && bytes_eq_ci_range(bs, st, li, "commentlist") {
                             matched = true
                             has_explicit_list_cue = true
-                        } else if tl == 12 && tok == "commentslist" {
+                        } else if tl == 12 && bytes_eq_ci_range(bs, st, li, "commentslist") {
                             matched = true
                             has_explicit_list_cue = true
-                        } else if !matched && (tok == "comments"
-                            || tok == "disqus" || tok == "blogcomments"
-                            || tok == "commentbox" || tok == "commentthread"
-                            || tok == "commentcontainer" || tok == "livefyre"
-                            || tok == "spotim" || tok == "viafoura")
+                        } else if !matched && (bytes_eq_ci_range(bs, st, li, "comments")
+                            || bytes_eq_ci_range(bs, st, li, "disqus") || bytes_eq_ci_range(bs, st, li, "blogcomments")
+                            || bytes_eq_ci_range(bs, st, li, "commentbox") || bytes_eq_ci_range(bs, st, li, "commentthread")
+                            || bytes_eq_ci_range(bs, st, li, "commentcontainer") || bytes_eq_ci_range(bs, st, li, "livefyre")
+                            || bytes_eq_ci_range(bs, st, li, "spotim") || bytes_eq_ci_range(bs, st, li, "viafoura"))
                         {
                             matched = true
                         }
@@ -2466,16 +2615,17 @@ priv fn is_comment_subtree_stopper(raw: str, sdom: SpanDom, nd: SpanNode) -> boo
         let aid: u8 = span_attr_id(a)
         if aid == ATTR_CLASS || aid == ATTR_ID || aid == ATTR_ARIA_LABEL || aid == ATTR_DATA_TESTID {
             let val: view str = span_attr_val_view(raw, sdom, a)
-            if !val.is_empty() {
-                let low: str = normalize_attr_lower(val)
-                if low.contains("respond") || low.contains("comment form")
-                    || low.contains("form allowed") || low.contains("leave a reply")
-                    || low.contains("sidebar") || low.contains("widget")
-                    || low.contains("related") || low.contains("promo")
-                    || low.contains("newsletter") || low.contains("consent")
-                    || low.contains("cookie") || low.contains("cmp")
-                    || low.contains("share")
-                    || low_has_comment_chrome_cue(low, false)
+            let ln: u64 = val.len()
+            if ln >= 3 {
+                let bs: [u8] = val
+                if bytes_contains_ci_raw(bs, ln, "respond") || bytes_norm_contains_ci(bs, ln, "comment form")
+                    || bytes_norm_contains_ci(bs, ln, "form allowed") || bytes_norm_contains_ci(bs, ln, "leave a reply")
+                    || bytes_contains_ci_raw(bs, ln, "sidebar") || bytes_contains_ci_raw(bs, ln, "widget")
+                    || bytes_contains_ci_raw(bs, ln, "related") || bytes_contains_ci_raw(bs, ln, "promo")
+                    || bytes_contains_ci_raw(bs, ln, "newsletter") || bytes_contains_ci_raw(bs, ln, "consent")
+                    || bytes_contains_ci_raw(bs, ln, "cookie") || bytes_contains_ci_raw(bs, ln, "cmp")
+                    || bytes_contains_ci_raw(bs, ln, "share")
+                    || bytes_has_comment_chrome_cue(bs, ln, false)
                 {
                     return true
                 }
@@ -2533,22 +2683,85 @@ priv fn sat_u64_to_u32(x: u64) -> u32 {
     }
 }
 
+priv fn push_str_lower_ascii(mut buf: std.bytes.Bytes, s: str) {
+    let n: u64 = s.len()
+    let bs: [u8] = s
+    let i: u64 = 0
+    while i < n {
+        let b: u8 = bs[i]
+        if b >= 'A' && b <= 'Z' {
+            break
+        }
+        i += 1
+    }
+    if i == n {
+        buf.push_bytes(bs[0..n])
+        return
+    }
+    if i > 0 {
+        buf.push_bytes(bs[0..i])
+    }
+    let j: u64 = i
+    while j < n {
+        buf.push_byte(to_lower_ascii(bs[j]))
+        j += 1
+    }
+}
+
 /// Iteratively collect bounded text from surviving nodes (no recursion, strictly O(1) bounded).
-priv fn collect_node_text_bounded(
+priv fn collect_node_text_bounded_impl(
     raw: str,
     sdom: SpanDom,
     keep: [bool],
     stats: [NodeStats],
     start_idx: u64,
     limit: u64,
+    to_lower: bool,
 ) -> str {
     let n: u64 = sdom.nodes.len()
     let nc: u64 = stats.len()
-    if start_idx >= n || start_idx >= nc || !keep[start_idx] || stats[start_idx].total_chars == 0u32 {
+    if limit == 0 || start_idx >= n || start_idx >= nc || !keep[start_idx] || stats[start_idx].total_chars == 0u32 {
         return ""
     }
-    let buf = std.bytes.Bytes.with_capacity(limit + 32)
-    let stack: Vec<u64> = []
+    let start_nd: SpanNode = sdom.nodes[start_idx]
+    if start_nd.kind == .Text {
+        let txt: view str = span_text_view(raw, sdom, start_nd)
+        if txt.is_empty() {
+            return ""
+        }
+        let out = std.bytes.Bytes.with_capacity(txt.len() + 1)
+        if to_lower {
+            push_str_lower_ascii(mut out, txt)
+        } else {
+            out.push_str(txt)
+        }
+        out.push_byte(' ')
+        return std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
+    }
+    let fc: u64 = span_first_child(start_nd)
+    if fc != 0 && fc < n && fc < nc && keep[fc]
+        && sdom.nodes[fc].kind == .Text
+        && sdom.nodes[fc].next_sibling == 0u32
+    {
+        if stats[fc].total_chars == 0u32 {
+            return ""
+        }
+        let txt: view str = span_text_view(raw, sdom, sdom.nodes[fc])
+        if txt.is_empty() {
+            return ""
+        }
+        let out = std.bytes.Bytes.with_capacity(txt.len() + 1)
+        if to_lower {
+            push_str_lower_ascii(mut out, txt)
+        } else {
+            out.push_str(txt)
+        }
+        out.push_byte(' ')
+        return std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
+    }
+    let init_cap: u64 = if limit < 64 { limit } else { 64 }
+    let buf = std.bytes.Bytes.with_capacity(init_cap)
+    let stack: Vec<u64> = Vec.with_capacity(16)
     let tmp_ch: Vec<u64> = []
     let visited: u64 = 0
     let scanned: u64 = 0
@@ -2567,11 +2780,15 @@ priv fn collect_node_text_bounded(
         if nd.kind == .Text {
             let txt: view str = span_text_view(raw, sdom, nd)
             if !txt.is_empty() {
-                buf.push_str(txt)
+                if to_lower {
+                    push_str_lower_ascii(mut buf, txt)
+                } else {
+                    buf.push_str(txt)
+                }
                 buf.push_byte(' ')
             }
         } else {
-            tmp_ch.clear()
+            let first_kept: u64 = 0
             let rem_chars: u64 = cur_chars
             let ch: u64 = span_first_child(nd)
             while ch != 0 && ch < n && rem_chars > 0 && scanned < 512 {
@@ -2579,24 +2796,58 @@ priv fn collect_node_text_bounded(
                 if ch < nc && keep[ch] {
                     let ch_chars: u64 = stats[ch].total_chars.to_u64()
                     if ch_chars > 0 {
-                        tmp_ch.push(ch)
+                        if first_kept == 0 {
+                            first_kept = ch
+                        } else {
+                            if tmp_ch.len() == 0 {
+                                tmp_ch.push(first_kept)
+                            }
+                            tmp_ch.push(ch)
+                        }
                         rem_chars = if rem_chars > ch_chars { rem_chars - ch_chars } else { 0 }
                     }
                 }
                 ch = sdom.nodes[ch].next_sibling.to_u64()
             }
-            let tk: u64 = tmp_ch.len()
-            while tk > 0 {
-                tk -= 1
-                stack.push(tmp_ch[tk])
+            if tmp_ch.len() > 0 {
+                let tk: u64 = tmp_ch.len()
+                while tk > 0 {
+                    tk -= 1
+                    stack.push(tmp_ch[tk])
+                }
+                tmp_ch.clear()
+            } else if first_kept != 0 {
+                stack.push(first_kept)
             }
         }
     }
-    bytes_to_str_safe(buf)
+    std.bytes.Bytes.into_str(move buf) catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
 }
 
-/// Bounded text collector for the rare link-hub fallback path reading `hub_chars: [u32]`.
-priv fn collect_node_text_bounded_u32(
+priv fn collect_node_text_bounded(
+    raw: str,
+    sdom: SpanDom,
+    keep: [bool],
+    stats: [NodeStats],
+    start_idx: u64,
+    limit: u64,
+) -> str {
+    collect_node_text_bounded_impl(raw, sdom, keep, stats, start_idx, limit, false)
+}
+
+priv fn collect_node_text_bounded_lower(
+    raw: str,
+    sdom: SpanDom,
+    keep: [bool],
+    stats: [NodeStats],
+    start_idx: u64,
+    limit: u64,
+) -> str {
+    collect_node_text_bounded_impl(raw, sdom, keep, stats, start_idx, limit, true)
+}
+
+/// Bounded lowercase text collector for the rare link-hub fallback path reading `hub_chars: [u32]`.
+priv fn collect_node_text_bounded_u32_lower(
     raw: str,
     sdom: SpanDom,
     keep: [bool],
@@ -2606,11 +2857,12 @@ priv fn collect_node_text_bounded_u32(
 ) -> str {
     let n: u64 = sdom.nodes.len()
     let nc: u64 = node_chars.len()
-    if start_idx >= n || start_idx >= nc || !keep[start_idx] || node_chars[start_idx] == 0u32 {
+    if limit == 0 || start_idx >= n || start_idx >= nc || !keep[start_idx] || node_chars[start_idx] == 0u32 {
         return ""
     }
-    let buf = std.bytes.Bytes.with_capacity(limit + 32)
-    let stack: Vec<u64> = []
+    let init_cap: u64 = if limit < 64 { limit } else { 64 }
+    let buf = std.bytes.Bytes.with_capacity(init_cap)
+    let stack: Vec<u64> = Vec.with_capacity(16)
     let tmp_ch: Vec<u64> = []
     let visited: u64 = 0
     let scanned: u64 = 0
@@ -2629,11 +2881,11 @@ priv fn collect_node_text_bounded_u32(
         if nd.kind == .Text {
             let txt: view str = span_text_view(raw, sdom, nd)
             if !txt.is_empty() {
-                buf.push_str(txt)
+                push_str_lower_ascii(mut buf, txt)
                 buf.push_byte(' ')
             }
         } else {
-            tmp_ch.clear()
+            let first_kept: u64 = 0
             let rem_chars: u64 = cur_chars
             let ch: u64 = span_first_child(nd)
             while ch != 0 && ch < n && rem_chars > 0 && scanned < 512 {
@@ -2641,31 +2893,44 @@ priv fn collect_node_text_bounded_u32(
                 if ch < nc && keep[ch] {
                     let ch_chars: u64 = node_chars[ch].to_u64()
                     if ch_chars > 0 {
-                        tmp_ch.push(ch)
+                        if first_kept == 0 {
+                            first_kept = ch
+                        } else {
+                            if tmp_ch.len() == 0 {
+                                tmp_ch.push(first_kept)
+                            }
+                            tmp_ch.push(ch)
+                        }
                         rem_chars = if rem_chars > ch_chars { rem_chars - ch_chars } else { 0 }
                     }
                 }
                 ch = sdom.nodes[ch].next_sibling.to_u64()
             }
-            let tk: u64 = tmp_ch.len()
-            while tk > 0 {
-                tk -= 1
-                stack.push(tmp_ch[tk])
+            if tmp_ch.len() > 0 {
+                let tk: u64 = tmp_ch.len()
+                while tk > 0 {
+                    tk -= 1
+                    stack.push(tmp_ch[tk])
+                }
+                tmp_ch.clear()
+            } else if first_kept != 0 {
+                stack.push(first_kept)
             }
         }
     }
-    bytes_to_str_safe(buf)
+    std.bytes.Bytes.into_str(move buf) catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
 }
 
-/// Iteratively collect bounded text inside direct <button> children (excluding raw-skip subtrees).
-priv fn collect_direct_btn_text_bounded(raw: str, sdom: SpanDom, flags: [u16], parent_idx: u64, limit: u64) -> str {
-    let buf = std.bytes.Bytes.with_capacity(limit + 16)
+/// Iteratively collect bounded lowercase text inside direct <button> children (excluding raw-skip subtrees).
+priv fn collect_direct_btn_text_bounded_lower(raw: str, sdom: SpanDom, flags: [u16], parent_idx: u64, limit: u64) -> str {
     let n: u64 = sdom.nodes.len()
-    if parent_idx >= n {
+    if limit == 0 || parent_idx >= n {
         return ""
     }
+    let init_cap: u64 = if limit < 64 { limit } else { 64 }
+    let buf = std.bytes.Bytes.with_capacity(init_cap)
     let pnd: SpanNode = sdom.nodes[parent_idx]
-    let stack: Vec<u64> = []
+    let stack: Vec<u64> = Vec.with_capacity(16)
     let tmp_ch: Vec<u64> = []
     let visited: u64 = 0
     let scanned: u64 = 0
@@ -2684,28 +2949,40 @@ priv fn collect_direct_btn_text_bounded(raw: str, sdom: SpanDom, flags: [u16], p
                 if nd.kind == .Text {
                     let txt: view str = span_text_view(raw, sdom, nd)
                     if !txt.is_empty() {
-                        buf.push_str(txt)
+                        push_str_lower_ascii(mut buf, txt)
                         buf.push_byte(' ')
                     }
                 } else if nd.kind == .Element {
-                    tmp_ch.clear()
+                    let first_gc: u64 = 0
                     let gc: u64 = span_first_child(nd)
                     while gc != 0 && gc < n && scanned < 256 {
                         scanned += 1
-                        tmp_ch.push(gc)
+                        if first_gc == 0 {
+                            first_gc = gc
+                        } else {
+                            if tmp_ch.len() == 0 {
+                                tmp_ch.push(first_gc)
+                            }
+                            tmp_ch.push(gc)
+                        }
                         gc = sdom.nodes[gc].next_sibling.to_u64()
                     }
-                    let tk: u64 = tmp_ch.len()
-                    while tk > 0 {
-                        tk -= 1
-                        stack.push(tmp_ch[tk])
+                    if tmp_ch.len() > 0 {
+                        let tk: u64 = tmp_ch.len()
+                        while tk > 0 {
+                            tk -= 1
+                            stack.push(tmp_ch[tk])
+                        }
+                        tmp_ch.clear()
+                    } else if first_gc != 0 {
+                        stack.push(first_gc)
                     }
                 }
             }
         }
         ch = sdom.nodes[ch].next_sibling.to_u64()
     }
-    bytes_to_str_safe(buf)
+    std.bytes.Bytes.into_str(move buf) catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
 }
 
 /// Detect whether lowercase text contains a short currency price token ($12, €12, £12, ¥12).
@@ -2738,40 +3015,40 @@ priv fn has_price_token(s: str) -> bool {
 
 /// Check utility/callout styling cues for inline ad boxes inside flat article prose flows.
 priv fn str_has_callout_utility(raw: str) -> bool {
-    if raw.len() < 2 {
+    let n: u64 = raw.len()
+    if n < 2 {
         return false
     }
-    let low: str = ascii_lower(raw)
-    let n: u64 = low.len()
-    if n >= 7 && (low.contains("text-xs")
-        || (low.contains("amber") && (low.contains("border-amber") || low.contains("bg-amber"))))
+    let bs: [u8] = raw
+    if n >= 7 && (bytes_contains_ci_raw(bs, n, "text-xs")
+        || (bytes_contains_ci_raw(bs, n, "amber")
+            && (bytes_contains_ci_raw(bs, n, "border-amber") || bytes_contains_ci_raw(bs, n, "bg-amber"))))
     {
         return true
     }
     let i: u64 = 0
     while i < n {
-        while i < n && is_attr_delim(low.byte(i)) {
+        while i < n && is_attr_delim(bs[i]) {
             i += 1
         }
         let st: u64 = i
-        while i < n && !is_attr_delim(low.byte(i)) {
+        while i < n && !is_attr_delim(bs[i]) {
             i += 1
         }
         let tl: u64 = i - st
         if tl >= 2 && tl <= 9 {
-            let b0: u8 = low.byte(st)
-            let tok: view str = low[st..i]
+            let b0: u8 = to_lower_ascii(bs[st])
             if b0 == 'a' {
-                if tl <= 3 && (tok == "ad" || tok == "ads") {
+                if tl <= 3 && (bytes_eq_ci_range(bs, st, i, "ad") || bytes_eq_ci_range(bs, st, i, "ads")) {
                     return true
                 }
             } else if b0 == 'p' {
-                if tl == 5 && tok == "promo" {
+                if tl == 5 && bytes_eq_ci_range(bs, st, i, "promo") {
                     return true
                 }
             } else if b0 == 's' {
-                if (tl == 7 && tok == "sponsor")
-                    || (tl == 9 && tok == "sponsored")
+                if (tl == 7 && bytes_eq_ci_range(bs, st, i, "sponsor"))
+                    || (tl == 9 && bytes_eq_ci_range(bs, st, i, "sponsored"))
                 {
                     return true
                 }
@@ -2900,9 +3177,10 @@ priv fn p_has_allowed_tags_attr(raw: str, sdom: SpanDom, nd: SpanNode) -> bool {
         let aid: u8 = span_attr_id(a)
         if aid == ATTR_CLASS || aid == ATTR_ID {
             let av: view str = span_attr_val_view(raw, sdom, a)
-            if av.len() >= 11 && (av.contains("allowed") || av.contains("Allowed")) {
-                let low: str = normalize_attr_lower(av)
-                if low.contains("allowed tags") || low.contains("allowedtags") {
+            let an: u64 = av.len()
+            if an >= 11 && (av.contains("allowed") || av.contains("Allowed")) {
+                let bs: [u8] = av
+                if bytes_norm_contains_ci(bs, an, "allowed tags") || bytes_contains_ci_raw(bs, an, "allowedtags") {
                     return true
                 }
             }
@@ -3105,7 +3383,7 @@ priv fn is_cold_comment_hint_node(
     if tid == TAG_P
         && (p_has_allowed_tags_attr(raw, sdom, nd) || p_may_be_allowed_html(raw, sdom, keep, i2))
     {
-        let low_txt: str = ascii_lower(collect_node_text_bounded(raw, sdom, keep, stats, i2, 480))
+        let low_txt: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, i2, 480)
         if is_allowed_html_comment_p(low_txt) {
             return true
         }
@@ -3113,7 +3391,7 @@ priv fn is_cold_comment_hint_node(
     if (tid == TAG_P || tid == TAG_LABEL) && codec == 0u16 && bqc == 0u16
         && tc >= 28u32 && tc < 80u32 && node_may_be_comment_notify(raw, sdom, keep, i2)
     {
-        let low_txt: str = ascii_lower(collect_node_text_bounded(raw, sdom, keep, stats, i2, 80))
+        let low_txt: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, i2, 80)
         if low_txt.contains("notify me of follow-up comments")
             || low_txt.contains("notify me of new posts by email")
         {
@@ -3128,7 +3406,7 @@ priv fn is_cold_comment_hint_node(
             }
         }
         if tc >= 20u32 && tc < 220u32 && node_may_be_feedburner(raw, sdom, keep, i2) {
-            let low_fb: str = ascii_lower(collect_node_text_bounded(raw, sdom, keep, stats, i2, 240))
+            let low_fb: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, i2, 240)
             if low_fb.contains("powered by feedburner")
                 || low_fb.contains("free updates by email")
             {
@@ -3378,20 +3656,39 @@ priv fn node_text_density(total_c: u64, link_c: u64, tags: u64) -> f64 {
 }
 
 priv fn str_is_strong_article_body_cue(raw: str) -> bool {
-    if raw.is_empty() {
+    let n: u64 = raw.len()
+    if n < 8 {
         return false
     }
-    let low: str = normalize_attr_lower(raw)
-    low.contains("article body") || low.contains("articlebody")
-        || low.contains("entry content") || low.contains("entrycontent")
-        || low.contains("post content") || low.contains("postcontent")
-        || low.contains("post body") || low.contains("postbody")
-        || low.contains("story body") || low.contains("storybody")
-        || low.contains("story content") || low.contains("storycontent")
-        || low.contains("body copy") || low.contains("bodycopy")
-        || low.contains("article content") || low.contains("article text")
-        || low.contains("main article content") || low.contains("article main content")
-        || low.contains("article body content") || low.contains("story body content")
+    let bs: [u8] = raw
+    if bytes_contains_ci_raw(bs, n, "body")
+        && (bytes_norm_contains_ci(bs, n, "article body")
+            || bytes_contains_ci_raw(bs, n, "articlebody")
+            || bytes_norm_contains_ci(bs, n, "post body")
+            || bytes_contains_ci_raw(bs, n, "postbody")
+            || bytes_norm_contains_ci(bs, n, "story body")
+            || bytes_contains_ci_raw(bs, n, "storybody")
+            || bytes_norm_contains_ci(bs, n, "body copy")
+            || bytes_contains_ci_raw(bs, n, "bodycopy")
+            || bytes_norm_contains_ci(bs, n, "article body content")
+            || bytes_norm_contains_ci(bs, n, "story body content"))
+    {
+        return true
+    }
+    if bytes_contains_ci_raw(bs, n, "content")
+        && (bytes_norm_contains_ci(bs, n, "entry content")
+            || bytes_contains_ci_raw(bs, n, "entrycontent")
+            || bytes_norm_contains_ci(bs, n, "post content")
+            || bytes_contains_ci_raw(bs, n, "postcontent")
+            || bytes_norm_contains_ci(bs, n, "story content")
+            || bytes_contains_ci_raw(bs, n, "storycontent")
+            || bytes_norm_contains_ci(bs, n, "article content")
+            || bytes_norm_contains_ci(bs, n, "main article content")
+            || bytes_norm_contains_ci(bs, n, "article main content"))
+    {
+        return true
+    }
+    n >= 12 && bytes_norm_contains_ci(bs, n, "article text")
 }
 
 /// True when an element carries a strong unambiguous article-body `class`/`id` cue
@@ -3472,29 +3769,102 @@ priv fn is_article_body_attr(raw: str, sdom: SpanDom, nd: SpanNode) -> bool {
 }
 
 priv fn str_has_article_body_cue(raw: str) -> bool {
-    if raw.len() < 4 {
+    let n: u64 = raw.len()
+    if n < 4 {
         return false
     }
-    let low: str = normalize_attr_lower(raw)
-    low.contains("entry content") || low.contains("article body")
-        || low.contains("post content") || low.contains("post body")
-        || low.contains("postbody") || low.contains("articlebody")
-        || low.contains("story body") || low.contains("story content")
-        || low.contains("bodycopy") || low.contains("body copy")
-        || low.contains("article content") || low.contains("article text")
-        || low.contains("single contents") || low.contains("detail body")
-        || low.contains("snippet body") || low.contains("article story")
-        || low.contains("main article") || low.contains("main article content")
-        || low.contains("article main content") || low.contains("field name body")
-        || low.contains("article body content") || low.contains("story body content")
-        || low.contains("ctx content")
-        || low.contains("article  content") || low.contains("post  content")
-        || low.contains("story  content")
-        || low.contains("zhengwen") || low.contains("neirong")
-        || low.contains("wenzhang") || low.contains("honbun")
-        || low.contains("kiji") || low.contains("statya")
-        || low.contains("artikel") || low.contains("contenu")
-        || low.contains("contenido") || low.contains("contenuto")
+    let bs: [u8] = raw
+    let checked_body: bool = false
+    let checked_content: bool = false
+    let checked_article: bool = false
+    let i: u64 = 0
+    while i < n {
+        let lb: u8 = to_lower_ascii(bs[i])
+        let rem: u64 = n - i
+        if lb == 'b' {
+            if !checked_body && rem >= 4 && bytes_eq_ci_range(bs, i, i + 4, "body") {
+                checked_body = true
+                if bytes_norm_contains_ci(bs, n, "article body")
+                    || bytes_norm_contains_ci(bs, n, "post body")
+                    || bytes_contains_ci_raw(bs, n, "postbody")
+                    || bytes_contains_ci_raw(bs, n, "articlebody")
+                    || bytes_norm_contains_ci(bs, n, "story body")
+                    || bytes_contains_ci_raw(bs, n, "bodycopy")
+                    || bytes_norm_contains_ci(bs, n, "body copy")
+                    || bytes_norm_contains_ci(bs, n, "detail body")
+                    || bytes_norm_contains_ci(bs, n, "snippet body")
+                    || bytes_norm_contains_ci(bs, n, "field name body")
+                    || bytes_norm_contains_ci(bs, n, "article body content")
+                    || bytes_norm_contains_ci(bs, n, "story body content")
+                {
+                    return true
+                }
+            }
+        } else if lb == 'c' {
+            if !checked_content && rem >= 7 && bytes_eq_ci_range(bs, i, i + 7, "content") {
+                checked_content = true
+                if bytes_norm_contains_ci(bs, n, "entry content")
+                    || bytes_norm_contains_ci(bs, n, "post content")
+                    || bytes_norm_contains_ci(bs, n, "story content")
+                    || bytes_norm_contains_ci(bs, n, "article content")
+                    || bytes_norm_contains_ci(bs, n, "single contents")
+                    || bytes_norm_contains_ci(bs, n, "main article content")
+                    || bytes_norm_contains_ci(bs, n, "article main content")
+                    || bytes_norm_contains_ci(bs, n, "ctx content")
+                    || bytes_norm_contains_ci(bs, n, "article  content")
+                    || bytes_norm_contains_ci(bs, n, "post  content")
+                    || bytes_norm_contains_ci(bs, n, "story  content")
+                {
+                    return true
+                }
+            } else if rem >= 7 && bytes_eq_ci_range(bs, i, i + 6, "conten") {
+                if to_lower_ascii(bs[i + 6]) == 'u'
+                    || (rem >= 9 && (bytes_eq_ci_range(bs, i + 6, i + 9, "ido")
+                        || bytes_eq_ci_range(bs, i + 6, i + 9, "uto")))
+                {
+                    return true
+                }
+            }
+        } else if lb == 'a' {
+            if !checked_article && rem >= 7 && bytes_eq_ci_range(bs, i, i + 7, "article") {
+                checked_article = true
+                if bytes_norm_contains_ci(bs, n, "article text")
+                    || bytes_norm_contains_ci(bs, n, "article story")
+                    || bytes_norm_contains_ci(bs, n, "main article")
+                {
+                    return true
+                }
+            } else if rem >= 7 && bytes_eq_ci_range(bs, i, i + 7, "artikel") {
+                return true
+            }
+        } else if lb == 'k' {
+            if rem >= 4 && bytes_eq_ci_range(bs, i, i + 4, "kiji") {
+                return true
+            }
+        } else if lb == 'z' {
+            if rem >= 8 && bytes_eq_ci_range(bs, i, i + 8, "zhengwen") {
+                return true
+            }
+        } else if lb == 'n' {
+            if rem >= 7 && bytes_eq_ci_range(bs, i, i + 7, "neirong") {
+                return true
+            }
+        } else if lb == 'w' {
+            if rem >= 8 && bytes_eq_ci_range(bs, i, i + 8, "wenzhang") {
+                return true
+            }
+        } else if lb == 'h' {
+            if rem >= 6 && bytes_eq_ci_range(bs, i, i + 6, "honbun") {
+                return true
+            }
+        } else if lb == 's' {
+            if rem >= 6 && bytes_eq_ci_range(bs, i, i + 6, "statya") {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
 }
 
 /// Semantic multiplier for Pass 3 root selection to prevent additive-parent `<body>` traps.
@@ -3531,8 +3901,10 @@ priv fn node_semantic_multiplier(raw: str, sdom: SpanDom, nd: SpanNode) -> f64 {
             }
         } else if aid == ATTR_ROLE {
             if !has_main_role {
-                let rlow: str = strip_ws_lower(span_attr_val_view(raw, sdom, a))
-                if rlow == "main" || rlow == "article" {
+                let av: view str = span_attr_val_view(raw, sdom, a)
+                let an: u64 = av.len()
+                let bs: [u8] = av
+                if bytes_eq_strip_ws_ci(bs, an, "main") || bytes_eq_strip_ws_ci(bs, an, "article") {
                     has_main_role = true
                 }
             }
@@ -3759,7 +4131,7 @@ priv fn child_struct_sig(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> str
         }
         gc = sdom.nodes[gc].next_sibling.to_u64()
     }
-    bytes_to_str_safe(buf)
+    std.bytes.Bytes.into_str(move buf) catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
 }
 
 /// Detect modal, lightbox, or popup containers by `class`/`id` attribute tokens.
@@ -4156,7 +4528,7 @@ priv fn run_link_hub_fallback(
                 } else if nd.tag_id == TAG_HEADER && (hh1 == 0u16 || hc < 160) {
                     prune_hub = true
                 } else if hh1 == 0u16 && hc > 0 && hc < 180 && is_hub_small_text_tag(nd.tag_id, nd.tag_flags) {
-                    let low_txt: str = ascii_lower(collect_node_text_bounded_u32(raw, sdom, hub_keep, hub_chars, p1, 240))
+                    let low_txt: str = collect_node_text_bounded_u32_lower(raw, sdom, hub_keep, hub_chars, p1, 240)
                     if has_strong_boilerplate_text(low_txt)
                         || has_disclosure_boilerplate_text(low_txt)
                         || has_ui_bar_text(low_txt)
@@ -4279,9 +4651,15 @@ priv fn run_link_hub_fallback(
     (hub_root, move hub_keep)
 }
 
-priv fn is_table_chrome_token(tok: str) -> bool {
-    tok == "toc" || tok == "navbox" || tok == "mbox"
-        || tok == "ambox" || tok == "tmbox" || tok == "ombox" || tok == "cmbox"
+priv fn bytes_is_table_chrome_token(bs: [u8], st: u64, en: u64) -> bool {
+    let tl: u64 = en - st
+    if tl < 3 || tl > 6 {
+        return false
+    }
+    bytes_eq_ci_range(bs, st, en, "toc") || bytes_eq_ci_range(bs, st, en, "navbox")
+        || bytes_eq_ci_range(bs, st, en, "mbox") || bytes_eq_ci_range(bs, st, en, "ambox")
+        || bytes_eq_ci_range(bs, st, en, "tmbox") || bytes_eq_ci_range(bs, st, en, "ombox")
+        || bytes_eq_ci_range(bs, st, en, "cmbox")
 }
 
 /// True when a non-layout, non-boilerplate `<table>` has genuine tabular structure
@@ -4302,22 +4680,20 @@ priv fn is_structured_data_table(raw: str, sdom: SpanDom, tbl_idx: u64) -> bool 
         let a: SpanAttr = sdom.attrs_pool[ai]
         let aid: u8 = span_attr_id(a)
         if aid == ATTR_ID || aid == ATTR_CLASS {
-            let low: str = ascii_lower(span_attr_val_view(raw, sdom, a))
-            let ln: u64 = low.len()
+            let av: view str = span_attr_val_view(raw, sdom, a)
+            let ln: u64 = av.len()
+            let bs: [u8] = av
             let li: u64 = 0
             while li < ln {
-                while li < ln && is_attr_delim(low.byte(li)) {
+                while li < ln && is_attr_delim(bs[li]) {
                     li += 1
                 }
                 let st: u64 = li
-                while li < ln && !is_attr_delim(low.byte(li)) {
+                while li < ln && !is_attr_delim(bs[li]) {
                     li += 1
                 }
-                if li > st {
-                    let tok: view str = low[st..li]
-                    if is_table_chrome_token(tok) {
-                        return false
-                    }
+                if li > st && bytes_is_table_chrome_token(bs, st, li) {
+                    return false
                 }
             }
         }
@@ -4415,11 +4791,12 @@ priv fn starts_with_related_heading(
             let aid: u8 = span_attr_id(a)
             if aid == ATTR_CLASS || aid == ATTR_ID {
                 let av: view str = span_attr_val_view(raw, sdom, a)
-                if av.len() >= 11 && (av.contains("related") || av.contains("Related")) {
-                    let alow: str = ascii_lower_view(av)
-                    if alow.contains("relatedpost")
-                        || alow.contains("related-post")
-                        || alow.contains("related_post")
+                let an: u64 = av.len()
+                if an >= 11 && (av.contains("related") || av.contains("Related")) {
+                    let bs: [u8] = av
+                    if bytes_contains_ci_raw(bs, an, "relatedpost")
+                        || bytes_contains_ci_raw(bs, an, "related-post")
+                        || bytes_contains_ci_raw(bs, an, "related_post")
                     {
                         return true
                     }
@@ -4473,10 +4850,15 @@ priv fn is_non_body_microdata_span(raw: str, sdom: SpanDom, nd: SpanNode) -> boo
         let a: SpanAttr = sdom.attrs_pool[ai]
         if span_attr_id(a) == ATTR_ITEMPROP {
             let av: view str = span_attr_val_view(raw, sdom, a)
-            if av.len() >= 3 {
-                let val: str = strip_ws_lower(av)
-                if val == "url" || val == "datepublished" || val == "datemodified"
-                    || val == "mainentityofpage" || val == "width" || val == "height"
+            let an: u64 = av.len()
+            if an >= 3 {
+                let bs: [u8] = av
+                if bytes_eq_strip_ws_ci(bs, an, "url")
+                    || bytes_eq_strip_ws_ci(bs, an, "datepublished")
+                    || bytes_eq_strip_ws_ci(bs, an, "datemodified")
+                    || bytes_eq_strip_ws_ci(bs, an, "mainentityofpage")
+                    || bytes_eq_strip_ws_ci(bs, an, "width")
+                    || bytes_eq_strip_ws_ci(bs, an, "height")
                 {
                     return true
                 }
@@ -4521,11 +4903,13 @@ priv fn form_has_email_input(raw: str, sdom: SpanDom, form_idx: u64, p_count: u1
                 let aid: u8 = span_attr_id(a)
                 if aid == ATTR_TYPE {
                     has_type = true
-                    let tlow: str = strip_ws_lower(span_attr_val_view(raw, sdom, a))
-                    if tlow == "email" {
+                    let av: view str = span_attr_val_view(raw, sdom, a)
+                    let an: u64 = av.len()
+                    let bs: [u8] = av
+                    if bytes_eq_strip_ws_ci(bs, an, "email") {
                         return true
                     }
-                    if tlow == "text" {
+                    if bytes_eq_strip_ws_ci(bs, an, "text") {
                         is_text_type = true
                     }
                 } else if (aid == ATTR_NAME || aid == ATTR_ID)
@@ -4581,12 +4965,13 @@ priv fn has_share_link_cluster(raw: str, sdom: SpanDom, keep: [bool], root_idx: 
                     let a: SpanAttr = sdom.attrs_pool[ai]
                     if span_attr_id(a) == ATTR_HREF {
                         let av: view str = span_attr_val_view(raw, sdom, a)
-                        if av.len() >= 7 {
-                            let hlow: str = ascii_lower_view(av)
-                            if hlow.contains("?share=") || hlow.contains("&share=")
-                                || hlow.contains("twitter.com/intent") || hlow.contains("x.com/intent")
-                                || hlow.contains("facebook.com/sharer") || hlow.contains("linkedin.com/share")
-                                || hlow.contains("mailto:?subject=") || hlow.contains("reddit.com/submit")
+                        let an: u64 = av.len()
+                        if an >= 7 {
+                            let bs: [u8] = av
+                            if bytes_contains_ci_raw(bs, an, "?share=") || bytes_contains_ci_raw(bs, an, "&share=")
+                                || bytes_contains_ci_raw(bs, an, "twitter.com/intent") || bytes_contains_ci_raw(bs, an, "x.com/intent")
+                                || bytes_contains_ci_raw(bs, an, "facebook.com/sharer") || bytes_contains_ci_raw(bs, an, "linkedin.com/share")
+                                || bytes_contains_ci_raw(bs, an, "mailto:?subject=") || bytes_contains_ci_raw(bs, an, "reddit.com/submit")
                             {
                                 share_count += 1
                                 if share_count >= 2 {
@@ -4614,28 +4999,28 @@ priv fn has_share_link_cluster(raw: str, sdom: SpanDom, keep: [bool], root_idx: 
     false
 }
 
-/// True when a lowercased `href` targets a comment, reply, or forum anchor/endpoint.
-priv fn is_comment_or_forum_href(href_low: str) -> bool {
-    href_low.contains("#comment")
-        || href_low.contains("replytocom=")
-        || href_low.contains("comment-page-")
-        || href_low.contains("comment_id=")
-        || href_low.contains("commentid=")
-        || href_low.contains("showcomment=")
-        || href_low.contains("comment.g?")
-        || href_low.contains("#respond")
-        || href_low.contains("#reply")
-        || href_low.contains("?reply=")
-        || href_low.contains("&reply=")
-        || href_low.contains("action=reply")
-        || href_low.contains("do=reply")
-        || href_low.contains("javascript:reply")
-        || href_low.contains("/comment/")
-        || href_low.contains("/comments/")
-        || href_low.contains("#disqus")
-        || href_low.contains("disqus.com")
-        || href_low.contains("/forum/")
-        || href_low.contains("/forums/")
+/// True when a raw `href` targets a comment, reply, or forum anchor/endpoint.
+priv fn bytes_is_comment_or_forum_href(bs: [u8], n: u64) -> bool {
+    bytes_contains_ci_raw(bs, n, "#comment")
+        || bytes_contains_ci_raw(bs, n, "replytocom=")
+        || bytes_contains_ci_raw(bs, n, "comment-page-")
+        || bytes_contains_ci_raw(bs, n, "comment_id=")
+        || bytes_contains_ci_raw(bs, n, "commentid=")
+        || bytes_contains_ci_raw(bs, n, "showcomment=")
+        || bytes_contains_ci_raw(bs, n, "comment.g?")
+        || bytes_contains_ci_raw(bs, n, "#respond")
+        || bytes_contains_ci_raw(bs, n, "#reply")
+        || bytes_contains_ci_raw(bs, n, "?reply=")
+        || bytes_contains_ci_raw(bs, n, "&reply=")
+        || bytes_contains_ci_raw(bs, n, "action=reply")
+        || bytes_contains_ci_raw(bs, n, "do=reply")
+        || bytes_contains_ci_raw(bs, n, "javascript:reply")
+        || bytes_contains_ci_raw(bs, n, "/comment/")
+        || bytes_contains_ci_raw(bs, n, "/comments/")
+        || bytes_contains_ci_raw(bs, n, "#disqus")
+        || bytes_contains_ci_raw(bs, n, "disqus.com")
+        || bytes_contains_ci_raw(bs, n, "/forum/")
+        || bytes_contains_ci_raw(bs, n, "/forums/")
 }
 
 /// Bounded DFS (max 512 elements) counting comment/forum links; early-returns at 4.
@@ -4667,10 +5052,14 @@ priv fn count_comment_hrefs_bounded(raw: str, sdom: SpanDom, keep: [bool], root_
                     let a: SpanAttr = sdom.attrs_pool[ai]
                     if span_attr_id(a) == ATTR_HREF {
                         let av: view str = span_attr_val_view(raw, sdom, a)
-                        if av.len() >= 6 && is_comment_or_forum_href(ascii_lower_view(av)) {
-                            count += 1
-                            if count >= 4 {
-                                return 4
+                        let an: u64 = av.len()
+                        if an >= 6 {
+                            let bs: [u8] = av
+                            if bytes_is_comment_or_forum_href(bs, an) {
+                                count += 1
+                                if count >= 4 {
+                                    return 4
+                                }
                             }
                         }
                         break
@@ -4798,7 +5187,7 @@ priv fn is_comment_heading_node(
     {
         ascii_lower_view(span_text_view(raw, sdom, sdom.nodes[fc]))
     } else {
-        ascii_lower(collect_node_text_bounded(raw, sdom, keep, stats, h_idx, 60))
+        collect_node_text_bounded_lower(raw, sdom, keep, stats, h_idx, 60)
     }
     is_comment_section_heading(low_raw.trim())
 }
@@ -5322,8 +5711,13 @@ priv fn run_pass1_mark_and_prune(
                 while ai < a_en && ai < sdom.attrs_pool.len() {
                     let a: SpanAttr = sdom.attrs_pool[ai]
                     if span_attr_id(a) == ATTR_TYPE {
-                        let tlow: str = strip_ws_lower(span_attr_val_view(raw, sdom, a))
-                        if tlow == "submit" || tlow == "button" || tlow == "reset" {
+                        let av: view str = span_attr_val_view(raw, sdom, a)
+                        let an: u64 = av.len()
+                        let bs: [u8] = av
+                        if bytes_eq_strip_ws_ci(bs, an, "submit")
+                            || bytes_eq_strip_ws_ci(bs, an, "button")
+                            || bytes_eq_strip_ws_ci(bs, an, "reset")
+                        {
                             f1 = f1 | F_IS_BTN
                         }
                         break
@@ -5514,20 +5908,21 @@ priv fn gallery_chrome_kind(raw: str, sdom: SpanDom, nd: SpanNode) -> u8 {
         let aid: u8 = span_attr_id(a)
         if aid == ATTR_CLASS || aid == ATTR_ID {
             let val: view str = span_attr_val_view(raw, sdom, a)
-            if val.len() >= 11
+            let vn: u64 = val.len()
+            if vn >= 11
                 && (val.contains("gallery") || val.contains("Gallery")
                     || val.contains("caption") || val.contains("Caption"))
             {
-                let low: str = ascii_lower_view(val)
-                if low.contains("gallery-caption")
-                    || low.contains("gallery_caption")
-                    || low.contains("postpicturecaption")
-                    || low.contains("media__caption")
-                    || low.contains("media-caption")
+                let bs: [u8] = val
+                if bytes_contains_ci_raw(bs, vn, "gallery-caption")
+                    || bytes_contains_ci_raw(bs, vn, "gallery_caption")
+                    || bytes_contains_ci_raw(bs, vn, "postpicturecaption")
+                    || bytes_contains_ci_raw(bs, vn, "media__caption")
+                    || bytes_contains_ci_raw(bs, vn, "media-caption")
                 {
                     return 1u8
                 }
-                if low.contains("el__gallery") {
+                if bytes_contains_ci_raw(bs, vn, "el__gallery") {
                     return 2u8
                 }
             }
@@ -5886,7 +6281,7 @@ priv fn run_pass2_bottom_up(
                             if direct_btnc >= 2u16 && non_link < 60u32 {
                                 should_prune = true
                             } else if hc == 0u16 && punc == 0u32 && tc < 80u32 {
-                                let low_txt: str = ascii_lower(collect_node_text_bounded(raw, sdom, keep, stats, i2, 100))
+                                let low_txt: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, i2, 100)
                                 if has_ui_bar_text(low_txt) {
                                     should_prune = true
                                 }
@@ -5898,8 +6293,8 @@ priv fn run_pass2_bottom_up(
                             should_prune = true
                         } else if direct_btnc >= 1u16 && pc == 0u16 {
                             // Action bars, toolbars, pagination button rows; protect ecommerce price boxes
-                            let low_txt: str = ascii_lower(collect_node_text_bounded(raw, sdom, keep, stats, i2, 240))
-                            let btn_txt: str = ascii_lower(collect_direct_btn_text_bounded(raw, sdom, flags, i2, 120))
+                            let low_txt: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, i2, 240)
+                            let btn_txt: str = collect_direct_btn_text_bounded_lower(raw, sdom, flags, i2, 120)
                             let keep_price: bool = has_price_token(low_txt)
                                 && !has_disclosure_boilerplate_text(low_txt)
                                 && !has_combo_boilerplate_text(low_txt)
@@ -5911,8 +6306,8 @@ priv fn run_pass2_bottom_up(
                                 should_prune = true
                             }
                         } else if direct_btnc >= 1u16 {
-                            let low_txt: str = ascii_lower(collect_node_text_bounded(raw, sdom, keep, stats, i2, 240))
-                            let btn_txt: str = ascii_lower(collect_direct_btn_text_bounded(raw, sdom, flags, i2, 120))
+                            let low_txt: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, i2, 240)
+                            let btn_txt: str = collect_direct_btn_text_bounded_lower(raw, sdom, flags, i2, 120)
                             if has_btn_boilerplate_text(low_txt, btn_txt) {
                                 should_prune = true
                             }
@@ -5923,20 +6318,20 @@ priv fn run_pass2_bottom_up(
                             if !(pc >= 1u16 && punc >= 2u32 && tc >= 120u32)
                                 && !(pc >= 1u16 && punc >= 1u32 && non_link >= 70u32 && lc64 * 100 < tc64 * 15)
                             {
-                                let low_txt: str = ascii_lower(collect_node_text_bounded(raw, sdom, keep, stats, i2, 240))
+                                let low_txt: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, i2, 240)
                                 if has_link_boilerplate_text(low_txt) || (hc == 0u16 && tc < 220u32 && has_disclosure_boilerplate_text(low_txt)) {
                                     should_prune = true
                                 }
                             }
                         } else if pc == 0u16 && hc == 0u16 && punc == 0u32 && tc > 0u32 && tc < 80u32 {
                             // Pure-text UI action bar (e.g. "Share Link Flag Post")
-                            let low_txt: str = ascii_lower(collect_node_text_bounded(raw, sdom, keep, stats, i2, 100))
+                            let low_txt: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, i2, 100)
                             if has_ui_bar_text(low_txt) || has_disclosure_boilerplate_text(low_txt) {
                                 should_prune = true
                             }
                         } else if tc > 0u32 && tc < 240u32 {
                             // Standalone legal/cookie/ad/consent box (including nested multi-button banners)
-                            let low_txt: str = ascii_lower(collect_node_text_bounded(raw, sdom, keep, stats, i2, 240))
+                            let low_txt: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, i2, 240)
                             if has_strong_boilerplate_text(low_txt)
                                 || (hc == 0u16 && tc < 220u32 && has_disclosure_boilerplate_text(low_txt))
                                 || (has_pruned_multi_btn && has_combo_boilerplate_text(low_txt))
@@ -6118,7 +6513,7 @@ priv fn run_pass2_bottom_up(
             let has_img: bool = skip_figures && has_direct_img_child(sdom, nd)
             if has_img || tc < 80u32 || (skip_figures && tc < 180u32) {
                 if has_img || node_may_be_gallery_or_credit(raw, sdom, keep, i2, skip_figures) {
-                    let low_raw_gc: str = ascii_lower(collect_node_text_bounded(raw, sdom, keep, stats, i2, 260))
+                    let low_raw_gc: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, i2, 260)
                     let low_trim: str = low_raw_gc.trim()
                     if tc < 80u32 && is_gallery_chrome_text(low_trim) {
                         should_prune = true
@@ -7004,7 +7399,7 @@ priv fn tokenize_title_longest_segment(raw: str) -> Vec<str> {
                 tbuf.push_byte(to_lower_ascii(seg.byte(k)))
                 k += 1
             }
-            let tok: str = bytes_to_str_safe(tbuf)
+            let tok: str = std.bytes.Bytes.into_str(move tbuf) catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
             if !is_title_stopword(tok) && !contains_str(tokens, tok) {
                 tokens.push(move tok)
             }
@@ -7055,7 +7450,7 @@ priv fn extract_candidate_headings_lower(
                 if hnd.kind == .Text {
                     let ht: view str = span_text_view(raw, sdom, hnd)
                     if !ht.is_empty() {
-                        buf.push_str(ht)
+                        push_str_lower_ascii(mut buf, ht)
                         buf.push_byte(' ')
                     }
                 } else if hnd.kind == .Element {
@@ -7090,7 +7485,7 @@ priv fn extract_candidate_headings_lower(
             stack.push(tmp_ch[tk])
         }
     }
-    ascii_lower(bytes_to_str_safe(buf))
+    std.bytes.Bytes.into_str(move buf) catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
 }
 
 priv fn count_title_token_matches(tokens: [str], hay_low: str) -> u64 {
@@ -7685,7 +8080,7 @@ priv fn run_pass3_select_and_trim(
                 {
                     trim_lead = true
                 } else {
-                    let low_t: str = ascii_lower(collect_node_text_bounded(raw, sdom, keep, stats, ch, 200))
+                    let low_t: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, ch, 200)
                     if is_leading_meta_credit_text(low_t) {
                         trim_lead = true
                     }
@@ -7737,7 +8132,7 @@ priv fn run_pass3_select_and_trim(
                 && ch_tc < 140
             let is_trailing_bp: bool = is_pure_link || is_bp_attr || is_dangling_heading || is_tail_cmt
             if !is_trailing_bp && ch_tc < 280 {
-                let low_raw_t: str = ascii_lower(collect_node_text_bounded(raw, sdom, keep, stats, ch, 300))
+                let low_raw_t: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, ch, 300)
                 let low_t: str = low_raw_t.trim()
                 let is_tail_marker: bool = ch_tc < 140 && is_tail_cutoff_marker(low_t, ch_st.p_count.to_u64())
                 let is_tail_blurb: bool = is_trailing_blurb_text(low_t)
@@ -7775,7 +8170,7 @@ priv fn run_pass3_select_and_trim(
                     && ch_st.table_count == 0u16
                     && ch_tc < 240
                 {
-                    let low_m: str = ascii_lower(collect_node_text_bounded(raw, sdom, keep, stats, ch, 260))
+                    let low_m: str = collect_node_text_bounded_lower(raw, sdom, keep, stats, ch, 260)
                     if is_trailing_blurb_text(low_m) {
                         keep[ch] = false
                         pruned_any = true

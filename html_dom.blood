@@ -1500,13 +1500,13 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
     }
     let truncated: bool = input_over_cap
     let trunc_reason: TruncationReason = if input_over_cap { .MaxInputBytes } else { .None }
-    let est: u64 = n / 32 + 64
+    let est: u64 = n / 64 + 64
     let base_cap: u64 = if est > 131072 { 131072 } else { est }
     let init_cap: u64 = if max_nodes > 0 && max_nodes < base_cap { max_nodes } else { base_cap }
     let nodes: Vec<SpanNode> = Vec.with_capacity(init_cap)
     let attrs_pool: Vec<SpanAttr> = Vec.with_capacity(init_cap / 2 + 32)
     let other_tags: Vec<SpanSlice> = []
-    let decoded_buf = std.bytes.Bytes.with_capacity(n / 32 + 64)
+    let decoded_buf = std.bytes.Bytes.with_capacity(n / 128 + 64)
     // Pre-seed "64" at offset 0..2 for zero-alloc clamped colspan/rowspan values.
     decoded_buf.push_byte('6')
     decoded_buf.push_byte('4')

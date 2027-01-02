@@ -26,9 +26,66 @@ priv struct CellScan {
     has_block_prose: bool
 }
 
+priv fn plain_text_init_cap(raw_len: u64) -> u64 {
+    let cap: u64 = raw_len / 8 + 256
+    if cap > 65536 { 65536 } else { cap }
+}
+
+priv fn into_str_move_safe(move b: std.bytes.Bytes) -> str {
+    if b.is_empty() {
+        return ""
+    }
+    std.bytes.Bytes.into_str(move b) catch {
+        std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new())
+    }
+}
+
+priv fn scan_trimmed_tail(v: [u8]) -> (u64, bool) {
+    let end: u64 = v.len()
+    while end > 0 {
+        let b: u8 = v[end - 1]
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    if end == 0 {
+        return (0, false)
+    }
+    let first: u8 = v[0]
+    let last: u8 = v[end - 1]
+    let need_trim: bool = first <= ' ' || first >= 127u8 || last <= ' ' || last >= 127u8
+    (end, need_trim)
+}
+
+priv fn into_trimmed_str_fast(move out: std.bytes.Bytes) -> str {
+    let orig_len: u64 = out.len()
+    if orig_len == 0 {
+        return ""
+    }
+    let scan = scan_trimmed_tail(out.view_of())
+    let end: u64 = scan.0
+    let need_trim: bool = scan.1
+    if end == 0 {
+        return ""
+    }
+    if end < orig_len {
+        out.truncate(end)
+    }
+    let res: str = into_str_move_safe(move out)
+    if need_trim {
+        return res.trim()
+    }
+    res
+}
+
 priv fn collapse_ws(s: str) -> str {
     let bs: [u8] = s
     let n: u64 = bs.len()
+    if n == 0 {
+        return ""
+    }
     let out = std.bytes.Bytes.with_capacity(n)
     let prev_ws: bool = true
     let i: u64 = 0
@@ -63,8 +120,7 @@ priv fn collapse_ws(s: str) -> str {
             prev_ws = false
         }
     }
-    let res: str = std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => s.clone() }
-    res.trim()
+    into_trimmed_str_fast(move out)
 }
 
 priv fn slice_starts_with_ci(s: str, start: u64, end: u64, pat: str) -> bool {
@@ -178,7 +234,7 @@ priv fn strip_embedded_danger_tags(s: view str) -> str {
     if !changed {
         return s.to_owned()
     }
-    bytes_to_str_safe(out)
+    into_str_move_safe(move out)
 }
 
 priv fn push_slice_nbsp_as_space(s: str, st_idx: u64, en_idx: u64, mut out: std.bytes.Bytes) {
@@ -436,7 +492,10 @@ priv fn collect_plain_text_unmasked(raw: str, sdom: SpanDom, idx: u64, mut out: 
 priv fn extract_node_text(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> str {
     let buf = std.bytes.Bytes.with_capacity(64)
     collect_plain_text(raw, sdom, keep, idx, false, false, mut buf)
-    let raw_txt: str = bytes_to_str_safe(buf)
+    if buf.is_empty() {
+        return ""
+    }
+    let raw_txt: str = into_str_move_safe(move buf)
     if raw_txt.contains("<") {
         let clean: str = strip_embedded_danger_tags(raw_txt)
         return collapse_ws(clean)
@@ -447,11 +506,14 @@ priv fn extract_node_text(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> st
 priv fn extract_node_text_unmasked(raw: str, sdom: SpanDom, idx: u64) -> str {
     let buf = std.bytes.Bytes.with_capacity(64)
     collect_plain_text_unmasked(raw, sdom, idx, mut buf)
-    let raw_txt: str = bytes_to_str_safe(buf)
+    if buf.is_empty() {
+        return ""
+    }
+    let raw_txt: str = into_str_move_safe(move buf)
     collapse_ws(raw_txt)
 }
 
-priv fn trim_code_blank_edges(s: str) -> str {
+priv fn trim_code_blank_edges(move s: str) -> str {
     let n: u64 = s.len()
     let st: u64 = 0
     while st < n && (s.byte(st) == '\n' || s.byte(st) == '\r') {
@@ -462,7 +524,7 @@ priv fn trim_code_blank_edges(s: str) -> str {
         en -= 1
     }
     if st == 0 && en == n {
-        return s.clone()
+        return s
     }
     let sliced: view str = s[st..en]
     sliced.to_owned()
@@ -471,8 +533,8 @@ priv fn trim_code_blank_edges(s: str) -> str {
 priv fn extract_raw_pre_text(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> str {
     let buf = std.bytes.Bytes.with_capacity(128)
     collect_plain_text(raw, sdom, keep, idx, true, true, mut buf)
-    let raw_txt: str = bytes_to_str_safe(buf)
-    let trimmed: str = trim_code_blank_edges(raw_txt)
+    let raw_txt: str = into_str_move_safe(move buf)
+    let trimmed: str = trim_code_blank_edges(move raw_txt)
     let n: u64 = trimmed.len()
     let has_special: bool = false
     let k: u64 = 0
@@ -508,7 +570,7 @@ priv fn extract_raw_pre_text(raw: str, sdom: SpanDom, keep: [bool], idx: u64) ->
             i += 1
         }
     }
-    bytes_to_str_safe(out)
+    into_str_move_safe(move out)
 }
 
 priv fn make_code_fence(code: str) -> str {
@@ -543,7 +605,7 @@ priv fn make_code_fence(code: str) -> str {
         buf.push_byte(0x60u8)
         j += 1
     }
-    bytes_to_str_safe(buf)
+    into_str_move_safe(move buf)
 }
 
 priv fn is_valid_code_lang_char(b: u8) -> bool {
@@ -670,7 +732,10 @@ priv fn extract_price_text_bounded(raw: str, sdom: SpanDom, idx: u64) -> str {
             }
         }
     }
-    let raw_txt: str = bytes_to_str_safe(buf)
+    if buf.is_empty() {
+        return ""
+    }
+    let raw_txt: str = into_str_move_safe(move buf)
     collapse_ws(raw_txt)
 }
 
@@ -764,7 +829,7 @@ priv fn concat2(a: str, b: str) -> str {
     let out = std.bytes.Bytes.with_capacity(a.len() + b.len())
     out.push_str(a)
     out.push_str(b)
-    bytes_to_str_safe(out)
+    into_str_move_safe(move out)
 }
 
 priv fn is_prefix_symbol_cell(s: str) -> bool {
@@ -1341,6 +1406,9 @@ priv fn is_no_space_before_punct(b: u8) -> bool {
 priv fn normalize_markdown(raw: str) -> str {
     let bs: [u8] = raw
     let n: u64 = bs.len()
+    if n == 0 {
+        return ""
+    }
     let out = std.bytes.Bytes.with_capacity(n)
     let i: u64 = 0
     let nl_run: u64 = 0
@@ -1464,8 +1532,7 @@ priv fn normalize_markdown(raw: str) -> str {
         nl_run = 0
     }
 
-    let res: str = std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => raw.clone() }
-    res.trim()
+    into_trimmed_str_fast(move out)
 }
 
 priv fn subtree_has_rich_figure_content_depth(sdom: SpanDom, keep: [bool], idx: u64, depth: u64) -> bool {
@@ -2308,25 +2375,22 @@ pub fn extract_plain_text_detailed(raw_html: str, opts: ExtractOptions) -> Plain
     }
     let skip_h1: bool = !opts.include_h1
     let skip_figure: bool = !opts.include_figures
-    let buf = std.bytes.Bytes.with_capacity(raw_html.len() / 4 + 256)
+    let buf = std.bytes.Bytes.with_capacity(plain_text_init_cap(raw_html.len()))
     let _ = emit_plain_text_node(raw_html, sdom, keep, root_idx, skip_h1, skip_figure, false, init, mut buf)
-    let raw_text: str = bytes_to_str_safe(buf)
-    let text: str = raw_text.trim()
+    let text: str = into_trimmed_str_fast(move buf)
 
     // Fallback 1: if skipping <h1> produced empty text (e.g. heading-only page), include <h1>
     if text.is_empty() && skip_h1 {
         let buf2 = std.bytes.Bytes.with_capacity(128)
         let _ = emit_plain_text_node(raw_html, sdom, keep, root_idx, false, skip_figure, false, init, mut buf2)
-        let raw_text2: str = bytes_to_str_safe(buf2)
-        text = raw_text2.trim()
+        text = into_trimmed_str_fast(move buf2)
     }
 
     // Fallback 2: if page only had <figure>/<figcaption> text, include figures and captions rather than returning empty
     if text.is_empty() && skip_figure {
         let buf3 = std.bytes.Bytes.with_capacity(128)
         let _ = emit_plain_text_node(raw_html, sdom, keep, root_idx, false, false, false, init, mut buf3)
-        let raw_text3: str = bytes_to_str_safe(buf3)
-        text = raw_text3.trim()
+        text = into_trimmed_str_fast(move buf3)
     }
 
     // Fallback 3: two-tier safe <noscript> SSR fallback for JS-shell / SSR crawler pages
@@ -2346,21 +2410,18 @@ pub fn extract_plain_text_detailed(raw_html: str, opts: ExtractOptions) -> Plain
             let ns_root_idx: u64 = ns_sel.0
             let ns_keep: Vec<bool> = ns_sel.1
 
-            let ns_buf = std.bytes.Bytes.with_capacity(ns_html.len() / 2 + 128)
+            let ns_buf = std.bytes.Bytes.with_capacity(plain_text_init_cap(ns_html.len()))
             let _ = emit_plain_text_node(ns_html, ns_dom, ns_keep, ns_root_idx, skip_h1, skip_figure, false, init, mut ns_buf)
-            let ns_raw: str = bytes_to_str_safe(ns_buf)
-            let ns_text: str = ns_raw.trim()
+            let ns_text: str = into_trimmed_str_fast(move ns_buf)
             if ns_text.is_empty() && skip_h1 {
                 let ns_buf2 = std.bytes.Bytes.with_capacity(128)
                 let _ = emit_plain_text_node(ns_html, ns_dom, ns_keep, ns_root_idx, false, skip_figure, false, init, mut ns_buf2)
-                let ns_raw2: str = bytes_to_str_safe(ns_buf2)
-                ns_text = ns_raw2.trim()
+                ns_text = into_trimmed_str_fast(move ns_buf2)
             }
             if ns_text.is_empty() && skip_figure {
                 let ns_buf3 = std.bytes.Bytes.with_capacity(128)
                 let _ = emit_plain_text_node(ns_html, ns_dom, ns_keep, ns_root_idx, false, false, false, init, mut ns_buf3)
-                let ns_raw3: str = bytes_to_str_safe(ns_buf3)
-                ns_text = ns_raw3.trim()
+                ns_text = into_trimmed_str_fast(move ns_buf3)
             }
             if ns_text.len() > text.len() {
                 return PlainTextResult {
@@ -2376,10 +2437,9 @@ pub fn extract_plain_text_detailed(raw_html: str, opts: ExtractOptions) -> Plain
 
     // Fallback 4: rescue photo-gallery / <figure>-dominated articles where prose lives in <figcaption>
     if !opts.include_figures && text.len() < 400 {
-        let fig_buf = std.bytes.Bytes.with_capacity(raw_html.len() / 4 + 256)
+        let fig_buf = std.bytes.Bytes.with_capacity(plain_text_init_cap(raw_html.len()))
         let _ = emit_plain_text_node(raw_html, sdom, keep, root_idx, skip_h1, false, false, init, mut fig_buf)
-        let fig_raw: str = bytes_to_str_safe(fig_buf)
-        let fig_text: str = fig_raw.trim()
+        let fig_text: str = into_trimmed_str_fast(move fig_buf)
         if fig_text.len() >= 900 && fig_text.len() >= text.len() * 2 + 400 {
             text = move fig_text
         }
@@ -2528,14 +2588,14 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
     let root_idx: u64 = sel.0
     let keep: Vec<bool> = sel.1
 
-    let md_buf = std.bytes.Bytes.with_capacity(raw_html.len() / 4 + 256)
+    let md_buf = std.bytes.Bytes.with_capacity(plain_text_init_cap(raw_html.len()))
     let headings: Vec<str> = []
     let links: Vec<HtmlLink> = []
     let tables: Vec<HtmlTable> = []
 
     emit_markdown_node(raw_html, sdom, keep, root_idx, false, opts.include_h1, opts.include_figures, mut md_buf, mut headings, mut links, mut tables)
 
-    let md_raw: str = bytes_to_str_safe(md_buf)
+    let md_raw: str = into_str_move_safe(move md_buf)
     let md_clean: str = normalize_markdown(md_raw)
 
     // Two-tier safe <noscript> SSR fallback for JS-shell / SSR crawler pages
@@ -2547,14 +2607,14 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
             let ns_root_idx: u64 = ns_sel.0
             let ns_keep: Vec<bool> = ns_sel.1
 
-            let ns_buf = std.bytes.Bytes.with_capacity(ns_html.len() / 2 + 128)
+            let ns_buf = std.bytes.Bytes.with_capacity(plain_text_init_cap(ns_html.len()))
             let ns_headings: Vec<str> = []
             let ns_links: Vec<HtmlLink> = []
             let ns_tables: Vec<HtmlTable> = []
 
             emit_markdown_node(ns_html, ns_dom, ns_keep, ns_root_idx, false, opts.include_h1, opts.include_figures, mut ns_buf, mut ns_headings, mut ns_links, mut ns_tables)
 
-            let ns_md_raw: str = bytes_to_str_safe(ns_buf)
+            let ns_md_raw: str = into_str_move_safe(move ns_buf)
             let ns_md_clean: str = normalize_markdown(ns_md_raw)
             if ns_md_clean.len() > md_clean.len() {
                 md_clean = move ns_md_clean
@@ -2566,13 +2626,14 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
     }
 
     let elapsed_us: u64 = (std.perf.now_ns() - t0) / 1000
+    let clean_bytes: u64 = md_clean.len()
 
     HtmlResult {
         mode: "html",
         title: move title,
-        markdown: md_clean.clone(),
+        markdown: move md_clean,
         raw_bytes: raw_html.len(),
-        clean_bytes: md_clean.len(),
+        clean_bytes: clean_bytes,
         elapsed_us: elapsed_us,
         headings: move headings,
         links: move links,

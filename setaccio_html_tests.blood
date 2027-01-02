@@ -1199,3 +1199,62 @@ test "v050_span_mainentityofpage_not_protected_as_article_body" {
     let body_plain: str = extract_plain_text(body_html)
     assert body_plain.contains("Real article")
 }
+
+test "v050_split_article_body_siblings_both_preserved" {
+    let html: str = "<div id=\"article\"><div class=\"articleBody\"><p>Lead opening paragraph introducing the economic policy shift and historical context with clear prose.</p><p>Second lead paragraph describing the committee findings in full detail.</p></div><div class=\"columnGroup related-links\"><h3>Related</h3><ul><li><a href=\"/r1\">Related story one</a></li><li><a href=\"/r2\">Related story two</a></li></ul></div><div class=\"articleBody\"><p>Third paragraph continuing the main report with detailed figures from regional regulators across Europe.</p><p>Fourth paragraph examining long-term market impacts and analyst forecasts for the next decade.</p><p>Fifth concluding paragraph summarizing stakeholder reactions and scheduled parliamentary votes.</p></div></div>"
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Lead opening paragraph")
+    assert plain.contains("Fifth concluding paragraph")
+    assert !plain.contains("Related story one")
+}
+
+test "v050_inner_note_h1_box_does_not_truncate_long_article" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<div id=\"main-guide\">")
+    let i: u64 = 1
+    while i <= 22 {
+        buf.push_str("<p>Guide paragraph ")
+        buf.push_u64(i)
+        buf.push_str(": detailed technical instructions explaining deterministic extraction, arena allocation, and bounded DOM traversal across documents.</p>")
+        if i == 11 {
+            buf.push_str("<div style=\"border-style:solid\"><h1>NOTE</h1><p>Short callout note inside the guide.</p></div>")
+        }
+        i += 1
+    }
+    buf.push_str("</div>")
+    let html: str = bytes_to_str_safe(buf)
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Guide paragraph 1:")
+    assert plain.contains("Guide paragraph 22:")
+}
+
+test "v050_multi_article_title_disambiguation_picks_matching_article" {
+    let html: str = "<html><head><title>Quantum Compiler Breakthrough - Tech Daily</title></head><body><main><article><h2>Football Playoff Schedule</h2><p>Quarterfinal football playoff games kick off this Saturday evening across three municipal stadiums, with undefeated regional champions facing wildcard challengers under cool autumn skies and sold-out grandstand seating.</p><p>Head coaches finalized offensive lineups on Thursday morning after reviewing film from last week's overtime thriller, emphasizing disciplined ground control, sustained third-down conversions, and conservative clock management.</p><p>Local transit authorities added express shuttle buses from downtown parking garages to handle peak spectator arrivals, advising fans to arrive at least ninety minutes before kickoff for smooth security screening.</p><p>Broadcast partners scheduled extended postgame commentary featuring retired linemen, statistical breakdowns of red-zone efficiency, and updated bracket projections ahead of next weekend's semifinal matchups.</p></article><article><h2>Quantum Compiler Breakthrough Achieved</h2><p>Researchers unveiled a deterministic quantum compiler pass that reduces two-qubit gate counts by thirty percent on superconducting circuits without sacrificing fidelity.</p><p>The optimization framework models routing constraints algebraically, enabling reproducible compilation schedules across noisy intermediate-scale processors in under a second.</p><p>Independent benchmark suites confirmed lower error accumulation across chemistry simulations and variational optimization workloads compared with heuristic baseline compilers.</p></article><article><h2>Regional Weather Forecast</h2><p>Meteorologists forecast steady coastal breezes and scattered morning clouds across northern valley counties through Wednesday, followed by a broad high-pressure ridge bringing clear skies and mild afternoon temperatures.</p><p>Overnight lows are expected to dip near freezing in higher elevation orchards, prompting agricultural advisors to remind growers to monitor soil moisture readings and prepare frost protection fans before dawn.</p><p>Marine buoys offshore report calm swells and favorable visibility for commercial fishing fleets, though forecasters note that gusty westerly winds could return late Friday along exposed headland corridors.</p><p>Weekly precipitation totals remain slightly below seasonal averages across the basin, keeping reservoir levels stable while municipal water managers continue routine conservation messaging for suburban households.</p></article></main></body></html>"
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("deterministic quantum compiler pass")
+    assert plain.contains("Independent benchmark suites confirmed")
+    assert !plain.contains("Quarterfinal football playoff games")
+    assert !plain.contains("Meteorologists forecast steady coastal breezes")
+}
+
+test "v050_owl_carousel_cloned_slides_pruned_in_both_plain_and_markdown" {
+    let html: str = "<article><h1>City Transit Upgrade</h1><p>Main transit engineering article describing electric rail deployment across downtown corridors.</p><p>Second paragraph confirming station accessibility milestones.</p><div class=\"owl-carousel\"><div class=\"owl-stage\"><div class=\"owl-item cloned\"><p>Duplicated cloned carousel slide caption that must be pruned.</p></div></div></div></article>"
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("electric rail deployment")
+    assert !plain.contains("Duplicated cloned carousel slide caption")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("electric rail deployment")
+    assert !res.markdown.contains("Duplicated cloned carousel slide caption")
+}
+
+test "v050_gallery_caption_chrome_pruned_when_figures_disabled_and_kept_in_markdown" {
+    let html: str = "<article><h1>Arctic Expedition</h1><p>Scientists deployed autonomous ocean gliders beneath seasonal sea ice to measure warming currents.</p><p>Telemetry confirmed sustained deep-water inflow across two winter seasons.</p><div class=\"media__caption\"><p>Expedition vessel moored near research station (Photo credit: Agency).</p></div></article>"
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("autonomous ocean gliders")
+    assert !plain.contains("Expedition vessel moored")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("autonomous ocean gliders")
+    assert res.markdown.contains("Expedition vessel moored")
+}

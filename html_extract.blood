@@ -1909,7 +1909,7 @@ pub fn extract_plain_text_detailed(raw_html: str, opts: ExtractOptions) -> Plain
     let bytes_scanned: u64 = dom.bytes_scanned
     let nodes_allocated: u64 = dom.nodes.len()
 
-    let sel = select_main_content_with(dom, opts.include_comments)
+    let sel = select_main_content_opts(dom, opts.include_comments, !opts.include_figures)
     let root_idx: u64 = sel.0
     let keep: Vec<bool> = sel.1
 
@@ -1955,7 +1955,7 @@ pub fn extract_plain_text_detailed(raw_html: str, opts: ExtractOptions) -> Plain
             } else {
                 trunc_str.clone()
             }
-            let ns_sel = select_main_content_with(ns_dom, opts.include_comments)
+            let ns_sel = select_main_content_opts(ns_dom, opts.include_comments, !opts.include_figures)
             let ns_root_idx: u64 = ns_sel.0
             let ns_keep: Vec<bool> = ns_sel.1
 
@@ -2122,7 +2122,7 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
         i += 1
     }
 
-    let sel = select_main_content_with(dom, opts.include_comments)
+    let sel = select_main_content_opts(dom, opts.include_comments, !opts.include_figures)
     let root_idx: u64 = sel.0
     let keep: Vec<bool> = sel.1
 
@@ -2141,7 +2141,7 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
         let ns_html: str = extract_safe_noscript_html(raw_html, opts.max_input_bytes)
         if !ns_html.is_empty() {
             let ns_dom: HtmlDom = parse_html_dom_with(ns_html, opts.max_input_bytes, opts.max_nodes)
-            let ns_sel = select_main_content_with(ns_dom, opts.include_comments)
+            let ns_sel = select_main_content_opts(ns_dom, opts.include_comments, !opts.include_figures)
             let ns_root_idx: u64 = ns_sel.0
             let ns_keep: Vec<bool> = ns_sel.1
 

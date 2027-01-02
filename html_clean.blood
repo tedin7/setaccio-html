@@ -4269,6 +4269,133 @@ priv fn run_pass1_mark_and_prune(
     (raw_body_chars, has_any_fizz_template)
 }
 
+/// True when a whitespace-delimited `class` value contains `tok_lower` (ASCII case-insensitive).
+priv fn class_has_token_ci(cls: str, tok_lower: str) -> bool {
+    let n: u64 = cls.len()
+    let tn: u64 = tok_lower.len()
+    if n < tn {
+        return false
+    }
+    let i: u64 = 0
+    while i < n {
+        while i < n && is_ascii_ws(cls.byte(i)) {
+            i += 1
+        }
+        let st: u64 = i
+        while i < n && !is_ascii_ws(cls.byte(i)) {
+            i += 1
+        }
+        if i - st == tn && eq_ascii_ci(cls[st..i], tok_lower) {
+            return true
+        }
+    }
+    false
+}
+
+/// True when `idx` is a cloned carousel slide (e.g. `.owl-item.cloned` or `.cloned` inside
+/// `.owl-carousel` / `.owl-stage` within 6 ancestors).
+priv fn is_cloned_carousel_item(dom: HtmlDom, idx: u64) -> bool {
+    let n: u64 = dom.nodes.len()
+    if idx >= n {
+        return false
+    }
+    let nd: HtmlNode = dom.nodes[idx]
+    if nd.kind != .Element || nd.attr_len == 0u16 {
+        return false
+    }
+    let cls: str = ""
+    let has_cls: bool = false
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        if dom.attrs_pool[ai].name == "class" {
+            cls = dom.attrs_pool[ai].value
+            has_cls = true
+            break
+        }
+        ai += 1
+    }
+    if !has_cls || cls.len() < 6 || (!cls.contains("cloned") && !cls.contains("Cloned")) {
+        return false
+    }
+    if !class_has_token_ci(cls, "cloned") {
+        return false
+    }
+    if class_has_token_ci(cls, "owl-item") {
+        return true
+    }
+    let anc: u64 = nd.parent.to_u64()
+    let hops: u64 = 0
+    while hops < 6 && anc < idx && anc < n {
+        let a_nd: HtmlNode = dom.nodes[anc]
+        if a_nd.kind == .Element && a_nd.attr_len > 0u16 {
+            let aa_st: u64 = a_nd.attr_start.to_u64()
+            let aa_en: u64 = aa_st + a_nd.attr_len.to_u64()
+            let aai: u64 = aa_st
+            while aai < aa_en && aai < dom.attrs_pool.len() {
+                if dom.attrs_pool[aai].name == "class" {
+                    let acls: str = dom.attrs_pool[aai].value
+                    if acls.len() >= 9 && (acls.contains("owl") || acls.contains("Owl"))
+                        && (class_has_token_ci(acls, "owl-carousel")
+                            || class_has_token_ci(acls, "owl-stage"))
+                    {
+                        return true
+                    }
+                    break
+                }
+                aai += 1
+            }
+        }
+        if anc == 0 {
+            break
+        }
+        let next_anc: u64 = a_nd.parent.to_u64()
+        if next_anc >= anc {
+            break
+        }
+        anc = next_anc
+        hops += 1
+    }
+    false
+}
+
+/// Detect gallery caption/container chrome cues when `skip_figures == true`.
+/// Returns `0u8` (none), `1u8` (caption), or `2u8` (gallery container).
+priv fn gallery_chrome_kind(dom: HtmlDom, nd: HtmlNode) -> u8 {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
+        return 0u8
+    }
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" {
+            let val: str = dom.attrs_pool[ai].value
+            if val.len() >= 11
+                && (val.contains("gallery") || val.contains("Gallery")
+                    || val.contains("caption") || val.contains("Caption"))
+            {
+                let low: str = ascii_lower(val)
+                if low.contains("gallery-caption")
+                    || low.contains("gallery_caption")
+                    || low.contains("postpicturecaption")
+                    || low.contains("media__caption")
+                    || low.contains("media-caption")
+                {
+                    return 1u8
+                }
+                if low.contains("el__gallery") {
+                    return 2u8
+                }
+            }
+        }
+        ai += 1
+    }
+    0u8
+}
+
 /// Pass 2 + Pass 2b: Single bottom-up O(N) DP pass (child_idx > parent_idx invariant)
 /// with citation-anchor exclusion, `F_REF_LIST` propagation, structural/density pruning,
 /// Bloom 3-shingle novelty guard, and top-down keep=false cascade.
@@ -4277,6 +4404,7 @@ priv fn run_pass2_bottom_up(
     raw_body_chars: u64,
     has_any_fizz_template: bool,
     include_comments: bool,
+    skip_figures: bool,
     mut stats: Vec<NodeStats>,
     mut flags: Vec<u16>,
     mut keep: Vec<bool>,
@@ -4892,6 +5020,26 @@ priv fn run_pass2_bottom_up(
             should_prune = true
         }
 
+        // Unconditional cloned carousel item pruning (e.g. `.owl-item.cloned`)
+        if !should_prune
+            && (tag == "div" || tag == "li" || tag == "section" || tag == "figure" || tag == "article")
+            && h1c == 0u16 && tc > 0u32 && tc64 * 100 < raw_body_chars * 50
+            && !is_article_body_attr(dom, nd)
+            && is_cloned_carousel_item(dom, i2)
+        {
+            should_prune = true
+        }
+
+        // Gallery caption chrome pruning only when `skip_figures == true`
+        if skip_figures && !protect_semantic && !should_prune
+            && h1c == 0u16 && tblc == 0u16 && codec == 0u16
+            && tc > 0u32 && nd.attr_len > 0u16
+        {
+            if gallery_chrome_kind(dom, nd) == 1u8 && pc <= 2u16 && tc < 600u32 {
+                should_prune = true
+            }
+        }
+
         if should_prune {
             keep[i2] = false
             any_pruned_p2 = true
@@ -5109,6 +5257,716 @@ priv fn has_direct_kept_comment_box(dom: HtmlDom, flags: [u16], keep: [bool], id
     false
 }
 
+/// True when a non-`<article>` element carries an article-body `class`/`id` cue.
+priv fn is_article_body_cue_non_article(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.kind != .Element || nd.text == "article" || nd.attr_len == 0u16 {
+        return false
+    }
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" {
+            if str_has_article_body_cue(dom.attrs_pool[ai].value) {
+                return true
+            }
+        }
+        ai += 1
+    }
+    false
+}
+
+priv fn is_same_or_ancestor(dom: HtmlDom, cand: u64, target: u64) -> bool {
+    let n: u64 = dom.nodes.len()
+    let cur: u64 = target
+    let hops: u64 = 0
+    while cur < n && hops < 12 {
+        if cur == cand {
+            return true
+        }
+        if cur == 0 || cur < cand {
+            return false
+        }
+        let nxt: u64 = dom.nodes[cur].parent.to_u64()
+        if nxt >= cur {
+            return false
+        }
+        cur = nxt
+        hops += 1
+    }
+    false
+}
+
+priv fn is_split_body_sibling_node(dom: HtmlDom, nd: HtmlNode, st: NodeStats) -> bool {
+    let tc: u32 = st.total_chars
+    let lc: u32 = st.link_chars
+    if tc <= lc {
+        return false
+    }
+    let non_link: u32 = tc - lc
+    let tc64: u64 = tc.to_u64()
+    let lc64: u64 = lc.to_u64()
+    if is_article_body_cue_non_article(dom, nd) {
+        return non_link >= 150u32 && lc64 * 100 < tc64 * 35
+    }
+    st.p_count >= 1u16
+        && non_link >= 250u32
+        && lc64 * 100 < tc64 * 30
+        && node_boilerplate_attr_level(dom, nd) == 0
+}
+
+/// Detect split article-body siblings under `anc_idx` (direct + 1-hop plain `div`/`section`).
+/// Returns `false` immediately if `anc_idx` contains `>= 2` kept `<article>` nodes (`>= 120` chars).
+priv fn has_split_body_sibling(
+    dom: HtmlDom,
+    keep: [bool],
+    stats: [NodeStats],
+    node_idx: u64,
+    anc_idx: u64,
+) -> bool {
+    let n: u64 = dom.nodes.len()
+    let art_count: u64 = 0
+    let c0: u64 = dom.nodes[anc_idx].first_child.to_u64()
+    while c0 != 0 && c0 < n {
+        if c0 > anc_idx && keep[c0] {
+            let c0_nd: HtmlNode = dom.nodes[c0]
+            if c0_nd.kind == .Element {
+                if c0_nd.text == "article" {
+                    if stats[c0].total_chars >= 120u32 {
+                        art_count += 1
+                        if art_count >= 2 {
+                            return false
+                        }
+                    }
+                } else if c0_nd.text == "div" || c0_nd.text == "section" {
+                    let g0: u64 = c0_nd.first_child.to_u64()
+                    while g0 != 0 && g0 < n {
+                        if g0 > c0 && keep[g0] {
+                            let g0_nd: HtmlNode = dom.nodes[g0]
+                            if g0_nd.kind == .Element
+                                && g0_nd.text == "article"
+                                && stats[g0].total_chars >= 120u32
+                            {
+                                art_count += 1
+                                if art_count >= 2 {
+                                    return false
+                                }
+                            }
+                        }
+                        g0 = dom.nodes[g0].next_sibling.to_u64()
+                    }
+                }
+            }
+        }
+        c0 = dom.nodes[c0].next_sibling.to_u64()
+    }
+
+    let c: u64 = dom.nodes[anc_idx].first_child.to_u64()
+    while c != 0 && c < n {
+        if c > anc_idx && keep[c] {
+            let c_nd: HtmlNode = dom.nodes[c]
+            if c_nd.kind == .Element {
+                if is_same_or_ancestor(dom, c, node_idx) {
+                    if c != node_idx && (c_nd.text == "div" || c_nd.text == "section") {
+                        let gc_a: u64 = c_nd.first_child.to_u64()
+                        while gc_a != 0 && gc_a < n {
+                            if gc_a > c && keep[gc_a] {
+                                let g_nd: HtmlNode = dom.nodes[gc_a]
+                                if g_nd.kind == .Element
+                                    && !is_same_or_ancestor(dom, gc_a, node_idx)
+                                    && is_split_body_sibling_node(dom, g_nd, stats[gc_a])
+                                {
+                                    return true
+                                }
+                            }
+                            gc_a = dom.nodes[gc_a].next_sibling.to_u64()
+                        }
+                    }
+                } else if is_split_body_sibling_node(dom, c_nd, stats[c]) {
+                    return true
+                } else if c_nd.text == "div" || c_nd.text == "section" {
+                    let gc: u64 = c_nd.first_child.to_u64()
+                    while gc != 0 && gc < n {
+                        if gc > c && keep[gc] {
+                            let g_nd: HtmlNode = dom.nodes[gc]
+                            if g_nd.kind == .Element
+                                && is_split_body_sibling_node(dom, g_nd, stats[gc])
+                            {
+                                return true
+                            }
+                        }
+                        gc = dom.nodes[gc].next_sibling.to_u64()
+                    }
+                }
+            }
+        }
+        c = dom.nodes[c].next_sibling.to_u64()
+    }
+    false
+}
+
+/// Count kept direct/1-hop non-`<article>` children matching `is_article_body_cue_non_article`
+/// with `non_link >= 150` (capped at 2).
+priv fn count_split_body_cue_children(
+    dom: HtmlDom,
+    keep: [bool],
+    stats: [NodeStats],
+    parent_idx: u64,
+) -> u64 {
+    let n: u64 = dom.nodes.len()
+    let count: u64 = 0
+    let c: u64 = dom.nodes[parent_idx].first_child.to_u64()
+    while c != 0 && c < n && count < 2 {
+        if c > parent_idx && keep[c] {
+            let c_nd: HtmlNode = dom.nodes[c]
+            if c_nd.kind == .Element && c_nd.text != "article" {
+                let c_st: NodeStats = stats[c]
+                let non_link: u32 = if c_st.total_chars > c_st.link_chars {
+                    c_st.total_chars - c_st.link_chars
+                } else {
+                    0u32
+                }
+                if is_article_body_cue_non_article(dom, c_nd) && non_link >= 150u32 {
+                    count += 1
+                } else if c_nd.text == "div" || c_nd.text == "section" {
+                    let gc: u64 = c_nd.first_child.to_u64()
+                    while gc != 0 && gc < n && count < 2 {
+                        if gc > c && keep[gc] {
+                            let g_nd: HtmlNode = dom.nodes[gc]
+                            if g_nd.kind == .Element && g_nd.text != "article" {
+                                let g_st: NodeStats = stats[gc]
+                                let g_non_link: u32 = if g_st.total_chars > g_st.link_chars {
+                                    g_st.total_chars - g_st.link_chars
+                                } else {
+                                    0u32
+                                }
+                                if is_article_body_cue_non_article(dom, g_nd) && g_non_link >= 150u32 {
+                                    count += 1
+                                }
+                            }
+                        }
+                        gc = dom.nodes[gc].next_sibling.to_u64()
+                    }
+                }
+            }
+        }
+        c = dom.nodes[c].next_sibling.to_u64()
+    }
+    count
+}
+
+/// True when `idx` is an independent surviving `<article>` or `[itemprop=articleBody]` candidate.
+priv fn is_independent_sem_cand(
+    dom: HtmlDom,
+    flags: [u16],
+    keep: [bool],
+    stats: [NodeStats],
+    include_comments: bool,
+    idx: u64,
+) -> bool {
+    let n: u64 = dom.nodes.len()
+    if idx >= n || !keep[idx] {
+        return false
+    }
+    let nd: HtmlNode = dom.nodes[idx]
+    if nd.kind != .Element || stats[idx].total_chars < 120u32 {
+        return false
+    }
+    if include_comments && (flags[idx] & F_COMMENT_BOX) != 0u16 {
+        return false
+    }
+    if node_boilerplate_attr_level(dom, nd) != 0 {
+        return false
+    }
+    let p: u64 = nd.parent.to_u64()
+    if nd.text == "article" {
+        return idx == 0 || (p < n && (flags[p] & F_IN_ARTICLE) == 0u16)
+    }
+    if is_article_body_attr(dom, nd) && (flags[idx] & F_IN_ARTICLE) == 0u16 {
+        let a: u64 = p
+        let hops: u64 = 0
+        while hops < 8 && a < idx && a < n {
+            if is_article_body_attr(dom, dom.nodes[a]) {
+                return false
+            }
+            if a == 0 {
+                break
+            }
+            let na: u64 = dom.nodes[a].parent.to_u64()
+            if na >= a {
+                break
+            }
+            a = na
+            hops += 1
+        }
+        return true
+    }
+    false
+}
+
+/// True when `anc_idx` contains `>= 2` independent semantic article candidates.
+priv fn anc_has_multi_sem_cands(
+    dom: HtmlDom,
+    flags: [u16],
+    keep: [bool],
+    stats: [NodeStats],
+    include_comments: bool,
+    anc_idx: u64,
+) -> bool {
+    let n: u64 = dom.nodes.len()
+    let stack: Vec<u64> = []
+    let count: u64 = 0
+    let visited: u64 = 0
+    let ch: u64 = dom.nodes[anc_idx].first_child.to_u64()
+    while ch != 0 && ch < n {
+        if ch > anc_idx && keep[ch] && dom.nodes[ch].kind == .Element && stats[ch].total_chars >= 120u32 {
+            stack.push(ch)
+        }
+        ch = dom.nodes[ch].next_sibling.to_u64()
+    }
+    while stack.len() > 0 && visited < 512 {
+        let x: u64 = stack.pop() catch { NotFound => break }
+        if x >= n || !keep[x] {
+            continue
+        }
+        visited += 1
+        if is_independent_sem_cand(dom, flags, keep, stats, include_comments, x) {
+            count += 1
+            if count >= 2 {
+                return true
+            }
+            continue
+        }
+        let xnd: HtmlNode = dom.nodes[x]
+        if xnd.kind == .Element {
+            let xc: u64 = xnd.first_child.to_u64()
+            while xc != 0 && xc < n {
+                if xc > x && keep[xc] && dom.nodes[xc].kind == .Element && stats[xc].total_chars >= 120u32 {
+                    stack.push(xc)
+                }
+                xc = dom.nodes[xc].next_sibling.to_u64()
+            }
+        }
+    }
+    false
+}
+
+priv fn contains_str(xs: [str], target: str) -> bool {
+    let i: u64 = 0
+    while i < xs.len() {
+        if xs[i] == target {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn is_title_word_byte(b: u8) -> bool {
+    is_ascii_alpha(b) || is_ascii_digit(b) || b >= 0x80u8
+}
+
+priv fn is_title_stopword(tok: str) -> bool {
+    let tl: u64 = tok.len()
+    if tl == 3 {
+        return tok == "the" || tok == "and" || tok == "for" || tok == "are"
+            || tok == "was" || tok == "has" || tok == "not" || tok == "but"
+            || tok == "you" || tok == "all" || tok == "new" || tok == "how"
+            || tok == "why" || tok == "who" || tok == "com" || tok == "www"
+    }
+    if tl == 4 {
+        return tok == "with" || tok == "from" || tok == "that" || tok == "this"
+            || tok == "were" || tok == "have" || tok == "your" || tok == "what"
+            || tok == "when" || tok == "more" || tok == "news" || tok == "http"
+            || tok == "html"
+    }
+    if tl == 5 {
+        return tok == "https"
+    }
+    false
+}
+
+/// Extract `<title>` text unmasked (bounded 256 B), falling back to `<meta property="og:title">`.
+priv fn extract_page_title_raw(dom: HtmlDom) -> str {
+    let n: u64 = dom.nodes.len()
+    let scan_lim: u64 = if n < 2048 { n } else { 2048 }
+    let og_title: str = ""
+    let i: u64 = 0
+    while i < scan_lim {
+        let nd: HtmlNode = dom.nodes[i]
+        if nd.kind == .Element {
+            if nd.text == "title" {
+                let buf = std.bytes.Bytes.with_capacity(256)
+                let stack: Vec<u64> = []
+                let tmp_ch: Vec<u64> = []
+                let visited: u64 = 0
+                stack.push(i)
+                while stack.len() > 0 && buf.len() < 256 && visited < 64 {
+                    let x: u64 = stack.pop() catch { NotFound => break }
+                    if x >= n {
+                        continue
+                    }
+                    visited += 1
+                    let xnd: HtmlNode = dom.nodes[x]
+                    if xnd.kind == .Text {
+                        if !xnd.text.is_empty() {
+                            let rem: u64 = 256 - buf.len()
+                            if xnd.text.len() <= rem {
+                                buf.push_str(xnd.text)
+                            } else {
+                                let cut: u64 = rem
+                                while cut > 0 && (xnd.text.byte(cut) & 0xC0u8) == 0x80u8 {
+                                    cut -= 1
+                                }
+                                if cut > 0 {
+                                    let bs: [u8] = xnd.text
+                                    buf.push_bytes(bs[0..cut])
+                                }
+                                break
+                            }
+                        }
+                    } else if xnd.kind == .Element {
+                        tmp_ch.clear()
+                        let c: u64 = xnd.first_child.to_u64()
+                        while c != 0 && c < n && tmp_ch.len() < 64 {
+                            tmp_ch.push(c)
+                            c = dom.nodes[c].next_sibling.to_u64()
+                        }
+                        let tk: u64 = tmp_ch.len()
+                        while tk > 0 {
+                            tk -= 1
+                            stack.push(tmp_ch[tk])
+                        }
+                    }
+                }
+                let raw_t: str = bytes_to_str_safe(buf)
+                let trim_t: str = raw_t.trim()
+                if !trim_t.is_empty() {
+                    return trim_t.clone()
+                }
+            } else if og_title.is_empty() && nd.text == "meta" && nd.attr_len >= 2u16 {
+                let is_og: bool = false
+                let content_val: str = ""
+                let a_st: u64 = nd.attr_start.to_u64()
+                let a_en: u64 = a_st + nd.attr_len.to_u64()
+                let ai: u64 = a_st
+                while ai < a_en && ai < dom.attrs_pool.len() {
+                    let an: str = dom.attrs_pool[ai].name
+                    if an == "property" {
+                        if eq_strip_ws_lower(dom.attrs_pool[ai].value, "og:title") {
+                            is_og = true
+                        }
+                    } else if an == "content" {
+                        content_val = dom.attrs_pool[ai].value
+                    }
+                    ai += 1
+                }
+                if is_og && !content_val.is_empty() {
+                    let ct: str = content_val.trim()
+                    if !ct.is_empty() {
+                        if ct.len() <= 256 {
+                            og_title = ct.clone()
+                        } else {
+                            let end: u64 = 256
+                            while end > 0 && (ct.byte(end) & 0xC0u8) == 0x80u8 {
+                                end -= 1
+                            }
+                            og_title = ct[0..end].clone()
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    og_title
+}
+
+priv fn match_title_sep_len(s: str, pos: u64) -> u64 {
+    let n: u64 = s.len()
+    if pos + 3 <= n && s.byte(pos) == ' ' && s.byte(pos + 2) == ' ' {
+        let mid: u8 = s.byte(pos + 1)
+        if mid == '|' || mid == '-' {
+            return 3
+        }
+    }
+    if pos + 4 <= n && s.byte(pos) == ' ' && s.byte(pos + 3) == ' ' {
+        let b1: u8 = s.byte(pos + 1)
+        let b2: u8 = s.byte(pos + 2)
+        if (b1 == ':' && b2 == ':') || (b1 == 0xC2u8 && b2 == 0xB7u8) {
+            return 4
+        }
+    }
+    if pos + 5 <= n
+        && s.byte(pos) == ' '
+        && s.byte(pos + 1) == 0xE2u8
+        && s.byte(pos + 2) == 0x80u8
+        && (s.byte(pos + 3) == 0x94u8 || s.byte(pos + 3) == 0x93u8)
+        && s.byte(pos + 4) == ' '
+    {
+        return 5
+    }
+    0
+}
+
+priv fn tokenize_title_longest_segment(raw: str) -> Vec<str> {
+    let n: u64 = raw.len()
+    let best_st: u64 = 0
+    let best_en: u64 = 0
+    let seg_st: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let sep: u64 = match_title_sep_len(raw, i)
+        if sep > 0 {
+            let trimmed: str = raw[seg_st..i].trim()
+            if trimmed.len() > best_en - best_st {
+                best_st = seg_st
+                best_en = i
+            }
+            i += sep
+            seg_st = i
+        } else {
+            i += 1
+        }
+    }
+    if seg_st < n {
+        let trimmed: str = raw[seg_st..n].trim()
+        if trimmed.len() > best_en - best_st {
+            best_st = seg_st
+            best_en = n
+        }
+    }
+    let seg: str = raw[best_st..best_en].trim()
+    let tokens: Vec<str> = []
+    let sn: u64 = seg.len()
+    let p: u64 = 0
+    while p < sn && tokens.len() < 24 {
+        while p < sn && !is_title_word_byte(seg.byte(p)) {
+            p += 1
+        }
+        let wst: u64 = p
+        while p < sn && is_title_word_byte(seg.byte(p)) {
+            p += 1
+        }
+        let wl: u64 = p - wst
+        if wl >= 3 {
+            let tbuf = std.bytes.Bytes.with_capacity(wl)
+            let k: u64 = wst
+            while k < p {
+                tbuf.push_byte(to_lower_ascii(seg.byte(k)))
+                k += 1
+            }
+            let tok: str = bytes_to_str_safe(tbuf)
+            if !is_title_stopword(tok) && !contains_str(tokens, tok) {
+                tokens.push(move tok)
+            }
+        }
+    }
+    tokens
+}
+
+/// Extract lowercased text from the first 2 surviving headings (`h1`..`h4`) under `cand_idx`.
+priv fn extract_candidate_headings_lower(
+    dom: HtmlDom,
+    flags: [u16],
+    keep: [bool],
+    cand_idx: u64,
+) -> str {
+    let n: u64 = dom.nodes.len()
+    let buf = std.bytes.Bytes.with_capacity(256)
+    let stack: Vec<u64> = []
+    let tmp_ch: Vec<u64> = []
+    let visited: u64 = 0
+    let headings_seen: u64 = 0
+    stack.push(cand_idx)
+    while stack.len() > 0 && visited < 128 && headings_seen < 2 && buf.len() < 512 {
+        let x: u64 = stack.pop() catch { NotFound => break }
+        if x >= n || !keep[x] || (flags[x] & F_RAW_SKIP) != 0u16 {
+            continue
+        }
+        visited += 1
+        let xnd: HtmlNode = dom.nodes[x]
+        if xnd.kind != .Element {
+            continue
+        }
+        let xt: str = xnd.text
+        if xt == "h1" || xt == "h2" || xt == "h3" || xt == "h4" {
+            headings_seen += 1
+            let hstack: Vec<u64> = []
+            let htmp: Vec<u64> = []
+            let hvis: u64 = 0
+            hstack.push(x)
+            while hstack.len() > 0 && hvis < 64 && buf.len() < 512 {
+                let hx: u64 = hstack.pop() catch { NotFound => break }
+                if hx >= n || !keep[hx] || (flags[hx] & F_RAW_SKIP) != 0u16 {
+                    continue
+                }
+                hvis += 1
+                let hnd: HtmlNode = dom.nodes[hx]
+                if hnd.kind == .Text {
+                    if !hnd.text.is_empty() {
+                        buf.push_str(hnd.text)
+                        buf.push_byte(' ')
+                    }
+                } else if hnd.kind == .Element {
+                    htmp.clear()
+                    let hc: u64 = hnd.first_child.to_u64()
+                    while hc != 0 && hc < n && htmp.len() < 64 {
+                        if hc > hx && keep[hc] {
+                            htmp.push(hc)
+                        }
+                        hc = dom.nodes[hc].next_sibling.to_u64()
+                    }
+                    let tk: u64 = htmp.len()
+                    while tk > 0 {
+                        tk -= 1
+                        hstack.push(htmp[tk])
+                    }
+                }
+            }
+            continue
+        }
+        tmp_ch.clear()
+        let c: u64 = xnd.first_child.to_u64()
+        while c != 0 && c < n && tmp_ch.len() < 64 {
+            if c > x && keep[c] && dom.nodes[c].kind == .Element {
+                tmp_ch.push(c)
+            }
+            c = dom.nodes[c].next_sibling.to_u64()
+        }
+        let tk: u64 = tmp_ch.len()
+        while tk > 0 {
+            tk -= 1
+            stack.push(tmp_ch[tk])
+        }
+    }
+    ascii_lower(bytes_to_str_safe(buf))
+}
+
+priv fn count_title_token_matches(tokens: [str], hay_low: str) -> u64 {
+    let tn: u64 = tokens.len()
+    let matched: Vec<bool> = Vec.filled(tn, false)
+    let count: u64 = 0
+    let hn: u64 = hay_low.len()
+    let i: u64 = 0
+    while i < hn && count < tn {
+        while i < hn && !is_title_word_byte(hay_low.byte(i)) {
+            i += 1
+        }
+        let st: u64 = i
+        while i < hn && is_title_word_byte(hay_low.byte(i)) {
+            i += 1
+        }
+        if i - st >= 3 {
+            let w: str = hay_low[st..i]
+            let j: u64 = 0
+            while j < tn {
+                if !matched[j] && tokens[j] == w {
+                    matched[j] = true
+                    count += 1
+                    break
+                }
+                j += 1
+            }
+        }
+    }
+    count
+}
+
+/// Disambiguate multiple independent `<article>` / `[itemprop=articleBody]` candidates
+/// against the document `<title>` (or `og:title` fallback).
+priv fn disambiguate_multi_articles(
+    dom: HtmlDom,
+    flags: [u16],
+    keep: [bool],
+    stats: [NodeStats],
+    sem_cands: [u64],
+    sem_cand_scores: [f64],
+    sem_cand_raw_scores: [f64],
+    cur: u64,
+    cur_raw_score: f64,
+) -> (u64, f64, bool) {
+    let num_cands: u64 = sem_cands.len()
+    if num_cands < 2 {
+        return (cur, cur_raw_score, false)
+    }
+    let title_raw: str = extract_page_title_raw(dom)
+    if title_raw.is_empty() {
+        return (cur, cur_raw_score, false)
+    }
+    let tokens: Vec<str> = tokenize_title_longest_segment(title_raw)
+    let num_tokens: u64 = tokens.len()
+    if num_tokens < 2 {
+        return (cur, cur_raw_score, false)
+    }
+
+    let w_cand: u64 = 0
+    let w_matched: u64 = 0
+    let w_sc: f64 = -1.0
+    let w_raw_sc: f64 = 0.0
+    let r_cand: u64 = 0
+    let r_matched: u64 = 0
+    let r_sc: f64 = -1.0
+    let r_raw_sc: f64 = 0.0
+
+    let ci: u64 = 0
+    while ci < num_cands {
+        let cand: u64 = sem_cands[ci]
+        let c_sc: f64 = sem_cand_scores[ci]
+        let c_raw: f64 = sem_cand_raw_scores[ci]
+        let h_low: str = extract_candidate_headings_lower(dom, flags, keep, cand)
+        let m: u64 = if h_low.is_empty() {
+            0
+        } else {
+            count_title_token_matches(tokens, h_low)
+        }
+        if ci == 0 || m > w_matched || (m == w_matched && c_sc > w_sc) {
+            if ci > 0 {
+                r_cand = w_cand
+                r_matched = w_matched
+                r_sc = w_sc
+                r_raw_sc = w_raw_sc
+            }
+            w_cand = cand
+            w_matched = m
+            w_sc = c_sc
+            w_raw_sc = c_raw
+        } else if ci == 1 || m > r_matched || (m == r_matched && c_sc > r_sc) {
+            r_cand = cand
+            r_matched = m
+            r_sc = c_sc
+            r_raw_sc = c_raw
+        }
+        ci += 1
+    }
+
+    let w_ratio: u64 = (w_matched * 100) / num_tokens
+    let r_ratio: u64 = (r_matched * 100) / num_tokens
+    if w_matched < 2 || (w_ratio < 45 && w_matched < 4) {
+        return (cur, cur_raw_score, false)
+    }
+    let beats_runner: bool = w_matched > r_matched
+        || w_ratio >= r_ratio + 15
+        || w_sc > r_sc * 1.15
+    if !beats_runner {
+        return (cur, cur_raw_score, false)
+    }
+    if r_matched >= 2
+        && stats[r_cand].total_chars >= 800u32
+        && stats[w_cand].total_chars < 350u32
+        && w_matched <= r_matched + 1
+    {
+        w_cand = r_cand
+        w_raw_sc = r_raw_sc
+    }
+    let wst: NodeStats = stats[w_cand]
+    if wst.total_chars < 150u32 || (wst.p_count < 1u16 && wst.total_chars < 300u32) {
+        return (cur, cur_raw_score, false)
+    }
+    (w_cand, w_raw_sc, true)
+}
+
 /// Pass 3 + Pass 3b: Main-content root scoring, top-down descent into tightest container,
 /// and two-pointer `[head -> ... <- tail]` contiguous prose envelope trimmer.
 /// Returns `(best_root, surviving_chars)`.
@@ -5132,6 +5990,9 @@ priv fn run_pass3_select_and_trim(
     let has_body: bool = false
     let fallback_idx: u64 = 0
     let fallback_chars: u64 = 0
+    let sem_cands: Vec<u64> = []
+    let sem_cand_scores: Vec<f64> = []
+    let sem_cand_raw_scores: Vec<f64> = []
 
     let i3: u64 = 0
     while i3 < n {
@@ -5174,14 +6035,14 @@ priv fn run_pass3_select_and_trim(
                             && anc_nd.text != "body"
                             && (is_main_candidate_tag(anc_nd.text) || ((flags[anc_cur] & F_ART_OR_MAIN) != 0u16 && is_article_body_attr(dom, anc_nd)))
                             && anc_st.tag_count > st3.tag_count
-                            && tc * 100 < anc_st.total_chars.to_u64() * 70
                         {
+                            let anc_tc: u64 = anc_st.total_chars.to_u64()
                             let anc_dens: f64 = node_text_density(
-                                anc_st.total_chars.to_u64(),
+                                anc_tc,
                                 anc_st.link_chars.to_u64(),
                                 anc_st.tag_count.to_u64(),
                             )
-                            if anc_dens >= dens * 0.72 {
+                            if tc * 100 < anc_tc * 70 && anc_dens >= dens * 0.72 {
                                 let anc_is_article_wrap: bool = node_semantic_multiplier(dom, anc_nd) >= 1.65
                                 if !anc_is_article_wrap {
                                     let anc_prose_children: u64 = 0
@@ -5206,7 +6067,18 @@ priv fn run_pass3_select_and_trim(
                                     sem = 1.0
                                 }
                             }
-                            break
+                            if sem != 1.0
+                                && nd.text != "article"
+                                && tc * 100 < anc_tc * 90
+                                && anc_dens >= dens * 0.55
+                                && anc_dens >= 14.0
+                                && has_split_body_sibling(dom, keep, stats, i3, anc_cur)
+                            {
+                                sem = 1.0
+                            }
+                            if sem == 1.0 || anc_tc * 100 >= tc * 125 {
+                                break
+                            }
                         }
                         if anc_cur == 0 {
                             break
@@ -5247,6 +6119,15 @@ priv fn run_pass3_select_and_trim(
                         best_cmt_idx = i3
                     }
                 } else {
+                    if tc >= 120
+                        && sem_cands.len() < 128
+                        && (nd.text == "article" || (nd.attr_len > 0u16 && is_article_body_attr(dom, nd)))
+                        && is_independent_sem_cand(dom, flags, keep, stats, include_comments, i3)
+                    {
+                        sem_cands.push(i3)
+                        sem_cand_scores.push(sc)
+                        sem_cand_raw_scores.push(raw_sc)
+                    }
                     let better: bool = false
                     if sc > best_score {
                         better = true
@@ -5281,12 +6162,104 @@ priv fn run_pass3_select_and_trim(
             cur = fallback_idx
         }
     } else {
+        // Multi-<article> / multi-[itemprop=articleBody] <title> disambiguation (strictly gated)
+        let title_disambiguated: bool = false
+        if sem_cands.len() >= 2 {
+            let dis = disambiguate_multi_articles(
+                dom,
+                flags,
+                keep,
+                stats,
+                sem_cands,
+                sem_cand_scores,
+                sem_cand_raw_scores,
+                cur,
+                best_raw_score,
+            )
+            if dis.2 {
+                cur = dis.0
+                best_raw_score = dis.1
+                title_disambiguated = true
+            }
+        }
+
+        // O(depth) post-selection prose-ancestor guard (skipped when title disambiguation matched)
+        if !title_disambiguated && cur > 0 {
+            let anc: u64 = dom.nodes[cur].parent.to_u64()
+            let p_hops: u64 = 0
+            while p_hops < 6 && anc < cur && anc < n {
+                let anc_nd: HtmlNode = dom.nodes[anc]
+                if !keep[anc] || anc_nd.kind != .Element || anc_nd.text == "body" || anc_nd.text == "html" {
+                    break
+                }
+                if is_main_candidate_tag(anc_nd.text) {
+                    let cur_nd: HtmlNode = dom.nodes[cur]
+                    let cur_st: NodeStats = stats[cur]
+                    let anc_st: NodeStats = stats[anc]
+                    let cur_tc: u64 = cur_st.total_chars.to_u64()
+                    let cur_lc: u64 = cur_st.link_chars.to_u64()
+                    let cur_non_link: u64 = if cur_tc > cur_lc { cur_tc - cur_lc } else { 0 }
+                    let anc_tc: u64 = anc_st.total_chars.to_u64()
+                    let anc_lc: u64 = anc_st.link_chars.to_u64()
+                    let anc_non_link: u64 = if anc_tc > anc_lc { anc_tc - anc_lc } else { 0 }
+                    let anc_dens: f64 = node_text_density(anc_tc, anc_lc, anc_st.tag_count.to_u64())
+                    let anc_sem: f64 = node_semantic_multiplier(dom, anc_nd)
+                    let cur_small: bool = cur_st.p_count <= 4u16
+                        || (cur_st.table_count >= 1u16 && cur_st.p_count <= 2u16)
+                        || cur_non_link * 5 < anc_non_link
+                    let anc_big: bool = anc_st.p_count >= 20u16
+                        || (anc_sem >= 1.65 && anc_st.p_count >= 8u16)
+                    let rest_link_ok: bool = anc_tc > cur_tc
+                        && anc_lc >= cur_lc
+                        && (anc_lc - cur_lc) * 100 < (anc_tc - cur_tc) * 35
+                    if cur_small
+                        && anc_big
+                        && anc_st.p_count.to_u64() >= cur_st.p_count.to_u64() * 5
+                        && anc_non_link >= cur_non_link * 3
+                        && anc_non_link >= 1500
+                        && anc_dens >= 8.0
+                        && rest_link_ok
+                        && node_semantic_multiplier(dom, cur_nd) <= 1.0
+                        && node_boilerplate_attr_level(dom, anc_nd) == 0
+                        && !(include_comments && (flags[anc] & F_COMMENT_BOX) != 0u16)
+                        && !(sem_cands.len() >= 2
+                            && anc_has_multi_sem_cands(dom, flags, keep, stats, include_comments, anc))
+                    {
+                        cur = anc
+                        best_raw_score = node_prose_score(
+                            anc_tc,
+                            anc_lc,
+                            anc_st.p_count.to_u64(),
+                            anc_st.h1_count.to_u64(),
+                            anc_st.heading_count.to_u64(),
+                            anc_st.table_count.to_u64(),
+                            anc_st.code_count.to_u64(),
+                            anc_st.punct_count.to_u64(),
+                        )
+                    }
+                }
+                if anc == 0 {
+                    break
+                }
+                let next_anc: u64 = anc_nd.parent.to_u64()
+                if next_anc >= anc {
+                    break
+                }
+                anc = next_anc
+                p_hops += 1
+            }
+        }
+
         // Descend top-down into tightest child container retaining >= 92% of raw prose score,
         // or into a semantic articleBody / high-density inner article container.
         let cur_score: f64 = best_raw_score
         let steps: u64 = 0
         while steps < 512 {
             steps += 1
+            // Split-body lock: never descend into just one half of a split articleBody
+            if count_split_body_cue_children(dom, keep, stats, cur) >= 2 {
+                break
+            }
             let cnd: HtmlNode = dom.nodes[cur]
             let next_idx: u64 = cur
             let next_score: f64 = -1.0
@@ -5335,6 +6308,11 @@ priv fn run_pass3_select_and_trim(
                                 && ch_non_link * 100 >= cur_non_link * 80
                                 && ch_tbl == cur_tbl
                                 && ch_code == cur_code
+                            let keeps_prose_mass: bool = cur_p < 15
+                                || (ch_p * 100 >= cur_p * 30
+                                    && ch_non_link * 100 >= cur_non_link * 30
+                                    && ch_tbl == cur_tbl
+                                    && ch_code == cur_code)
                             let ch_sc: f64 = node_prose_score(
                                 ch_tc,
                                 ch_lc,
@@ -5348,13 +6326,17 @@ priv fn run_pass3_select_and_trim(
                             let ch_dens: f64 = node_text_density(ch_tc, ch_lc, ch_tags)
                             let same_rich: bool = ch_tbl == cur_tbl && ch_code == cur_code
                             let tight_ok: bool = (keeps_h1 || keeps_body)
+                                && keeps_prose_mass
                                 && ch_sc >= threshold
                                 && (ch_h1 > 0 || ch_dens >= cur_dens)
                             let article_body_ok: bool = is_article_body_attr(dom, ch_nd)
                                 && ch_non_link >= 200
                                 && ch_non_link * 100 >= cur_non_link * 60
                                 && same_rich
+                            let hd_keeps_prose: bool = cur_p < 15
+                                || (ch_p * 100 >= cur_p * 30 && ch_non_link * 100 >= cur_non_link * 30)
                             let hd_ok: bool = allow_hd_descent
+                                && hd_keeps_prose
                                 && ch_sc >= hd_threshold
                                 && ch_dens >= cur_dens * 1.6
                                 && ch_non_link >= 250
@@ -5580,9 +6562,14 @@ priv fn run_pass3_select_and_trim(
     (cur, surviving_chars)
 }
 
-/// Wave 1 O(N) DP boilerplate cleaner & main-content root selector with opt-in comment retention.
+/// Wave 1 O(N) DP boilerplate cleaner & main-content root selector with opt-in comment
+/// retention and gallery-caption pruning controls.
 /// Zero class-name crutches: generalizes to obfuscated Tailwind/CSS-in-JS DOMs.
-pub fn select_main_content_with(dom: HtmlDom, include_comments: bool) -> (u64, Vec<bool>) {
+priv fn select_main_content_opts(
+    dom: HtmlDom,
+    include_comments: bool,
+    skip_figures: bool,
+) -> (u64, Vec<bool>) {
     let n: u64 = dom.nodes.len()
     if n == 0 {
         return (0, [])
@@ -5597,7 +6584,14 @@ pub fn select_main_content_with(dom: HtmlDom, include_comments: bool) -> (u64, V
     let raw_body_chars: u64 = p1.0
     let has_any_fizz_template: bool = p1.1
     let cmp_pruned_chars: u64 = run_pass2_bottom_up(
-        dom, raw_body_chars, has_any_fizz_template, include_comments, mut stats, mut flags, mut keep,
+        dom,
+        raw_body_chars,
+        has_any_fizz_template,
+        include_comments,
+        skip_figures,
+        mut stats,
+        mut flags,
+        mut keep,
     )
     let p3 = run_pass3_select_and_trim(dom, flags, stats, include_comments, mut keep)
     let cur: u64 = p3.0
@@ -5613,6 +6607,12 @@ pub fn select_main_content_with(dom: HtmlDom, include_comments: bool) -> (u64, V
     }
 
     (cur, move keep)
+}
+
+/// Wave 1 O(N) DP boilerplate cleaner & main-content root selector with opt-in comment retention.
+/// Zero class-name crutches: generalizes to obfuscated Tailwind/CSS-in-JS DOMs.
+pub fn select_main_content_with(dom: HtmlDom, include_comments: bool) -> (u64, Vec<bool>) {
+    select_main_content_opts(dom, include_comments, false)
 }
 
 /// Wave 1 O(N) DP boilerplate cleaner & main-content root selector.

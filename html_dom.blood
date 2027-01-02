@@ -1125,35 +1125,16 @@ priv fn is_tag_start_at(bs: [u8], pos: u64, n: u64) -> bool {
     is_ascii_alpha(next) || next == '/' || next == '!' || next == '?'
 }
 
+priv const WIN1252_LUT: [u16; 32] = [
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+    0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+    0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178
+]
+
+@inline
 priv fn remap_win1252_cp(cp: u64) -> u64 {
-    if cp == 0x80 { 0x20AC }
-    else if cp == 0x82 { 0x201A }
-    else if cp == 0x83 { 0x0192 }
-    else if cp == 0x84 { 0x201E }
-    else if cp == 0x85 { 0x2026 }
-    else if cp == 0x86 { 0x2020 }
-    else if cp == 0x87 { 0x2021 }
-    else if cp == 0x88 { 0x02C6 }
-    else if cp == 0x89 { 0x2030 }
-    else if cp == 0x8A { 0x0160 }
-    else if cp == 0x8B { 0x2039 }
-    else if cp == 0x8C { 0x0152 }
-    else if cp == 0x8E { 0x017D }
-    else if cp == 0x91 { 0x2018 }
-    else if cp == 0x92 { 0x2019 }
-    else if cp == 0x93 { 0x201C }
-    else if cp == 0x94 { 0x201D }
-    else if cp == 0x95 { 0x2022 }
-    else if cp == 0x96 { 0x2013 }
-    else if cp == 0x97 { 0x2014 }
-    else if cp == 0x98 { 0x02DC }
-    else if cp == 0x99 { 0x2122 }
-    else if cp == 0x9A { 0x0161 }
-    else if cp == 0x9B { 0x203A }
-    else if cp == 0x9C { 0x0153 }
-    else if cp == 0x9E { 0x017E }
-    else if cp == 0x9F { 0x0178 }
-    else { cp }
+    if cp >= 0x80 && cp <= 0x9F { WIN1252_LUT[cp - 0x80].to_u64() } else { cp }
 }
 
 priv fn push_utf8_codepoint(mut out: std.bytes.Bytes, cp: u64) {
@@ -1205,196 +1186,90 @@ priv fn parse_hex_u64(s: str) -> Option<u64> {
     .Some(acc)
 }
 
+priv const ENT_PILOTS: [u8; 64] = [
+    0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 0, 0, 2,
+    0, 2, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 1, 0, 0,
+    0, 2, 3, 0, 0, 0, 0, 0, 2, 0, 3, 0, 0, 1, 2, 0,
+    1, 2, 0, 0, 10, 0, 0, 1, 0, 0, 1, 0, 3, 1, 6, 0
+]
+
+priv const ENT_DESC: [u16; 256] = [
+    0x0000, 0x0000, 0x2CA6, 0x0D86, 0x0000, 0x0000, 0x0000, 0x0000, 0x3685, 0x0000, 0x1104, 0x0000, 0x0000, 0x0000, 0x0000, 0x0585,
+    0x20E4, 0x0000, 0x0166, 0x0000, 0x1844, 0x0000, 0x0C44, 0x0000, 0x10A4, 0x0000, 0x38E6, 0x14C6, 0x1786, 0x0000, 0x13E6, 0x0000,
+    0x0000, 0x0000, 0x0E26, 0x0205, 0x0000, 0x3704, 0x00A6, 0x0000, 0x0000, 0x1D64, 0x2846, 0x0000, 0x2486, 0x38A3, 0x0000, 0x1586,
+    0x0000, 0x0000, 0x0000, 0x1BA2, 0x0000, 0x2DE4, 0x2505, 0x0000, 0x0000, 0x0000, 0x0000, 0x3BE6, 0x3345, 0x3D26, 0x0B44, 0x0000,
+    0x25A4, 0x0000, 0x2F04, 0x3105, 0x0000, 0x0000, 0x0000, 0x0000, 0x3DE5, 0x1166, 0x0000, 0x0000, 0x3CA4, 0x40E4, 0x1FE4, 0x0000,
+    0x0000, 0x3F42, 0x0000, 0x0CA5, 0x0000, 0x3765, 0x2364, 0x0000, 0x0000, 0x1F03, 0x0000, 0x0000, 0x0000, 0x0384, 0x37A5, 0x0000,
+    0x1006, 0x0000, 0x0604, 0x0663, 0x0000, 0x06E6, 0x0000, 0x0284, 0x0F84, 0x3E66, 0x2E46, 0x0000, 0x0000, 0x3085, 0x16A5, 0x0000,
+    0x2906, 0x06A2, 0x31A4, 0x2AE5, 0x0000, 0x0000, 0x2146, 0x3AA4, 0x1645, 0x0000, 0x0000, 0x3565, 0x0000, 0x3966, 0x0742, 0x1BE5,
+    0x0000, 0x0000, 0x0000, 0x2225, 0x21A4, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x1226, 0x3EE4, 0x22A6, 0x0000, 0x2B63, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x2764, 0x0D05, 0x0000, 0x29C5, 0x0505, 0x32E4, 0x3824, 0x0000, 0x02C6, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x1463, 0x0000, 0x0000, 0x1C65, 0x3505, 0x0AA6, 0x1925, 0x0000, 0x03E4, 0x3264, 0x23C6,
+    0x0000, 0x3F66, 0x0466, 0x0000, 0x0000, 0x0BA6, 0x1F45, 0x1D05, 0x33E5, 0x0000, 0x0000, 0x0000, 0x0000, 0x0965, 0x0000, 0x09A2,
+    0x0000, 0x0EE6, 0x0000, 0x0000, 0x0000, 0x0000, 0x0006, 0x19C6, 0x27C4, 0x4026, 0x26C5, 0x0000, 0x0000, 0x0000, 0x0000, 0x09E6,
+    0x08A6, 0x2D46, 0x0000, 0x0786, 0x2026, 0x1B44, 0x3B25, 0x2626, 0x0000, 0x1DC5, 0x0000, 0x0000, 0x3D03, 0x0000, 0x3444, 0x0000,
+    0x3004, 0x1725, 0x0000, 0x34A4, 0x2BA5, 0x3BA2, 0x12E6, 0x0000, 0x0000, 0x0000, 0x1A86, 0x1365, 0x31E5, 0x0000, 0x2C24, 0x18A4,
+    0x1E46, 0x0000, 0x0000, 0x3A24, 0x0000, 0x0000, 0x2A45, 0x2F85, 0x0825, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x35E6
+]
+
+priv const ENT_CP: [u16; 256] = [
+    0x0000, 0x0000, 0x00BF, 0x2026, 0x0000, 0x0000, 0x0000, 0x0000, 0x201C, 0x0000, 0x00AA, 0x0000, 0x0000, 0x0000, 0x0000, 0x00F4,
+    0x00E4, 0x0000, 0x00C0, 0x0000, 0x00D6, 0x0000, 0x0020, 0x0000, 0x20AC, 0x0000, 0x00B7, 0x00D3, 0x00EC, 0x0000, 0x00E3, 0x0000,
+    0x0000, 0x0000, 0x2030, 0x00EA, 0x0000, 0x00BA, 0x00E9, 0x0000, 0x0000, 0x2194, 0x00BC, 0x0000, 0x00A6, 0x2211, 0x0000, 0x00D2,
+    0x0000, 0x0000, 0x0000, 0x2264, 0x0000, 0x220F, 0x00E5, 0x0000, 0x0000, 0x0000, 0x0000, 0x00FA, 0x2122, 0x00E8, 0x0020, 0x0000,
+    0x2022, 0x0000, 0x00EF, 0x201A, 0x0000, 0x0000, 0x0000, 0x0000, 0x00FB, 0x00BD, 0x0000, 0x0000, 0x2191, 0x00FC, 0x0027, 0x0000,
+    0x0000, 0x03C0, 0x0000, 0x00A3, 0x0000, 0x00B5, 0x03B2, 0x0000, 0x0000, 0x0026, 0x0000, 0x0000, 0x0000, 0x00C4, 0x2717, 0x0000,
+    0x00CD, 0x0000, 0x00A9, 0x00A5, 0x0000, 0x2021, 0x0000, 0x00A2, 0x00EB, 0x00A4, 0x00F7, 0x0000, 0x0000, 0x2212, 0x03B3, 0x0000,
+    0x00BE, 0x2260, 0x00B6, 0x221E, 0x0000, 0x0000, 0x2039, 0x00B3, 0x03A9, 0x0000, 0x0000, 0x00EE, 0x0000, 0x00F5, 0x2265, 0x00E2,
+    0x0000, 0x0000, 0x0000, 0x201E, 0x0022, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x00CC, 0x0020, 0x00F3, 0x0000, 0x00AC, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x2193, 0x2013, 0x0000, 0x00A1, 0x00AB, 0x00A7, 0x00B9, 0x0000, 0x00F1, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x00B0, 0x0000, 0x0000, 0x2713, 0x221A, 0x00C9, 0x2033, 0x0000, 0x21D0, 0x00F6, 0x2248,
+    0x0000, 0x00ED, 0x00C7, 0x0000, 0x0000, 0x00B1, 0x2032, 0x03B1, 0x03C3, 0x0000, 0x0000, 0x0000, 0x0000, 0x0394, 0x0000, 0x003C,
+    0x0000, 0x00C8, 0x0000, 0x0000, 0x0000, 0x0000, 0x00C1, 0x00DA, 0x21D2, 0x00F9, 0x201D, 0x0000, 0x0000, 0x0000, 0x0000, 0x00E1,
+    0x00E0, 0x0020, 0x0000, 0x203A, 0x00F8, 0x00DC, 0x00DF, 0x2020, 0x0000, 0x2019, 0x0000, 0x0000, 0x00AE, 0x0000, 0x00AF, 0x0000,
+    0x21D4, 0x00E6, 0x0000, 0x2192, 0x00D7, 0x003E, 0x00D1, 0x0000, 0x0000, 0x0000, 0x00D9, 0x03B4, 0x00BB, 0x0000, 0x22C5, 0x2190,
+    0x00F2, 0x0000, 0x0000, 0x00B2, 0x0000, 0x0000, 0x2018, 0x2014, 0x03C9, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x00E7
+]
+
+priv const ENT_KEYS: [u8; 523] = b"AacuteacuteAgravecircentildeAumlArrCcedilaquocircopyeneDaggersaquomegagraveDeltaacuteEacutemsplusmnbspoundashellipermilEgraveumlIacuteurordfrac12IgraveNtildeltatildegOacuteOgraveOmegammaeligraveOumlarrPrimeUacuteUgraveUumleacircheckalpharrsquograveamprimeaposlashaumlsaquotbdquoacutebetapproxbrvbaringbulldaggerdquodarrArrfrac14frac34iexclsquoinfinotimesdotiquesthinsprodivideiumlmdashArrminusbquoparaquoumlsectradesigmacrarradicirccedildquordmicrossup1sumiddotildesup2sup3szligtuacuteuarregraveucircurrenspiacuteugraveuuml"
+
+@inline
+@overflow(wrap)
+priv fn ent_phf_slot(h: u64) -> u64 {
+    let p: u64 = ENT_PILOTS[h & 63].to_u64()
+    (((h >> 6) ^ (p * 0x517CC1B727220A95u64)) * 0x9E3779B97F4A7C15u64) >> 56
+}
+
+@overflow(wrap)
 priv fn decode_named_entity_cp(ent: str) -> Option<u64> {
-    if ent.is_empty() {
+    let tl: u64 = ent.len()
+    if tl < 2 || tl > 6 {
         return .None
     }
     let eb: [u8] = ent
-    let b0: u8 = eb[0]
-    if b0 == 'A' {
-        if ent == "Agrave" { .Some(0x00C0) }
-        else if ent == "Aacute" { .Some(0x00C1) }
-        else if ent == "Auml" { .Some(0x00C4) }
-        else { .None }
-    } else if b0 == 'C' {
-        if ent == "Ccedil" { .Some(0x00C7) } else { .None }
-    } else if b0 == 'D' {
-        if ent == "Dagger" { .Some(0x2021) }
-        else if ent == "Delta" { .Some(0x0394) }
-        else { .None }
-    } else if b0 == 'E' {
-        if ent == "Egrave" { .Some(0x00C8) }
-        else if ent == "Eacute" { .Some(0x00C9) }
-        else { .None }
-    } else if b0 == 'I' {
-        if ent == "Igrave" { .Some(0x00CC) }
-        else if ent == "Iacute" { .Some(0x00CD) }
-        else { .None }
-    } else if b0 == 'N' {
-        if ent == "Ntilde" { .Some(0x00D1) } else { .None }
-    } else if b0 == 'O' {
-        if ent == "Ograve" { .Some(0x00D2) }
-        else if ent == "Oacute" { .Some(0x00D3) }
-        else if ent == "Ouml" { .Some(0x00D6) }
-        else if ent == "Omega" { .Some(0x03A9) }
-        else { .None }
-    } else if b0 == 'P' {
-        if ent == "Prime" { .Some(0x2033) } else { .None }
-    } else if b0 == 'U' {
-        if ent == "Ugrave" { .Some(0x00D9) }
-        else if ent == "Uacute" { .Some(0x00DA) }
-        else if ent == "Uuml" { .Some(0x00DC) }
-        else { .None }
-    } else if b0 == 'a' {
-        if ent == "amp" { .Some(0x0026) }
-        else if ent == "apos" { .Some(0x0027) }
-        else if ent == "approx" { .Some(0x2248) }
-        else if ent == "alpha" { .Some(0x03B1) }
-        else if ent == "agrave" { .Some(0x00E0) }
-        else if ent == "aacute" { .Some(0x00E1) }
-        else if ent == "acirc" { .Some(0x00E2) }
-        else if ent == "atilde" { .Some(0x00E3) }
-        else if ent == "auml" { .Some(0x00E4) }
-        else if ent == "aring" { .Some(0x00E5) }
-        else if ent == "aelig" { .Some(0x00E6) }
-        else { .None }
-    } else if b0 == 'b' {
-        if ent == "bull" { .Some(0x2022) }
-        else if ent == "bdquo" { .Some(0x201E) }
-        else if ent == "brvbar" { .Some(0x00A6) }
-        else if ent == "beta" { .Some(0x03B2) }
-        else { .None }
-    } else if b0 == 'c' {
-        if ent == "copy" { .Some(0x00A9) }
-        else if ent == "cent" { .Some(0x00A2) }
-        else if ent == "curren" { .Some(0x00A4) }
-        else if ent == "check" { .Some(0x2713) }
-        else if ent == "cross" { .Some(0x2717) }
-        else if ent == "ccedil" { .Some(0x00E7) }
-        else { .None }
-    } else if b0 == 'd' {
-        if ent == "deg" { .Some(0x00B0) }
-        else if ent == "dagger" { .Some(0x2020) }
-        else if ent == "divide" { .Some(0x00F7) }
-        else if ent == "darr" { .Some(0x2193) }
-        else if ent == "delta" { .Some(0x03B4) }
-        else { .None }
-    } else if b0 == 'e' {
-        if ent == "euro" { .Some(0x20AC) }
-        else if ent == "ensp" || ent == "emsp" { .Some(0x0020) }
-        else if ent == "egrave" { .Some(0x00E8) }
-        else if ent == "eacute" { .Some(0x00E9) }
-        else if ent == "ecirc" { .Some(0x00EA) }
-        else if ent == "euml" { .Some(0x00EB) }
-        else { .None }
-    } else if b0 == 'f' {
-        if ent == "frac12" { .Some(0x00BD) }
-        else if ent == "frac14" { .Some(0x00BC) }
-        else if ent == "frac34" { .Some(0x00BE) }
-        else { .None }
-    } else if b0 == 'g' {
-        if ent == "gt" { .Some(0x003E) }
-        else if ent == "ge" { .Some(0x2265) }
-        else if ent == "gamma" { .Some(0x03B3) }
-        else { .None }
-    } else if b0 == 'h' {
-        if ent == "hellip" { .Some(0x2026) }
-        else if ent == "harr" { .Some(0x2194) }
-        else if ent == "hArr" { .Some(0x21D4) }
-        else { .None }
-    } else if b0 == 'i' {
-        if ent == "iexcl" { .Some(0x00A1) }
-        else if ent == "iquest" { .Some(0x00BF) }
-        else if ent == "infin" { .Some(0x221E) }
-        else if ent == "igrave" { .Some(0x00EC) }
-        else if ent == "iacute" { .Some(0x00ED) }
-        else if ent == "icirc" { .Some(0x00EE) }
-        else if ent == "iuml" { .Some(0x00EF) }
-        else { .None }
-    } else if b0 == 'l' {
-        if ent == "lt" { .Some(0x003C) }
-        else if ent == "lsquo" { .Some(0x2018) }
-        else if ent == "ldquo" { .Some(0x201C) }
-        else if ent == "larr" { .Some(0x2190) }
-        else if ent == "lArr" { .Some(0x21D0) }
-        else if ent == "laquo" { .Some(0x00AB) }
-        else if ent == "lsaquo" { .Some(0x2039) }
-        else if ent == "le" { .Some(0x2264) }
-        else { .None }
-    } else if b0 == 'm' {
-        if ent == "mdash" { .Some(0x2014) }
-        else if ent == "minus" { .Some(0x2212) }
-        else if ent == "middot" { .Some(0x00B7) }
-        else if ent == "macr" { .Some(0x00AF) }
-        else if ent == "micro" { .Some(0x00B5) }
-        else { .None }
-    } else if b0 == 'n' {
-        if ent == "nbsp" { .Some(0x0020) }
-        else if ent == "ndash" { .Some(0x2013) }
-        else if ent == "not" { .Some(0x00AC) }
-        else if ent == "ne" { .Some(0x2260) }
-        else if ent == "ntilde" { .Some(0x00F1) }
-        else { .None }
-    } else if b0 == 'o' {
-        if ent == "ordf" { .Some(0x00AA) }
-        else if ent == "ordm" { .Some(0x00BA) }
-        else if ent == "omega" { .Some(0x03C9) }
-        else if ent == "ograve" { .Some(0x00F2) }
-        else if ent == "oacute" { .Some(0x00F3) }
-        else if ent == "ocirc" { .Some(0x00F4) }
-        else if ent == "otilde" { .Some(0x00F5) }
-        else if ent == "ouml" { .Some(0x00F6) }
-        else if ent == "oslash" { .Some(0x00F8) }
-        else { .None }
-    } else if b0 == 'p' {
-        if ent == "pound" { .Some(0x00A3) }
-        else if ent == "para" { .Some(0x00B6) }
-        else if ent == "permil" { .Some(0x2030) }
-        else if ent == "prime" { .Some(0x2032) }
-        else if ent == "plusmn" { .Some(0x00B1) }
-        else if ent == "prod" { .Some(0x220F) }
-        else if ent == "pi" { .Some(0x03C0) }
-        else { .None }
-    } else if b0 == 'q' {
-        if ent == "quot" { .Some(0x0022) } else { .None }
-    } else if b0 == 'r' {
-        if ent == "rsquo" { .Some(0x2019) }
-        else if ent == "rdquo" { .Some(0x201D) }
-        else if ent == "reg" { .Some(0x00AE) }
-        else if ent == "rarr" { .Some(0x2192) }
-        else if ent == "rArr" { .Some(0x21D2) }
-        else if ent == "raquo" { .Some(0x00BB) }
-        else if ent == "rsaquo" { .Some(0x203A) }
-        else if ent == "radic" { .Some(0x221A) }
-        else { .None }
-    } else if b0 == 's' {
-        if ent == "sdot" { .Some(0x22C5) }
-        else if ent == "sbquo" { .Some(0x201A) }
-        else if ent == "sect" { .Some(0x00A7) }
-        else if ent == "sup1" { .Some(0x00B9) }
-        else if ent == "sup2" { .Some(0x00B2) }
-        else if ent == "sup3" { .Some(0x00B3) }
-        else if ent == "sum" { .Some(0x2211) }
-        else if ent == "sigma" { .Some(0x03C3) }
-        else if ent == "szlig" { .Some(0x00DF) }
-        else { .None }
-    } else if b0 == 't' {
-        if ent == "trade" { .Some(0x2122) }
-        else if ent == "times" { .Some(0x00D7) }
-        else if ent == "thinsp" { .Some(0x0020) }
-        else { .None }
-    } else if b0 == 'u' {
-        if ent == "uarr" { .Some(0x2191) }
-        else if ent == "ugrave" { .Some(0x00F9) }
-        else if ent == "uacute" { .Some(0x00FA) }
-        else if ent == "ucirc" { .Some(0x00FB) }
-        else if ent == "uuml" { .Some(0x00FC) }
-        else { .None }
-    } else if b0 == 'y' {
-        if ent == "yen" { .Some(0x00A5) } else { .None }
-    } else {
-        .None
+    let h: u64 = 0xCBF29CE484222325u64
+    let i: u64 = 0
+    while i < tl {
+        h = (h ^ eb[i].to_u64()) * 0x100000001B3u64
+        i += 1
     }
+    h = h ^ (h >> 33)
+    h = h * 0xFF51AFD7ED558CCDu64
+    h = h ^ (h >> 33)
+    let sl: u64 = ent_phf_slot(h)
+    let desc: u16 = ENT_DESC[sl]
+    if (desc & 31u16).to_u64() != tl {
+        return .None
+    }
+    let off: u64 = (desc >> 5u16).to_u64()
+    let j: u64 = 0
+    while j < tl {
+        if eb[j] != ENT_KEYS[off + j] {
+            return .None
+        }
+        j += 1
+    }
+    .Some(ENT_CP[sl].to_u64())
 }
 
 priv fn append_other_tag_span(bs: [u8], st: u64, en: u64, mut decoded_buf: std.bytes.Bytes) -> SpanSlice {

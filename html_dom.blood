@@ -323,6 +323,7 @@ priv fn intern_kept_attr_name(s: str, st: u64, en: u64) -> str {
         }
     } else if alen == 6 {
         if b0 == 'h' && eq_ci_from1(s, st, en, "idden") { return "hidden" }
+        else if b0 == 'a' && eq_ci_from1(s, st, en, "ction") { return "action" }
     } else if alen == 7 {
         if b0 == 'c' {
             if eq_ci_from1(s, st, en, "ontent") { return "content" }
@@ -1230,7 +1231,7 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
                     }
                     let want_attr: bool = !aname.is_empty()
                     let is_span_attr: bool = want_attr && (aname == "colspan" || aname == "rowspan")
-                    if is_span_attr && !is_cell_tag {
+                    if (is_span_attr && !is_cell_tag) || (want_attr && aname == "action" && tag != "form") {
                         want_attr = false
                     }
                     let is_style_attr: bool = want_attr && aname == "style"

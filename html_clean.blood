@@ -1,31 +1,65 @@
 namespace setaccio_html
 
-/// Lowercase ASCII string with ASCII whitespace removed (single allocation).
+/// Lowercase ASCII string with ASCII whitespace removed (zero-alloc fast-path when clean).
 priv fn strip_ws_lower(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n: u64 = s.len()
     let i: u64 = 0
-    while i < s.len() {
+    while i < n {
         let b: u8 = s.byte(i)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 12u8 || (b >= 'A' && b <= 'Z') {
+            break
+        }
+        i += 1
+    }
+    if i == n {
+        return s.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(n)
+    let k: u64 = 0
+    while k < i {
+        out.push_byte(s.byte(k))
+        k += 1
+    }
+    let j: u64 = i
+    while j < n {
+        let b: u8 = s.byte(j)
         if b != ' ' && b != '\t' && b != '\n' && b != '\r' && b != 12u8 {
             out.push_byte(to_lower_ascii(b))
         }
-        i += 1
+        j += 1
     }
     out.to_str() catch { std.Malformed { .. } => ascii_lower(s) }
 }
 
 /// Lowercase ASCII string with attribute delimiters normalized to single ASCII spaces.
 priv fn normalize_attr_lower(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n: u64 = s.len()
     let i: u64 = 0
-    while i < s.len() {
+    while i < n {
         let b: u8 = s.byte(i)
+        if (b >= 'A' && b <= 'Z') || (b != ' ' && is_attr_delim(b)) {
+            break
+        }
+        i += 1
+    }
+    if i == n {
+        return s.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(n)
+    let k: u64 = 0
+    while k < i {
+        out.push_byte(s.byte(k))
+        k += 1
+    }
+    let j: u64 = i
+    while j < n {
+        let b: u8 = s.byte(j)
         if is_attr_delim(b) {
             out.push_byte(' ')
         } else {
             out.push_byte(to_lower_ascii(b))
         }
-        i += 1
+        j += 1
     }
     out.to_str() catch { std.Malformed { .. } => ascii_lower(s) }
 }
@@ -210,6 +244,36 @@ priv fn is_react_fizz_bookmark_template(dom: HtmlDom, nd: HtmlNode) -> bool {
     while ai < a_en && ai < dom.attrs_pool.len() {
         if dom.attrs_pool[ai].name == "id" {
             return is_fizz_id_with_marker(dom.attrs_pool[ai].value, 'B', 'b')
+        }
+        ai += 1
+    }
+    false
+}
+
+/// True when a `<form>` carries comment, newsletter, or search boilerplate attributes.
+priv fn is_boilerplate_form(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.attr_len == 0u16 {
+        return false
+    }
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" || an == "action" || an == "aria-label" || an == "data-testid" {
+            let val: str = dom.attrs_pool[ai].value
+            if !val.is_empty() {
+                let low: str = normalize_attr_lower(val)
+                if low.contains("commentform") || low.contains("comment form")
+                    || low.contains("wp comments post") || low.contains("post comment")
+                    || low.contains("add comment") || low.contains("leave a reply")
+                    || low.contains("respond") || low.contains("newsletter")
+                    || low.contains("subscribe") || low.contains("mailing list")
+                    || low.contains("searchform") || low.contains("search form")
+                {
+                    return true
+                }
+            }
         }
         ai += 1
     }
@@ -949,17 +1013,21 @@ priv fn is_pure_comment_container(dom: HtmlDom, nd: HtmlNode) -> bool {
                     return false
                 }
                 if !matched {
-                    if low.contains("comment list") || low.contains("comment section")
-                        || low.contains("comments section") || low.contains("comment area")
-                        || low.contains("comments area") || low.contains("comments wrapper")
-                        || low.contains("comment body") || low.contains("comment container")
-                        || low.contains("comments container") || low.contains("comment thread")
-                        || low.contains("comment box") || low.contains("comments box")
-                        || low.contains("disqus thread") || low.contains("dsq comments")
-                        || low.contains("discussion comments") || low.contains("reader comments")
-                        || low.contains("user comments") || low.contains("blog comments")
-                        || low.contains("post comments") || low.contains("article comments")
-                        || low.contains("comment wrap") || low.contains("comment block")
+                    if low.contains("comment list") || low.contains("comments list")
+                        || low.contains("comment master list") || low.contains("comments displayed")
+                        || low.contains("comment section") || low.contains("comments section")
+                        || low.contains("comment area") || low.contains("comments area")
+                        || low.contains("comments wrapper") || low.contains("comment body")
+                        || low.contains("comment container") || low.contains("comments container")
+                        || low.contains("comment thread") || low.contains("comment box")
+                        || low.contains("comments box") || low.contains("disqus thread")
+                        || low.contains("dsq comments") || low.contains("discussion comments")
+                        || low.contains("reader comments") || low.contains("user comments")
+                        || low.contains("blog comments") || low.contains("post comments")
+                        || low.contains("article comments") || low.contains("comment wrap")
+                        || low.contains("comments wrap") || low.contains("comment block")
+                        || low.contains("comments block") || low.contains("comment items")
+                        || low.contains("comments items")
                     {
                         matched = true
                     } else {
@@ -978,7 +1046,8 @@ priv fn is_pure_comment_container(dom: HtmlDom, nd: HtmlNode) -> bool {
                                 if tok == "comments" || tok == "commentlist" || tok == "commentslist"
                                     || tok == "disqus" || tok == "blogcomments"
                                     || tok == "commentbox" || tok == "commentthread"
-                                    || tok == "commentcontainer"
+                                    || tok == "commentcontainer" || tok == "livefyre"
+                                    || tok == "spotim" || tok == "viafoura"
                                 {
                                     matched = true
                                     break
@@ -2927,7 +2996,8 @@ priv fn run_pass1_mark_and_prune(
             && ((f1 & F_ART_OR_MAIN) != 0u16 || is_positive_article_aside(dom, nd)
                 || (include_comments && is_pure_comment_container(dom, nd)))
         let allow_form: bool = nd.kind == .Element && nd.text == "form"
-            && ((f1 & (F_ART_OR_MAIN | F_TBL_OR_H1)) != 0u16 || stats[i1].p_count >= 2u16)
+            && ((f1 & (F_ART_OR_MAIN | F_TBL_OR_H1)) != 0u16
+                || (stats[i1].p_count >= 2u16 && !is_boilerplate_form(dom, nd)))
         if stats[i1].p_count != 0u16 {
             stats[i1] = empty_node_stats()
         }
@@ -3655,7 +3725,7 @@ priv fn contains_u64(xs: [u64], v: u64) -> bool {
 }
 
 /// Opt-in DR #4 M2.4 helper: when comments live in a sibling branch after `cur`,
-/// climb at most 4 ancestors to include `F_COMMENT_BOX` branches (`>= 40` chars)
+/// climb at most 6 ancestors to include `F_COMMENT_BOX` branches (`>= 40` chars)
 /// while pruning every unrelated sibling along the joined path.
 priv fn try_attach_sibling_comments(
     dom: HtmlDom,
@@ -3672,7 +3742,7 @@ priv fn try_attach_sibling_comments(
     let prev_on_path: u64 = cur
     let anc: u64 = dom.nodes[cur].parent.to_u64()
     let hops: u64 = 0
-    while hops < 4 && anc < prev_on_path && dom.nodes[anc].kind == .Element && dom.nodes[anc].text != "html" {
+    while hops < 6 && anc < prev_on_path && dom.nodes[anc].kind == .Element && dom.nodes[anc].text != "html" {
         if !keep[anc] {
             break
         }
@@ -3680,7 +3750,7 @@ priv fn try_attach_sibling_comments(
         let stack: Vec<u64> = []
         let scanned: u64 = 0
         let ch: u64 = dom.nodes[anc].first_child.to_u64()
-        while ch != 0 && ch < n && scanned < 2048 {
+        while ch != 0 && ch < n && scanned < 4096 {
             scanned += 1
             if ch > prev_on_path && keep[ch] && stats[ch].total_chars >= 40u32 {
                 if (flags[ch] & F_COMMENT_BOX) != 0u16 {
@@ -3692,7 +3762,7 @@ priv fn try_attach_sibling_comments(
             ch = dom.nodes[ch].next_sibling.to_u64()
         }
         let visited: u64 = 0
-        while stack.len() > 0 && visited < 1024 {
+        while stack.len() > 0 && visited < 2048 {
             let x: u64 = stack.pop() catch { NotFound => break }
             if x >= n || !keep[x] || x <= cur || stats[x].total_chars < 40u32 {
                 continue
@@ -3705,7 +3775,7 @@ priv fn try_attach_sibling_comments(
             let xnd: HtmlNode = dom.nodes[x]
             if xnd.kind == .Element {
                 let xc: u64 = xnd.first_child.to_u64()
-                while xc != 0 && xc < n && scanned < 4096 {
+                while xc != 0 && xc < n && scanned < 8192 {
                     scanned += 1
                     if xc > x && keep[xc] && stats[xc].total_chars >= 40u32 {
                         stack.push(xc)
@@ -3793,6 +3863,23 @@ priv fn try_attach_sibling_comments(
         hops += 1
     }
     cur
+}
+
+/// True when `idx` is a `div`/`section` wrapper holding a direct kept `F_COMMENT_BOX` child.
+priv fn has_direct_kept_comment_box(dom: HtmlDom, flags: [u16], keep: [bool], idx: u64) -> bool {
+    let nd: HtmlNode = dom.nodes[idx]
+    if nd.text != "div" && nd.text != "section" {
+        return false
+    }
+    let n: u64 = dom.nodes.len()
+    let c: u64 = nd.first_child.to_u64()
+    while c != 0 && c < n {
+        if c > idx && keep[c] && (flags[c] & F_COMMENT_BOX) != 0u16 {
+            return true
+        }
+        c = dom.nodes[c].next_sibling.to_u64()
+    }
+    false
 }
 
 /// Pass 3 + Pass 3b: Main-content root scoring, top-down descent into tightest container,
@@ -4124,7 +4211,8 @@ priv fn run_pass3_select_and_trim(
             }
             let ch_st: NodeStats = stats[ch]
             if ch_st.h1_count > 0u16 || ch_st.bq_count > 0u16 || ch_st.code_count > 0u16 || ch_st.table_count > 0u16
-                || (include_comments && (flags[ch] & F_COMMENT_BOX) != 0u16)
+                || (include_comments && ((flags[ch] & F_COMMENT_BOX) != 0u16
+                    || has_direct_kept_comment_box(dom, flags, keep, ch)))
             {
                 break
             }

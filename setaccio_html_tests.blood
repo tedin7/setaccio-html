@@ -1119,3 +1119,34 @@ test "v050_guillemet_prev_next_and_feedburner_pruned" {
     assert !plain.contains("powered by FeedBurner")
     assert !plain.contains("Previous Post")
 }
+
+test "v050_commentform_with_multiple_p_pruned" {
+    let html: str = "<div id=\"content\"><div class=\"post\"><p>Technical review of deterministic streaming parsers and flat arena memory layouts.</p><p>Second paragraph verifying stable output across runs.</p></div><form id=\"commentform\" action=\"/blog/wp-comments-post.php\" method=\"post\"><p><label for=\"author\">Name (required)</label></p><p><label for=\"email\">Mail (will not be published)</label></p><p><label for=\"url\">Website</label></p><p>Notify me of followup comments via e-mail</p></form></div>"
+    let plain_default: str = extract_plain_text(html)
+    assert plain_default.contains("Technical review of deterministic")
+    assert !plain_default.contains("Name (required)")
+    assert !plain_default.contains("Notify me of followup comments")
+
+    let plain_comments: str = extract_plain_text_with(html, extract_options_with_comments())
+    assert plain_comments.contains("Technical review of deterministic")
+    assert !plain_comments.contains("Name (required)")
+    assert !plain_comments.contains("Notify me of followup comments")
+
+    let aspnet_html: str = "<form id=\"aspnetForm\"><article><h1>Enterprise Report</h1><p>Full article wrapped inside a legacy server-side page form must never be pruned.</p><p>Second substantive paragraph confirming complete preservation.</p></article></form>"
+    let aspnet_plain: str = extract_plain_text(aspnet_html)
+    assert aspnet_plain.contains("legacy server-side page form")
+    assert aspnet_plain.contains("complete preservation")
+}
+
+test "v050_deep_sibling_comments_and_comments_list_attached" {
+    let html: str = "<div id=\"page\"><div class=\"shell\"><div class=\"grid\"><div class=\"main\"><div class=\"inner\"><div class=\"post\"><p>Architecture overview covering deterministic streaming HTML tokenization, flat arena node storage, and bounded traversal across deeply nested document trees.</p><p>Empirical verification confirms identical output across repeated runs with zero heap fragmentation and predictable linear memory consumption on large inputs.</p><p>Structural pruning isolates the primary prose region while preserving semantic boundaries and selectively reattaching adjacent discussion threads only when requested.</p></div></div></div></div></div><div class=\"comment_master_list\" id=\"node_42_comments_list\"><div class=\"citem\"><p>Deeply nested reader comment thread explaining real-world performance behavior.</p></div></div><aside class=\"sidebar\"><p>Sidebar promo text that must stay pruned.</p></aside></div>"
+    let plain_default: str = extract_plain_text(html)
+    assert plain_default.contains("Architecture overview covering deterministic")
+    assert !plain_default.contains("Deeply nested reader comment")
+    assert !plain_default.contains("Sidebar promo text")
+
+    let plain_comments: str = extract_plain_text_with(html, extract_options_with_comments())
+    assert plain_comments.contains("Architecture overview covering deterministic")
+    assert plain_comments.contains("Deeply nested reader comment")
+    assert !plain_comments.contains("Sidebar promo text")
+}

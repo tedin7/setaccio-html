@@ -522,19 +522,27 @@ priv fn is_layout_block_tag(tid: u8, tf: u16) -> bool {
 }
 
 /// Class-agnostic detector for legacy HTML4/CSS-less layout `<table>` wrappers.
-/// Protects data tables with `role="table"|"grid"|"treegrid"`, `<thead>`, or `>= 2` `<th>`.
-priv fn is_structural_layout_table(raw: str, sdom: SpanDom, tbl_idx: u64, tbl_chars: u64) -> bool {
+/// Protects data tables with `role="table"|"grid"|"treegrid"`, `<thead>`, `<caption>`, or `>= 2` `<th>`.
+/// Returns `(is_layout, has_nested_table)`.
+priv fn is_structural_layout_table(
+    raw: str,
+    sdom: SpanDom,
+    stats: [NodeStats],
+    tbl_idx: u64,
+    tbl_chars: u64,
+    tbl_non_link: u32,
+) -> (bool, bool) {
     let n: u64 = sdom.nodes.len()
     if tbl_idx >= n {
-        return false
+        return (false, false)
     }
     let tnd: SpanNode = sdom.nodes[tbl_idx]
     if tnd.kind != .Element || tnd.tag_id != TAG_TABLE {
-        return false
+        return (false, false)
     }
     // 1. Explicit layout ARIA role
     if is_layout_role(raw, sdom, tnd) {
-        return true
+        return (true, false)
     }
     // 2. Explicit data-table ARIA role
     if tnd.attr_len > 0u16 {
@@ -551,7 +559,7 @@ priv fn is_structural_layout_table(raw: str, sdom: SpanDom, tbl_idx: u64, tbl_ch
                     || bytes_eq_strip_ws_ci(bs, an, "grid")
                     || bytes_eq_strip_ws_ci(bs, an, "treegrid")
                 {
-                    return false
+                    return (false, false)
                 }
             }
             ai += 1
@@ -559,6 +567,7 @@ priv fn is_structural_layout_table(raw: str, sdom: SpanDom, tbl_idx: u64, tbl_ch
     }
 
     let has_thead: bool = false
+    let has_caption: bool = false
     let th_count: u64 = 0
     let tr_count: u64 = 0
     let max_row_cols: u64 = 0
@@ -566,6 +575,8 @@ priv fn is_structural_layout_table(raw: str, sdom: SpanDom, tbl_idx: u64, tbl_ch
     let td_with_h1_h4: u64 = 0
     let max_p_in_single_td: u64 = 0
     let max_br_in_single_td: u64 = 0
+    let max_td_nl: u32 = 0u32
+    let max_td_punct: u32 = 0u32
     let visited: u64 = 0
     let truncated: bool = false
 
@@ -594,11 +605,15 @@ priv fn is_structural_layout_table(raw: str, sdom: SpanDom, tbl_idx: u64, tbl_ch
         }
         // 3. Nested <table> element immediately signals an outer layout wrapper
         if cur != tbl_idx && ctid == TAG_TABLE {
-            return true
+            return (true, true)
         }
         visited += 1
         if ctid == TAG_THEAD {
             has_thead = true
+        } else if ctid == TAG_CAPTION {
+            if cnd.parent.to_u64() == tbl_idx {
+                has_caption = true
+            }
         } else if ctid == TAG_TH {
             th_count += 1
         } else if ctid == TAG_TR {
@@ -612,6 +627,18 @@ priv fn is_structural_layout_table(raw: str, sdom: SpanDom, tbl_idx: u64, tbl_ch
                 if rnd.kind == .Element && (rnd.tag_flags & TF_RAW_SKIP) == 0u16 {
                     if rnd.tag_id == TAG_TD || rnd.tag_id == TAG_TH {
                         cols += 1
+                        if rnd.tag_id == TAG_TD && rch < stats.len() {
+                            let td_st: NodeStats = stats[rch]
+                            let td_nl: u32 = if td_st.total_chars > td_st.link_chars {
+                                td_st.total_chars - td_st.link_chars
+                            } else {
+                                0u32
+                            }
+                            if td_nl > max_td_nl || (td_nl == max_td_nl && td_st.punct_count > max_td_punct) {
+                                max_td_nl = td_nl
+                                max_td_punct = td_st.punct_count
+                            }
+                        }
                     }
                 }
                 rch = rnd.next_sibling.to_u64()
@@ -658,7 +685,7 @@ priv fn is_structural_layout_table(raw: str, sdom: SpanDom, tbl_idx: u64, tbl_ch
                     continue
                 }
                 if gtid == TAG_TABLE {
-                    return true
+                    return (true, true)
                 }
                 visited += 1
                 if gtid == TAG_THEAD {
@@ -744,37 +771,48 @@ priv fn is_structural_layout_table(raw: str, sdom: SpanDom, tbl_idx: u64, tbl_ch
         }
     }
 
+    let prose_skew: bool = !has_thead && th_count < 2 && !has_caption
+        && max_row_cols <= 4
+        && max_td_nl >= 300u32
+        && max_td_punct >= 3u32
+        && tbl_non_link >= 300u32
+        && max_td_nl.to_u64() * 100 >= tbl_non_link.to_u64() * 65
+
     // 4. Truncated scan fallback
     if truncated {
-        return max_p_in_single_td >= 2 || td_with_h1_h4 >= 1
+        return (max_p_in_single_td >= 2 || td_with_h1_h4 >= 1 || prose_skew, false)
     }
     // 5. Degenerate table with no rows or columns
     if tr_count == 0 || max_row_cols == 0 {
-        return true
+        return (true, false)
     }
     // 6. Data table fortress
-    if has_thead || th_count >= 2 {
-        return false
+    if has_thead || th_count >= 2 || has_caption {
+        return (false, false)
     }
     // 7. Single-row or single-column wrapper
     if (tr_count <= 1 || max_row_cols <= 1)
         && (has_any_block_tag || max_br_in_single_td >= 1 || tbl_chars >= 120)
     {
-        return true
+        return (true, false)
     }
     // 8. Multi-row/col layout with prose blocks
     if max_p_in_single_td >= 2
         || td_with_h1_h4 >= 1
         || (max_br_in_single_td >= 3 && tr_count <= 5 && max_row_cols <= 4)
     {
-        return true
+        return (true, false)
     }
-    // 9. Default: preserve as DATA table
-    false
+    // 9. Single-Cell Prose-Skew Layout Rule: one <td> holds >= 65% of the table's non-linked prose
+    if prose_skew {
+        return (true, false)
+    }
+    // 10. Default: preserve as DATA table
+    (false, false)
 }
 
 /// Allow Pass 3 descent into main candidates and through layout tables (`table`/`tbody`/`tr`/`td`).
-priv fn is_layout_descent_child(raw: str, sdom: SpanDom, cur_id: u8, ch_idx: u64, ch_tc: u64, ch_nd: SpanNode) -> bool {
+priv fn is_layout_descent_child(cur_id: u8, ch_nd: SpanNode, ch_flags: u16) -> bool {
     if ch_nd.kind != .Element {
         return false
     }
@@ -782,7 +820,7 @@ priv fn is_layout_descent_child(raw: str, sdom: SpanDom, cur_id: u8, ch_idx: u64
         return true
     }
     let ch_id: u8 = ch_nd.tag_id
-    if ch_id == TAG_TABLE && (is_layout_role(raw, sdom, ch_nd) || is_structural_layout_table(raw, sdom, ch_idx, ch_tc)) {
+    if ch_id == TAG_TABLE && (ch_flags & F_LAYOUT_TABLE) != 0u16 {
         return true
     }
     if ch_id == TAG_TBODY || ch_id == TAG_TR || ch_id == TAG_TD {
@@ -2475,6 +2513,8 @@ priv const F_IN_MAIN: u16 = 32u16
 priv const F_PASS1_KEEP: u16 = 64u16
 priv const F_DENSE_LIST: u16 = 128u16
 priv const F_CTA_LINK_BOX: u16 = 256u16
+/// Kept-`TAG_TABLE`-only reuse of bit 8 (`F_CTA_LINK_BOX` is only set on pruned non-table nodes and read on `!keep[ch]`).
+priv const F_LAYOUT_TABLE: u16 = 256u16
 priv const F_HAS_TIME: u16 = 512u16
 priv const F_ARIA_HIDDEN: u16 = 1024u16
 priv const F_HIDDEN_MAIN: u16 = 2048u16
@@ -2672,6 +2712,50 @@ priv fn sat_add_u16(a: u16, b: u16) -> u16 {
         cap
     } else {
         a + b
+    }
+}
+
+@inline
+priv fn sub_sat_u32(a: u32, b: u32) -> u32 {
+    if a >= b { a - b } else { 0u32 }
+}
+
+@inline
+priv fn sub_sat_u16(a: u16, b: u16) -> u16 {
+    if a >= b { a - b } else { 0u16 }
+}
+
+priv fn add_node_stats(a: NodeStats, b: NodeStats) -> NodeStats {
+    NodeStats {
+        total_chars: sat_add_u32(a.total_chars, b.total_chars),
+        link_chars: sat_add_u32(a.link_chars, b.link_chars),
+        tag_count: sat_add_u32(a.tag_count, b.tag_count),
+        punct_count: sat_add_u32(a.punct_count, b.punct_count),
+        link_count: sat_add_u16(a.link_count, b.link_count),
+        p_count: sat_add_u16(a.p_count, b.p_count),
+        heading_count: sat_add_u16(a.heading_count, b.heading_count),
+        h1_count: sat_add_u16(a.h1_count, b.h1_count),
+        table_count: sat_add_u16(a.table_count, b.table_count),
+        code_count: sat_add_u16(a.code_count, b.code_count),
+        bq_count: sat_add_u16(a.bq_count, b.bq_count),
+        btn_count: sat_add_u16(a.btn_count, b.btn_count),
+    }
+}
+
+priv fn sub_node_stats(a: NodeStats, b: NodeStats) -> NodeStats {
+    NodeStats {
+        total_chars: sub_sat_u32(a.total_chars, b.total_chars),
+        link_chars: sub_sat_u32(a.link_chars, b.link_chars),
+        tag_count: sub_sat_u32(a.tag_count, b.tag_count),
+        punct_count: sub_sat_u32(a.punct_count, b.punct_count),
+        link_count: sub_sat_u16(a.link_count, b.link_count),
+        p_count: sub_sat_u16(a.p_count, b.p_count),
+        heading_count: sub_sat_u16(a.heading_count, b.heading_count),
+        h1_count: sub_sat_u16(a.h1_count, b.h1_count),
+        table_count: sub_sat_u16(a.table_count, b.table_count),
+        code_count: sub_sat_u16(a.code_count, b.code_count),
+        bq_count: sub_sat_u16(a.bq_count, b.bq_count),
+        btn_count: sub_sat_u16(a.btn_count, b.btn_count),
     }
 }
 
@@ -5932,6 +6016,286 @@ priv fn gallery_chrome_kind(raw: str, sdom: SpanDom, nd: SpanNode) -> u8 {
     0u8
 }
 
+/// Measure direct kept `<td>` count and max non-link chars in a single `<tr>`.
+priv fn measure_layout_table_row(sdom: SpanDom, stats: [NodeStats], keep: [bool], tr_idx: u64) -> (u64, u32) {
+    let n: u64 = sdom.nodes.len()
+    let kept_tds: u64 = 0
+    let max_nl: u32 = 0u32
+    let td_cur: u64 = span_first_child(sdom.nodes[tr_idx])
+    while td_cur != 0 && td_cur < n {
+        if td_cur > tr_idx && keep[td_cur] {
+            let td_nd: SpanNode = sdom.nodes[td_cur]
+            if td_nd.kind == .Element && td_nd.tag_id == TAG_TD {
+                kept_tds += 1
+                let st: NodeStats = stats[td_cur]
+                let nl: u32 = if st.total_chars > st.link_chars {
+                    st.total_chars - st.link_chars
+                } else {
+                    0u32
+                }
+                if nl > max_nl {
+                    max_nl = nl
+                }
+            }
+        }
+        td_cur = sdom.nodes[td_cur].next_sibling.to_u64()
+    }
+    (kept_tds, max_nl)
+}
+
+/// Step A (row-peer `<td>` sidebar pruning) + Step B (chrome `<tr>` banner pruning) for one kept `<tr>`.
+/// Updates `keep` and `stats[tr_idx]` in place and returns `(pruned_stats_for_parent, did_prune)`.
+priv fn prune_layout_table_row(
+    raw: str,
+    sdom: SpanDom,
+    flags: [u16],
+    tr_idx: u64,
+    include_comments: bool,
+    tabular_guard: bool,
+    tbl_dom_td_nl: u32,
+    mut stats: Vec<NodeStats>,
+    mut keep: Vec<bool>,
+) -> (NodeStats, bool) {
+    let n: u64 = sdom.nodes.len()
+    let tr_nd: SpanNode = sdom.nodes[tr_idx]
+    let row_pruned: NodeStats = empty_node_stats()
+    let did_prune: bool = false
+
+    // Measure direct kept <td> cells and locate the dominant cell in this row
+    let row_td_count: u64 = 0
+    let row_max_nl: u32 = 0u32
+    let row_dom_td: u64 = 0
+    let scan_td: u64 = span_first_child(tr_nd)
+    while scan_td != 0 && scan_td < n {
+        if scan_td > tr_idx && keep[scan_td] {
+            let td_nd: SpanNode = sdom.nodes[scan_td]
+            if td_nd.kind == .Element && td_nd.tag_id == TAG_TD {
+                row_td_count += 1
+                let st: NodeStats = stats[scan_td]
+                let nl: u32 = if st.total_chars > st.link_chars {
+                    st.total_chars - st.link_chars
+                } else {
+                    0u32
+                }
+                if row_dom_td == 0 || nl > row_max_nl {
+                    row_max_nl = nl
+                    row_dom_td = scan_td
+                }
+            }
+        }
+        scan_td = sdom.nodes[scan_td].next_sibling.to_u64()
+    }
+
+    // Step A: Row-peer <td> sidebar pruning
+    if row_td_count >= 2 && row_max_nl >= 200u32 {
+        let td_cur: u64 = span_first_child(tr_nd)
+        while td_cur != 0 && td_cur < n {
+            if td_cur > tr_idx && td_cur != row_dom_td && keep[td_cur] {
+                let td_nd: SpanNode = sdom.nodes[td_cur]
+                if td_nd.kind == .Element && td_nd.tag_id == TAG_TD {
+                    let st: NodeStats = stats[td_cur]
+                    let td_f: u16 = flags[td_cur]
+                    let td_tc: u32 = st.total_chars
+                    let td_lc: u32 = st.link_chars
+                    let td_nl: u32 = if td_tc > td_lc { td_tc - td_lc } else { 0u32 }
+                    let td_tc64: u64 = td_tc.to_u64()
+                    let td_lc64: u64 = td_lc.to_u64()
+                    let td_nl64: u64 = td_nl.to_u64()
+
+                    // Safety Fortress
+                    let safe_td: bool = (td_f & F_ART_OR_MAIN) != 0u16
+                        || (include_comments && (td_f & F_COMMENT_BOX) != 0u16)
+                        || st.h1_count > 0u16
+                        || st.code_count > 0u16
+                        || st.bq_count > 0u16
+                        || st.table_count > 0u16
+                        || td_nl64 * 100 >= row_max_nl.to_u64() * 35
+                        || (st.p_count >= 2u16 && td_nl >= 250u32 && td_lc64 * 100 < td_tc64 * 25)
+                    if !safe_td {
+                        let prune_td: bool = false
+                        if tabular_guard {
+                            prune_td = (td_tc > 0u32 && st.link_count >= 4u16 && td_lc64 * 100 >= td_tc64 * 65)
+                                || (td_f & (F_DENSE_LIST | F_P2_NL_FORM)) != 0u16
+                                || node_boilerplate_attr_level(raw, sdom, td_nd) >= 1
+                        } else if td_tc > 0u32
+                            && ((st.link_count >= 2u16 && td_lc64 * 100 >= td_tc64 * 45)
+                                || (st.link_count >= 3u16 && td_nl < 160u32 && td_lc64 * 100 >= td_tc64 * 35))
+                        {
+                            prune_td = true
+                        } else if ((td_f & (F_DENSE_LIST | F_P2_NL_FORM)) != 0u16 && st.p_count <= 1u16 && td_nl < 260u32)
+                            || (st.btn_count >= 1u16 && st.p_count == 0u16 && td_nl < 200u32)
+                            || (st.p_count == 0u16 && td_tc > 0u32 && td_tc < 400u32
+                                && st.punct_count.to_u64() * 25 < td_nl64
+                                && st.tag_count >= 4u32
+                                && td_tc64 < st.tag_count.to_u64() * 14)
+                            || node_boilerplate_attr_level(raw, sdom, td_nd) >= 1
+                        {
+                            prune_td = true
+                        }
+                        if prune_td {
+                            keep[td_cur] = false
+                            did_prune = true
+                            stats[tr_idx] = sub_node_stats(stats[tr_idx], st)
+                            row_pruned = add_node_stats(row_pruned, st)
+                        }
+                    }
+                }
+            }
+            td_cur = sdom.nodes[td_cur].next_sibling.to_u64()
+        }
+    }
+
+    // Step B: Chrome <tr> header/footer banner pruning
+    if tbl_dom_td_nl >= 300u32 {
+        let tr_st: NodeStats = stats[tr_idx]
+        let tr_f: u16 = flags[tr_idx]
+        let tr_tc: u32 = tr_st.total_chars
+        let tr_lc: u32 = tr_st.link_chars
+        let tr_nl: u32 = if tr_tc > tr_lc { tr_tc - tr_lc } else { 0u32 }
+        if tr_st.h1_count == 0u16
+            && tr_st.p_count == 0u16
+            && tr_st.code_count == 0u16
+            && tr_st.table_count == 0u16
+            && tr_st.bq_count == 0u16
+            && (tr_f & F_ART_OR_MAIN) == 0u16
+            && !(include_comments && (tr_f & F_COMMENT_BOX) != 0u16)
+            && tr_nl.to_u64() * 100 < tbl_dom_td_nl.to_u64() * 20
+        {
+            let prune_tr: bool = (tr_tc > 0u32 && tr_st.link_count >= 3u16 && tr_lc.to_u64() * 100 >= tr_tc.to_u64() * 55)
+                || ((tr_f & (F_DENSE_LIST | F_P2_NL_FORM)) != 0u16 && tr_nl < 180u32)
+                || (tr_tc < 400u32 && node_boilerplate_attr_level(raw, sdom, tr_nd) >= 2)
+            if prune_tr {
+                keep[tr_idx] = false
+                did_prune = true
+                row_pruned = add_node_stats(row_pruned, tr_st)
+            }
+        }
+    }
+
+    (row_pruned, did_prune)
+}
+
+/// Pass 2 bottom-up peer `<td>` sidebar-column & chrome `<tr>` pruning inside kept layout `<table>`s.
+/// Strictly O(N), zero heap allocations; walks ONLY direct `<tr>` children (and direct `<tr>` children
+/// of direct `<tbody>`/`<thead>`/`<tfoot>`), never descending into nested `<table>`s.
+priv fn prune_layout_table_sidebar_cells(
+    raw: str,
+    sdom: SpanDom,
+    flags: [u16],
+    tbl_idx: u64,
+    include_comments: bool,
+    has_nested_tbl: bool,
+    mut stats: Vec<NodeStats>,
+    mut keep: Vec<bool>,
+) -> (NodeStats, bool) {
+    let n: u64 = sdom.nodes.len()
+    let tbl_nd: SpanNode = sdom.nodes[tbl_idx]
+
+    // Pass A: measure multi_td_rows and tbl_dom_td_nl across direct <tr> rows
+    let multi_td_rows: u64 = 0
+    let tbl_dom_td_nl: u32 = 0u32
+    let c1: u64 = span_first_child(tbl_nd)
+    while c1 != 0 && c1 < n {
+        if c1 > tbl_idx && keep[c1] {
+            let c1_nd: SpanNode = sdom.nodes[c1]
+            if c1_nd.kind == .Element {
+                let c1_tid: u8 = c1_nd.tag_id
+                if c1_tid == TAG_TR {
+                    let m = measure_layout_table_row(sdom, stats, keep, c1)
+                    if m.0 >= 2 {
+                        multi_td_rows += 1
+                    }
+                    if m.1 > tbl_dom_td_nl {
+                        tbl_dom_td_nl = m.1
+                    }
+                } else if c1_tid == TAG_TBODY || c1_tid == TAG_THEAD || c1_tid == TAG_TFOOT {
+                    let c2: u64 = span_first_child(c1_nd)
+                    while c2 != 0 && c2 < n {
+                        if c2 > c1 && keep[c2] {
+                            let c2_nd: SpanNode = sdom.nodes[c2]
+                            if c2_nd.kind == .Element && c2_nd.tag_id == TAG_TR {
+                                let m = measure_layout_table_row(sdom, stats, keep, c2)
+                                if m.0 >= 2 {
+                                    multi_td_rows += 1
+                                }
+                                if m.1 > tbl_dom_td_nl {
+                                    tbl_dom_td_nl = m.1
+                                }
+                            }
+                        }
+                        c2 = sdom.nodes[c2].next_sibling.to_u64()
+                    }
+                }
+            }
+        }
+        c1 = sdom.nodes[c1].next_sibling.to_u64()
+    }
+
+    if tbl_dom_td_nl < 200u32 {
+        return (empty_node_stats(), false)
+    }
+
+    // Pass B: prune sidebar <td> cells and chrome <tr> banners with exact bottom-up stat subtraction
+    let tabular_guard: bool = multi_td_rows >= 4 && !has_nested_tbl
+    let total_pruned: NodeStats = empty_node_stats()
+    let pruned_any: bool = false
+    let p1: u64 = span_first_child(tbl_nd)
+    while p1 != 0 && p1 < n {
+        if p1 > tbl_idx && keep[p1] {
+            let p1_nd: SpanNode = sdom.nodes[p1]
+            if p1_nd.kind == .Element {
+                let p1_tid: u8 = p1_nd.tag_id
+                if p1_tid == TAG_TR {
+                    let r = prune_layout_table_row(
+                        raw,
+                        sdom,
+                        flags,
+                        p1,
+                        include_comments,
+                        tabular_guard,
+                        tbl_dom_td_nl,
+                        mut stats,
+                        mut keep,
+                    )
+                    if r.1 {
+                        pruned_any = true
+                        total_pruned = add_node_stats(total_pruned, r.0)
+                    }
+                } else if p1_tid == TAG_TBODY || p1_tid == TAG_THEAD || p1_tid == TAG_TFOOT {
+                    let p2: u64 = span_first_child(p1_nd)
+                    while p2 != 0 && p2 < n {
+                        if p2 > p1 && keep[p2] {
+                            let p2_nd: SpanNode = sdom.nodes[p2]
+                            if p2_nd.kind == .Element && p2_nd.tag_id == TAG_TR {
+                                let r = prune_layout_table_row(
+                                    raw,
+                                    sdom,
+                                    flags,
+                                    p2,
+                                    include_comments,
+                                    tabular_guard,
+                                    tbl_dom_td_nl,
+                                    mut stats,
+                                    mut keep,
+                                )
+                                if r.1 {
+                                    pruned_any = true
+                                    stats[p1] = sub_node_stats(stats[p1], r.0)
+                                    total_pruned = add_node_stats(total_pruned, r.0)
+                                }
+                            }
+                        }
+                        p2 = sdom.nodes[p2].next_sibling.to_u64()
+                    }
+                }
+            }
+        }
+        p1 = sdom.nodes[p1].next_sibling.to_u64()
+    }
+
+    (total_pruned, pruned_any)
+}
+
 /// Pass 2 + Pass 2b: Single bottom-up O(N) DP pass (child_idx > parent_idx invariant)
 /// with citation-anchor exclusion, `F_REF_LIST` propagation, structural/density pruning,
 /// Bloom 3-shingle novelty guard, and top-down keep=false cascade.
@@ -6071,6 +6435,9 @@ priv fn run_pass2_bottom_up(
                     if (cf & F_DENSE_LIST) != 0u16 {
                         child_dense_list = true
                     }
+                    if (cf & F_P2_NL_FORM) != 0u16 && tid == TAG_TR {
+                        child_nl_form = true
+                    }
                     if (cf & F_HAS_TIME) != 0u16 {
                         child_has_time = true
                     }
@@ -6185,7 +6552,19 @@ priv fn run_pass2_bottom_up(
         let lc64: u64 = lc.to_u64()
 
         // Structural / density boilerplate pruning (class-name & language agnostic)
-        let is_pres_table: bool = tid == TAG_TABLE && (is_layout_role(raw, sdom, nd) || is_structural_layout_table(raw, sdom, i2, tc64))
+        let is_pres_table: bool = false
+        let pres_has_nested_tbl: bool = tblc > 0u16
+        if tid == TAG_TABLE {
+            if is_layout_role(raw, sdom, nd) {
+                is_pres_table = true
+            } else {
+                let lt = is_structural_layout_table(raw, sdom, stats, i2, tc64, non_link)
+                is_pres_table = lt.0
+                if lt.1 {
+                    pres_has_nested_tbl = true
+                }
+            }
+        }
         let protect_semantic: bool = (f2 & F_ART_OR_MAIN) != 0u16
             && (tid != TAG_HEADER || is_article_body_attr(raw, sdom, nd))
         let protect_ref_list: bool = !protect_semantic
@@ -6669,20 +7048,54 @@ priv fn run_pass2_bottom_up(
                 out_f2 = out_f2 | F_P2_NL_FORM
             }
         } else {
-            if tid == TAG_TABLE && !is_pres_table {
-                stats[i2] = NodeStats {
-                    total_chars: tc,
-                    link_chars: lc,
-                    tag_count: tags,
-                    punct_count: punc,
-                    link_count: lcnt,
-                    p_count: pc,
-                    heading_count: hc,
-                    h1_count: h1c,
-                    table_count: sat_add_u16(tblc, 1u16),
-                    code_count: codec,
-                    bq_count: bqc,
-                    btn_count: btnc,
+            if tid == TAG_TABLE {
+                if !is_pres_table {
+                    stats[i2] = NodeStats {
+                        total_chars: tc,
+                        link_chars: lc,
+                        tag_count: tags,
+                        punct_count: punc,
+                        link_count: lcnt,
+                        p_count: pc,
+                        heading_count: hc,
+                        h1_count: h1c,
+                        table_count: sat_add_u16(tblc, 1u16),
+                        code_count: codec,
+                        bq_count: bqc,
+                        btn_count: btnc,
+                    }
+                } else {
+                    out_f2 = out_f2 | F_LAYOUT_TABLE
+                    let tp = prune_layout_table_sidebar_cells(
+                        raw,
+                        sdom,
+                        flags,
+                        i2,
+                        include_comments,
+                        pres_has_nested_tbl,
+                        mut stats,
+                        mut keep,
+                    )
+                    if tp.1 {
+                        stats[i2] = sub_node_stats(stats[i2], tp.0)
+                        any_pruned_p2 = true
+                    }
+                }
+            }
+            if tid == TAG_TD {
+                if child_dense_list && pc <= 1u16 && non_link < 260u32 {
+                    out_f2 = out_f2 | F_DENSE_LIST
+                }
+                if child_nl_form && pc <= 2u16 {
+                    out_f2 = out_f2 | F_P2_NL_FORM
+                }
+            }
+            if tid == TAG_TR {
+                if child_dense_list && h1c == 0u16 && pc == 0u16 && non_link < 180u32 {
+                    out_f2 = out_f2 | F_DENSE_LIST
+                }
+                if child_nl_form && h1c == 0u16 && pc == 0u16 && non_link < 180u32 {
+                    out_f2 = out_f2 | F_P2_NL_FORM
                 }
             }
             if child_dense_list && (tid == TAG_DIV || tid == TAG_SECTION || tid == TAG_HEADER)
@@ -7936,7 +8349,7 @@ priv fn run_pass3_select_and_trim(
                             && node_may_be_comment_attr(raw, sdom, ch_nd)
                             && is_pure_comment_container(raw, sdom, ch_nd))
                         && !is_pass3_chrome_container(raw, sdom, ch_nd, flags[ch])
-                        && (is_layout_descent_child(raw, sdom, cnd.tag_id, ch, stats[ch].total_chars.to_u64(), ch_nd) || is_article_body_attr(raw, sdom, ch_nd))
+                        && (is_layout_descent_child(cnd.tag_id, ch_nd, flags[ch]) || is_article_body_attr(raw, sdom, ch_nd))
                     {
                         let ch_st: NodeStats = stats[ch]
                         let ch_h1: u64 = ch_st.h1_count.to_u64()

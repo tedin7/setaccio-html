@@ -1633,3 +1633,133 @@ test "test_include_comments_determinism_bit_exact" {
     assert !r1.markdown.contains("Leave a Reply")
     assert !r1.markdown.contains("Sidebar promo text")
 }
+
+test "test_layout_table_prunes_sidebar_td_and_nav_tr" {
+    let html: str = "<html><head><title>Deterministic HTML4 Layout Extraction</title></head><body><table><tr><td colspan=\"2\"><a href=\"https://example.org/\">Home</a> | <a href=\"https://example.org/news\">News</a> | <a href=\"https://example.org/sports\">Sports</a> | <a href=\"https://example.org/contact\">Contact</a> | <a href=\"https://example.org/login\">Login</a></td></tr><tr><td valign=\"top\"><ul><li><a href=\"https://example.org/archive/2024\">Archive 2024</a></li><li><a href=\"https://example.org/archive/2023\">Archive 2023</a></li><li><a href=\"https://example.org/archive/2022\">Archive 2022</a></li><li><a href=\"https://example.org/topics\">All Topics</a></li></ul><a href=\"https://example.org/rss\">RSS Feed</a><br><a href=\"https://example.org/search\">Search Index</a><br><a href=\"https://example.org/about\">About Desk</a><form action=\"https://example.org/subscribe\"><span>Subscribe to our daily newsletter digest.</span><input type=\"email\" name=\"email\"><button>Sign Up</button></form></td><td valign=\"top\"><h1>Deterministic HTML4 Layout Extraction</h1><p>Classic web pages authored during the early table-layout era routinely arranged horizontal navigation strips and vertical directory menus beside the primary essay. Deterministic extractors must dissolve these presentational grids cleanly without discarding real editorial prose.</p><p>By evaluating character mass, paragraph structure, and link density across peer cells in a dissolved layout table, the cleaner distinguishes genuine article bodies from narrow sidebar directories and top link bars.</p><p>Because every pruning pass executes in bounded linear time over a flat arena with zero external dependencies, repeated runs produce bit-exact identical output across every supported platform.</p></td></tr><tr><td colspan=\"2\"><a href=\"https://example.org/privacy\">Privacy Policy</a> | <a href=\"https://example.org/terms\">Terms of Service</a> | <a href=\"https://example.org/sitemap\">Sitemap</a> | <a href=\"https://example.org/help\">Help Desk</a></td></tr></table></body></html>"
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Classic web pages authored during the early table-layout era")
+    assert plain.contains("distinguishes genuine article bodies from narrow sidebar directories")
+    assert plain.contains("bit-exact identical output across every supported platform")
+    assert !plain.contains("Home")
+    assert !plain.contains("News")
+    assert !plain.contains("Sports")
+    assert !plain.contains("Contact")
+    assert !plain.contains("Login")
+    assert !plain.contains("Archive 2024")
+    assert !plain.contains("Archive 2023")
+    assert !plain.contains("All Topics")
+    assert !plain.contains("RSS Feed")
+    assert !plain.contains("Search Index")
+    assert !plain.contains("Subscribe to our daily newsletter")
+    assert !plain.contains("Privacy Policy")
+    assert !plain.contains("Sitemap")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("# Deterministic HTML4 Layout Extraction")
+    assert res.markdown.contains("Classic web pages authored during the early table-layout era")
+    assert res.markdown.contains("distinguishes genuine article bodies from narrow sidebar directories")
+    assert res.markdown.contains("bit-exact identical output across every supported platform")
+    assert res.tables.len() == 0
+    assert !res.markdown.contains("Home")
+    assert !res.markdown.contains("News")
+    assert !res.markdown.contains("Sports")
+    assert !res.markdown.contains("Contact")
+    assert !res.markdown.contains("Login")
+    assert !res.markdown.contains("Archive 2024")
+    assert !res.markdown.contains("Archive 2023")
+    assert !res.markdown.contains("All Topics")
+    assert !res.markdown.contains("RSS Feed")
+    assert !res.markdown.contains("Search Index")
+    assert !res.markdown.contains("Subscribe to our daily newsletter")
+    assert !res.markdown.contains("Privacy Policy")
+    assert !res.markdown.contains("Sitemap")
+}
+
+test "test_layout_table_preserves_balanced_split_body_columns" {
+    let html: str = "<html><head><title>Balanced Two-Column Editorial</title></head><body><table><tr><td valign=\"top\"><p>Left column lead paragraph examining deterministic arena allocation, predictable cache-line traversal, and bounded memory growth across multi-pass HTML extraction engines operating with zero runtime heap churn.</p><p>Left column follow-up paragraph referencing the <a href=\"https://example.org/arena-spec\">arena specification</a> while demonstrating balanced prose mass, clear sentence punctuation, and low link density across side-by-side editorial columns.</p></td><td valign=\"top\"><p>Right column lead paragraph analyzing structural table classification, sibling character distributions, and defensive heuristics that preserve multi-column essays when both sides carry substantive editorial prose.</p><p>Right column closing paragraph citing our <a href=\"https://example.org/benchmarks\">corpus benchmarks</a> to confirm that balanced two-column HTML4 layouts remain completely intact without accidental pruning across both plain-text and Markdown renderers.</p></td></tr></table></body></html>"
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Left column lead paragraph examining deterministic arena allocation")
+    assert plain.contains("Left column follow-up paragraph referencing the")
+    assert plain.contains("Right column lead paragraph analyzing structural table classification")
+    assert plain.contains("Right column closing paragraph citing our")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("Left column lead paragraph examining deterministic arena allocation")
+    assert res.markdown.contains("Left column follow-up paragraph referencing the")
+    assert res.markdown.contains("Right column lead paragraph analyzing structural table classification")
+    assert res.markdown.contains("Right column closing paragraph citing our")
+    assert res.tables.len() == 0
+}
+
+test "test_data_table_with_caption_or_thead_never_pruned" {
+    let html: str = "<html><head><title>Financial Metrics Summary</title></head><body><div id=\"report\"><h1>Financial Performance Overview</h1><p>First substantive paragraph summarizing quarterly operational metrics and regional revenue performance across all reporting divisions.</p><p>Second substantive paragraph confirming that structured financial data tables with linked row labels preserve every cell intact.</p><table><caption>Quarterly Metrics</caption><tr><td>Quarter</td><td>Revenue</td></tr><tr><td><a href=\"https://example.org/metrics/q1\">Q1 Report</a></td><td>$12.4M (+8.2% YoY)</td></tr><tr><td><a href=\"https://example.org/metrics/q2\">Q2 Report</a></td><td>$14.1M (+11.5% YoY)</td></tr><tr><td><a href=\"https://example.org/metrics/q3\">Q3 Report</a></td><td>$15.8M (+12.0% YoY)</td></tr><tr><td><a href=\"https://example.org/metrics/q4\">Q4 Report</a></td><td>$17.2M (+14.1% YoY)</td></tr></table><table><thead><tr><th>Region</th><th>Revenue</th></tr></thead><tbody><tr><td><a href=\"https://example.org/regions/north\">North America</a></td><td>$31.5M (+9.4% YoY)</td></tr><tr><td><a href=\"https://example.org/regions/europe\">Europe Desk</a></td><td>$18.9M (+7.8% YoY)</td></tr><tr><td><a href=\"https://example.org/regions/apac\">Asia Pacific</a></td><td>$14.6M (+15.3% YoY)</td></tr></tbody></table></div></body></html>"
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Quarterly Metrics")
+    assert plain.contains("Q1 Report")
+    assert plain.contains("$12.4M (+8.2% YoY)")
+    assert plain.contains("Q4 Report")
+    assert plain.contains("$17.2M (+14.1% YoY)")
+    assert plain.contains("North America")
+    assert plain.contains("$31.5M (+9.4% YoY)")
+    assert plain.contains("Asia Pacific")
+    assert plain.contains("$14.6M (+15.3% YoY)")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.tables.len() == 2
+    assert res.tables[0].caption == "Quarterly Metrics"
+    assert res.tables[0].headers.len() == 2
+    assert res.tables[0].headers[0] == "Quarter"
+    assert res.tables[0].headers[1] == "Revenue"
+    assert res.tables[0].rows.len() == 4
+    assert res.tables[0].rows[0][0] == "Q1 Report"
+    assert res.tables[0].rows[0][1] == "$12.4M (+8.2% YoY)"
+    assert res.tables[0].rows[3][0] == "Q4 Report"
+    assert res.tables[0].rows[3][1] == "$17.2M (+14.1% YoY)"
+    assert res.tables[1].headers.len() == 2
+    assert res.tables[1].headers[0] == "Region"
+    assert res.tables[1].headers[1] == "Revenue"
+    assert res.tables[1].rows.len() == 3
+    assert res.tables[1].rows[0][0] == "North America"
+    assert res.tables[1].rows[0][1] == "$31.5M (+9.4% YoY)"
+    assert res.tables[1].rows[2][0] == "Asia Pacific"
+    assert res.tables[1].rows[2][1] == "$14.6M (+15.3% YoY)"
+    assert res.markdown.contains("| Quarter | Revenue |")
+    assert res.markdown.contains("| Q1 Report | $12.4M (+8.2% YoY) |")
+    assert res.markdown.contains("| Q2 Report | $14.1M (+11.5% YoY) |")
+    assert res.markdown.contains("| Q3 Report | $15.8M (+12.0% YoY) |")
+    assert res.markdown.contains("| Q4 Report | $17.2M (+14.1% YoY) |")
+    assert res.markdown.contains("| Region | Revenue |")
+    assert res.markdown.contains("| North America | $31.5M (+9.4% YoY) |")
+    assert res.markdown.contains("| Europe Desk | $18.9M (+7.8% YoY) |")
+    assert res.markdown.contains("| Asia Pacific | $14.6M (+15.3% YoY) |")
+}
+
+test "test_layout_table_single_cell_prose_skew_br_layout" {
+    let html: str = "<html><head><title>Legacy Essay Layout</title></head><body><table><tr><td valign=\"top\"><a href=\"https://example.org/home\">Site Home</a><br><a href=\"https://example.org/essays\">Essay Index</a><br><a href=\"https://example.org/books\">Book Catalog</a><br><a href=\"https://example.org/archive\">Yearly Archive</a><br><a href=\"https://example.org/links\">Bookmarks</a><br><a href=\"https://example.org/contact\">Contact Desk</a></td><td valign=\"top\">Early web essays frequently relied on simple two-column HTML4 tables without semantic paragraph tags or top-level headings. Authors separated distinct thoughts using double line breaks directly inside a single table cell.<br><br>When a deterministic extractor encounters a headerless layout table, strong character-mass skew and sentence punctuation inside one cell identify the real editorial body. Meanwhile, the narrow peer cell holding dense navigation links represents site chrome rather than tabular data.<br><br>Pruning the link-dense navigation column ensures that both plain-text and Markdown outputs preserve the complete essay cleanly without leaking sidebar menu entries.</td></tr></table></body></html>"
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Early web essays frequently relied on simple two-column HTML4 tables")
+    assert plain.contains("strong character-mass skew and sentence punctuation inside one cell")
+    assert plain.contains("preserve the complete essay cleanly without leaking sidebar menu entries")
+    assert !plain.contains("Site Home")
+    assert !plain.contains("Essay Index")
+    assert !plain.contains("Book Catalog")
+    assert !plain.contains("Yearly Archive")
+    assert !plain.contains("Bookmarks")
+    assert !plain.contains("Contact Desk")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("Early web essays frequently relied on simple two-column HTML4 tables")
+    assert res.markdown.contains("strong character-mass skew and sentence punctuation inside one cell")
+    assert res.markdown.contains("preserve the complete essay cleanly without leaking sidebar menu entries")
+    assert res.tables.len() == 0
+    assert !res.markdown.contains("Site Home")
+    assert !res.markdown.contains("Essay Index")
+    assert !res.markdown.contains("Book Catalog")
+    assert !res.markdown.contains("Yearly Archive")
+    assert !res.markdown.contains("Bookmarks")
+    assert !res.markdown.contains("Contact Desk")
+}

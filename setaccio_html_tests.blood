@@ -2178,3 +2178,80 @@ test "test_wave29c_preserves_comments_when_include_comments_true" {
     assert res_cmt.markdown.contains("Bob Martin")
     assert res_cmt.markdown.contains("Great breakdown — I am a contributing developer who writes about parsers and follow @bobm for notes.")
 }
+
+test "test_wave31b_short_and_long_boilerplate_text_cues" {
+    let html: str = "<html><head><title>Regional Grid Storage Engineering Report</title></head><body><article><h1>Regional Grid Storage Engineering Report</h1><p>Utility engineers deployed iron-air and sodium-ion storage arrays across three regional substations to stabilize evening ramp demand during autumn wind lulls.</p><p>Continuous inverter telemetry confirms that sub-second frequency regulation reduced peaking turbine dispatch by nearly forty percent over the winter trial quarter.</p><p>Independent grid auditors published open calibration datasets on example.org so municipal operators can verify round-trip efficiency metrics before procurement.</p><div class=\"b1\">GDPR notice</div><div class=\"b2\">© 2026 Example Media</div><div class=\"b3\">P.IVA 01234567890</div><div class=\"b4\">Subscribe to our newsletter for daily updates</div><div class=\"b5\">All rights reserved by Example Press</div></article></body></html>"
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Utility engineers deployed iron-air and sodium-ion storage arrays")
+    assert plain.contains("sub-second frequency regulation reduced peaking turbine dispatch")
+    assert plain.contains("Independent grid auditors published open calibration datasets")
+    assert !plain.contains("GDPR notice")
+    assert !plain.contains("© 2026 Example Media")
+    assert !plain.contains("P.IVA 01234567890")
+    assert !plain.contains("Subscribe to our newsletter")
+    assert !plain.contains("All rights reserved by Example Press")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("# Regional Grid Storage Engineering Report")
+    assert res.markdown.contains("Utility engineers deployed iron-air and sodium-ion storage arrays")
+    assert res.markdown.contains("sub-second frequency regulation reduced peaking turbine dispatch")
+    assert res.markdown.contains("Independent grid auditors published open calibration datasets")
+    assert !res.markdown.contains("GDPR notice")
+    assert !res.markdown.contains("© 2026 Example Media")
+    assert !res.markdown.contains("P.IVA 01234567890")
+    assert !res.markdown.contains("Subscribe to our newsletter")
+    assert !res.markdown.contains("All rights reserved by Example Press")
+}
+
+test "test_wave31b_phf_aria_roles_and_exact_attr_tokens" {
+    let html: str = "<html><head><title>Acoustic Monitoring Along Alpine Rail Tunnels</title></head><body><article><h1>Acoustic Monitoring Along Alpine Rail Tunnels</h1><p>Distributed fiber-optic acoustic sensors laid beside ballast beds detect wheel-flat vibrations several kilometers before freight trains reach high-gradient portals.</p><p>Trackside edge processors run deterministic spectral filters in fixed memory buffers, flagging anomalous bearing harmonics without transmitting raw audio streams.</p><p>Maintenance crews inspect verified mileage markers published through example.org operational bulletins to schedule preventive rail grinding overnight.</p><div role=\"  ContentInfo \">Footer legal notice</div><div role=\"COMPLEMENTARY\">Sidebar promo links</div><div class=\"Cookie-Banner\">Accept cookies to continue</div><div class=\"sr-only\">Skip to navigation</div><span itemprop=\"  dateModified \">2026-01-01</span></article></body></html>"
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Distributed fiber-optic acoustic sensors laid beside ballast beds")
+    assert plain.contains("Trackside edge processors run deterministic spectral filters")
+    assert plain.contains("Maintenance crews inspect verified mileage markers")
+    assert !plain.contains("Footer legal notice")
+    assert !plain.contains("Sidebar promo links")
+    assert !plain.contains("Accept cookies to continue")
+    assert !plain.contains("Skip to navigation")
+    assert !plain.contains("2026-01-01")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("# Acoustic Monitoring Along Alpine Rail Tunnels")
+    assert res.markdown.contains("Distributed fiber-optic acoustic sensors laid beside ballast beds")
+    assert res.markdown.contains("Trackside edge processors run deterministic spectral filters")
+    assert res.markdown.contains("Maintenance crews inspect verified mileage markers")
+    assert !res.markdown.contains("Footer legal notice")
+    assert !res.markdown.contains("Sidebar promo links")
+    assert !res.markdown.contains("Accept cookies to continue")
+    assert !res.markdown.contains("Skip to navigation")
+    assert !res.markdown.contains("2026-01-01")
+}
+
+test "test_wave31b_cmp_heavy_prev_guard_and_exact_boundaries" {
+    let html: str = "<html><head><title>Deterministic Attribute Scanners for HTML Extraction</title></head><body><article><h1>Deterministic Attribute Scanners for HTML Extraction</h1><div class=\"no-comments-layout\"><p>Deterministic attribute scanners evaluate class and identifier tokens in a single linear sweep without allocating temporary normalized strings across large archival documents.</p><p>Preceding guard tokens such as no, has, or without protect editorial layout containers from false-positive comment pruning when stylesheets mark disabled discussion states.</p><p>Exact token boundary checks documented at example.org ensure that consent overlays, discussion threads, and third-party recommendation modules are still removed cleanly on every run.</p></div><div id=\"onetrust-consent-sdk\"><p>We and our advertising partners store and access device identifiers to personalize announcements and measure audience engagement across partner domains.</p><p>Adjust your consent preferences below to manage storage purposes, vendor permissions, and regional privacy controls before continuing to the publication.</p></div><div class=\"article-comments\"><p>Reader one commented that deterministic token boundaries make automated regression testing far easier across multilingual news archives.</p><p>Reader two replied with benchmarks comparing single-pass attribute scanning against multi-pass regular expressions on archived pages.</p></div><div class=\"outbrain-widget\"><p>Sponsored discovery stories curated across partner networks highlight trending travel itineraries and consumer hardware comparisons.</p><p>Promoted recommendations update hourly based on aggregate click telemetry collected across syndicated publishing properties.</p></div></article></body></html>"
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Deterministic attribute scanners evaluate class and identifier tokens")
+    assert plain.contains("Preceding guard tokens such as no, has, or without protect editorial layout containers")
+    assert plain.contains("Exact token boundary checks documented at example.org")
+    assert !plain.contains("advertising partners store and access device identifiers")
+    assert !plain.contains("Adjust your consent preferences below")
+    assert !plain.contains("Reader one commented that deterministic token boundaries")
+    assert !plain.contains("Reader two replied with benchmarks")
+    assert !plain.contains("Sponsored discovery stories curated across partner networks")
+    assert !plain.contains("Promoted recommendations update hourly")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("# Deterministic Attribute Scanners for HTML Extraction")
+    assert res.markdown.contains("Deterministic attribute scanners evaluate class and identifier tokens")
+    assert res.markdown.contains("Preceding guard tokens such as no, has, or without protect editorial layout containers")
+    assert res.markdown.contains("Exact token boundary checks documented at example.org")
+    assert !res.markdown.contains("advertising partners store and access device identifiers")
+    assert !res.markdown.contains("Adjust your consent preferences below")
+    assert !res.markdown.contains("Reader one commented that deterministic token boundaries")
+    assert !res.markdown.contains("Reader two replied with benchmarks")
+    assert !res.markdown.contains("Sponsored discovery stories curated across partner networks")
+    assert !res.markdown.contains("Promoted recommendations update hourly")
+}

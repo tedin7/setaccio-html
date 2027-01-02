@@ -216,7 +216,7 @@ priv fn is_fizz_id_with_marker(av: str, marker_upper: u8, marker_lower: u8) -> b
 
 /// True when an element is a React 18/19 streaming SSR Suspense payload container (`<div hidden id="{p}S:{k}">`).
 priv fn is_react_ssr_suspense_div(dom: HtmlDom, nd: HtmlNode) -> bool {
-    if nd.kind != .Element || nd.text != "div" {
+    if nd.kind != .Element || nd.tag_id != TAG_DIV {
         return false
     }
     let a_st: u64 = nd.attr_start.to_u64()
@@ -233,7 +233,7 @@ priv fn is_react_ssr_suspense_div(dom: HtmlDom, nd: HtmlNode) -> bool {
 
 /// True when an element is a React 18/19 streaming SSR Fizz boundary bookmark (`<template id="{p}B:{k}">`).
 priv fn is_react_fizz_bookmark_template(dom: HtmlDom, nd: HtmlNode) -> bool {
-    if nd.kind != .Element || nd.text != "template" {
+    if nd.kind != .Element || nd.tag_id != TAG_TEMPLATE {
         return false
     }
     let a_st: u64 = nd.attr_start.to_u64()
@@ -284,17 +284,14 @@ priv fn is_pruned_element_inner(dom: HtmlDom, nd: HtmlNode, allow_aside: bool, a
     if nd.kind != .Element {
         return false
     }
-    let t: str = nd.text
-    if t == "body" || t == "html" {
+    let tid: u8 = nd.tag_id
+    let tf: u16 = nd.tag_flags
+    if tid == TAG_BODY || tid == TAG_HTML {
         return false
     }
-    if t == "script" || t == "style" || t == "noscript" || t == "svg"
-        || t == "iframe" || t == "template" || t == "head" || t == "nav"
-        || t == "footer" || (!allow_aside && t == "aside") || t == "button"
-        || (!allow_form && t == "form")
-        || t == "input" || t == "select" || t == "option" || t == "textarea"
-        || t == "dialog" || t == "canvas" || t == "menu" || t == "optgroup"
-        || t == "datalist" || t == "xmp"
+    if (tf & TF_PRUNED_TAG) != 0u16
+        || (!allow_aside && tid == TAG_ASIDE)
+        || (!allow_form && tid == TAG_FORM)
     {
         return true
     }
@@ -306,7 +303,7 @@ priv fn is_pruned_element_inner(dom: HtmlDom, nd: HtmlNode, allow_aside: bool, a
         let av: str = dom.attrs_pool[ai].value
         if an == "hidden" {
             if !eq_strip_ws_lower(av, "until-found")
-                && t != "main" && !is_react_ssr_suspense_div(dom, nd)
+                && tid != TAG_MAIN && !is_react_ssr_suspense_div(dom, nd)
             {
                 return true
             }
@@ -316,8 +313,8 @@ priv fn is_pruned_element_inner(dom: HtmlDom, nd: HtmlNode, allow_aside: bool, a
             }
         } else if an == "aria-hidden" {
             if eq_strip_ws_lower(av, "true")
-                && t != "p" && t != "article" && t != "main"
-                && t != "div" && t != "section"
+                && tid != TAG_P && tid != TAG_ARTICLE && tid != TAG_MAIN
+                && tid != TAG_DIV && tid != TAG_SECTION
             {
                 return true
             }
@@ -352,19 +349,6 @@ pub fn is_pruned_element(dom: HtmlDom, node_idx: u64) -> bool {
     is_pruned_element_inner(dom, dom.nodes[node_idx], false, false)
 }
 
-/// Elements whose descendants should not contribute to button/text/stat scans.
-priv fn is_raw_skip_tag(tag: str) -> bool {
-    tag == "script" || tag == "style" || tag == "noscript" || tag == "svg"
-        || tag == "iframe" || tag == "template" || tag == "head" || tag == "canvas"
-        || tag == "xmp"
-}
-
-/// Check whether a tag is a structural container eligible for density/boilerplate pruning.
-priv fn is_container_tag(tag: str) -> bool {
-    tag == "div" || tag == "ul" || tag == "ol" || tag == "section"
-        || tag == "header" || tag == "table" || tag == "dl"
-}
-
 /// True when an element carries a layout/presentational ARIA role (`presentation` or `none`).
 priv fn is_layout_role(dom: HtmlDom, nd: HtmlNode) -> bool {
     if nd.kind != .Element || nd.attr_len == 0u16 {
@@ -383,16 +367,11 @@ priv fn is_layout_role(dom: HtmlDom, nd: HtmlNode) -> bool {
     false
 }
 
-/// Check whether a tag is a candidate root container for main-content selection.
-priv fn is_main_candidate_tag(tag: str) -> bool {
-    tag == "article" || tag == "main" || tag == "div" || tag == "section" || tag == "body"
-}
-
 /// Block-level prose/layout tags checked when classifying legacy structural layout tables.
-priv fn is_layout_block_tag(tag: str) -> bool {
-    tag == "p" || tag == "div" || tag == "h1" || tag == "h2" || tag == "h3"
-        || tag == "h4" || tag == "blockquote" || tag == "pre" || tag == "ul"
-        || tag == "ol" || tag == "section" || tag == "article" || tag == "main"
+priv fn is_layout_block_tag(tid: u8, tf: u16) -> bool {
+    tid == TAG_P || tid == TAG_DIV || tid == TAG_H1 || tid == TAG_H2 || tid == TAG_H3
+        || tid == TAG_H4 || tid == TAG_BLOCKQUOTE || tid == TAG_PRE || (tf & TF_LIST) != 0u16
+        || tid == TAG_SECTION || tid == TAG_ARTICLE || tid == TAG_MAIN
 }
 
 /// Class-agnostic detector for legacy HTML4/CSS-less layout `<table>` wrappers.
@@ -403,7 +382,7 @@ priv fn is_structural_layout_table(dom: HtmlDom, tbl_idx: u64, tbl_chars: u64) -
         return false
     }
     let tnd: HtmlNode = dom.nodes[tbl_idx]
-    if tnd.kind != .Element || tnd.text != "table" {
+    if tnd.kind != .Element || tnd.tag_id != TAG_TABLE {
         return false
     }
     // 1. Explicit layout ARIA role
@@ -455,20 +434,21 @@ priv fn is_structural_layout_table(dom: HtmlDom, tbl_idx: u64, tbl_chars: u64) -
         if cnd.kind != .Element {
             continue
         }
-        let ctag: str = cnd.text
-        if cur != tbl_idx && is_raw_skip_tag(ctag) {
+        let ctid: u8 = cnd.tag_id
+        let ctf: u16 = cnd.tag_flags
+        if cur != tbl_idx && (ctf & TF_RAW_SKIP) != 0u16 {
             continue
         }
         // 3. Nested <table> element immediately signals an outer layout wrapper
-        if cur != tbl_idx && ctag == "table" {
+        if cur != tbl_idx && ctid == TAG_TABLE {
             return true
         }
         visited += 1
-        if ctag == "thead" {
+        if ctid == TAG_THEAD {
             has_thead = true
-        } else if ctag == "th" {
+        } else if ctid == TAG_TH {
             th_count += 1
-        } else if ctag == "tr" {
+        } else if ctid == TAG_TR {
             tr_count += 1
             let cols: u64 = 0
             let rch: u64 = cnd.first_child.to_u64()
@@ -476,8 +456,8 @@ priv fn is_structural_layout_table(dom: HtmlDom, tbl_idx: u64, tbl_chars: u64) -
             while rch != 0 && rch < n && rscan < 2048 {
                 rscan += 1
                 let rnd: HtmlNode = dom.nodes[rch]
-                if rnd.kind == .Element && !is_raw_skip_tag(rnd.text) {
-                    if rnd.text == "td" || rnd.text == "th" {
+                if rnd.kind == .Element && (rnd.tag_flags & TF_RAW_SKIP) == 0u16 {
+                    if rnd.tag_id == TAG_TD || rnd.tag_id == TAG_TH {
                         cols += 1
                     }
                 }
@@ -486,7 +466,7 @@ priv fn is_structural_layout_table(dom: HtmlDom, tbl_idx: u64, tbl_chars: u64) -
             if cols > max_row_cols {
                 max_row_cols = cols
             }
-        } else if ctag == "td" {
+        } else if ctid == TAG_TD {
             let p_in_td: u64 = 0
             let br_in_td: u64 = 0
             let h_in_td: bool = false
@@ -519,19 +499,20 @@ priv fn is_structural_layout_table(dom: HtmlDom, tbl_idx: u64, tbl_chars: u64) -
                 if gnd.kind != .Element {
                     continue
                 }
-                let gtag: str = gnd.text
-                if is_raw_skip_tag(gtag) {
+                let gtid: u8 = gnd.tag_id
+                let gtf: u16 = gnd.tag_flags
+                if (gtf & TF_RAW_SKIP) != 0u16 {
                     continue
                 }
-                if gtag == "table" {
+                if gtid == TAG_TABLE {
                     return true
                 }
                 visited += 1
-                if gtag == "thead" {
+                if gtid == TAG_THEAD {
                     has_thead = true
-                } else if gtag == "th" {
+                } else if gtid == TAG_TH {
                     th_count += 1
-                } else if gtag == "tr" {
+                } else if gtid == TAG_TR {
                     tr_count += 1
                     let gcols: u64 = 0
                     let grch: u64 = gnd.first_child.to_u64()
@@ -539,8 +520,8 @@ priv fn is_structural_layout_table(dom: HtmlDom, tbl_idx: u64, tbl_chars: u64) -
                     while grch != 0 && grch < n && grscan < 2048 {
                         grscan += 1
                         let grnd: HtmlNode = dom.nodes[grch]
-                        if grnd.kind == .Element && !is_raw_skip_tag(grnd.text) {
-                            if grnd.text == "td" || grnd.text == "th" {
+                        if grnd.kind == .Element && (grnd.tag_flags & TF_RAW_SKIP) == 0u16 {
+                            if grnd.tag_id == TAG_TD || grnd.tag_id == TAG_TH {
                                 gcols += 1
                             }
                         }
@@ -549,15 +530,15 @@ priv fn is_structural_layout_table(dom: HtmlDom, tbl_idx: u64, tbl_chars: u64) -
                     if gcols > max_row_cols {
                         max_row_cols = gcols
                     }
-                } else if gtag == "p" {
+                } else if gtid == TAG_P {
                     p_in_td += 1
                     has_any_block_tag = true
-                } else if gtag == "br" {
+                } else if gtid == TAG_BR {
                     br_in_td += 1
-                } else if gtag == "h1" || gtag == "h2" || gtag == "h3" || gtag == "h4" {
+                } else if gtid == TAG_H1 || gtid == TAG_H2 || gtid == TAG_H3 || gtid == TAG_H4 {
                     h_in_td = true
                     has_any_block_tag = true
-                } else if is_layout_block_tag(gtag) {
+                } else if is_layout_block_tag(gtid, gtf) {
                     has_any_block_tag = true
                 }
                 tmp_ch.clear()
@@ -589,7 +570,7 @@ priv fn is_structural_layout_table(dom: HtmlDom, tbl_idx: u64, tbl_chars: u64) -
                 break
             }
             continue
-        } else if is_layout_block_tag(ctag) {
+        } else if is_layout_block_tag(ctid, ctf) {
             has_any_block_tag = true
         }
 
@@ -640,19 +621,19 @@ priv fn is_structural_layout_table(dom: HtmlDom, tbl_idx: u64, tbl_chars: u64) -
 }
 
 /// Allow Pass 3 descent into main candidates and through layout tables (`table`/`tbody`/`tr`/`td`).
-priv fn is_layout_descent_child(dom: HtmlDom, cur_tag: str, ch_idx: u64, ch_tc: u64, ch_nd: HtmlNode) -> bool {
+priv fn is_layout_descent_child(dom: HtmlDom, cur_id: u8, ch_idx: u64, ch_tc: u64, ch_nd: HtmlNode) -> bool {
     if ch_nd.kind != .Element {
         return false
     }
-    let ch_tag: str = ch_nd.text
-    if is_main_candidate_tag(ch_tag) {
+    if (ch_nd.tag_flags & TF_MAIN_CAND) != 0u16 {
         return true
     }
-    if ch_tag == "table" && (is_layout_role(dom, ch_nd) || is_structural_layout_table(dom, ch_idx, ch_tc)) {
+    let ch_id: u8 = ch_nd.tag_id
+    if ch_id == TAG_TABLE && (is_layout_role(dom, ch_nd) || is_structural_layout_table(dom, ch_idx, ch_tc)) {
         return true
     }
-    if ch_tag == "tbody" || ch_tag == "tr" || ch_tag == "td" {
-        return cur_tag == "table" || cur_tag == "tbody" || cur_tag == "tr"
+    if ch_id == TAG_TBODY || ch_id == TAG_TR || ch_id == TAG_TD {
+        return cur_id == TAG_TABLE || cur_id == TAG_TBODY || cur_id == TAG_TR
     }
     false
 }
@@ -1743,7 +1724,8 @@ priv fn is_pass3_chrome_container(dom: HtmlDom, nd: HtmlNode, f: u16) -> bool {
     if nd.kind != .Element || nd.attr_len == 0u16 {
         return false
     }
-    if nd.text == "body" || nd.text == "article" || nd.text == "main" {
+    let tid: u8 = nd.tag_id
+    if tid == TAG_BODY || tid == TAG_ARTICLE || tid == TAG_MAIN {
         return false
     }
     if (f & F_ART_OR_MAIN) != 0u16 || is_article_body_attr(dom, nd) || has_positive_article_attr(dom, nd) {
@@ -2069,7 +2051,7 @@ priv fn node_match_cmp_or_heavy(
     if nd.kind != .Element || nd.attr_len == 0u16 {
         return 0u8
     }
-    let is_div_or_sec: bool = nd.text == "div" || nd.text == "section"
+    let is_div_or_sec: bool = nd.tag_id == TAG_DIV || nd.tag_id == TAG_SECTION
     let has_adv_id: bool = false
     let cls_has_adv_cue: bool = false
     let matched_heavy: bool = false
@@ -2285,8 +2267,9 @@ priv fn is_pure_comment_container(dom: HtmlDom, nd: HtmlNode) -> bool {
     if nd.kind != .Element || nd.attr_len == 0u16 {
         return false
     }
-    let t: str = nd.text
-    if t != "div" && t != "section" && t != "ol" && t != "ul" && t != "dl" && t != "aside" {
+    let tid: u8 = nd.tag_id
+    let tf: u16 = nd.tag_flags
+    if tid != TAG_DIV && tid != TAG_SECTION && (tf & TF_LIST) == 0u16 && tid != TAG_DL && tid != TAG_ASIDE {
         return false
     }
     let matched: bool = false
@@ -2378,7 +2361,7 @@ priv fn is_pure_comment_container(dom: HtmlDom, nd: HtmlNode) -> bool {
         }
         ai += 1
     }
-    if has_nav_token && !((t == "ol" || t == "ul") && has_explicit_list_cue) {
+    if has_nav_token && !((tf & TF_LIST) != 0u16 && has_explicit_list_cue) {
         return false
     }
     matched
@@ -2390,8 +2373,8 @@ priv fn is_comment_subtree_stopper(dom: HtmlDom, nd: HtmlNode) -> bool {
     if nd.kind != .Element {
         return false
     }
-    let t: str = nd.text
-    if t == "form" || t == "nav" || t == "footer" || t == "aside" {
+    let tid: u8 = nd.tag_id
+    if tid == TAG_FORM || tid == TAG_NAV || tid == TAG_FOOTER || tid == TAG_ASIDE {
         return true
     }
     if nd.attr_len == 0u16 {
@@ -2751,9 +2734,9 @@ priv fn is_article_flow_parent(dom: HtmlDom, keep: [bool], parent_idx: u64) -> b
         if keep[sib] {
             let snd: HtmlNode = dom.nodes[sib]
             if snd.kind == .Element {
-                if snd.text == "p" {
+                if snd.tag_id == TAG_P {
                     direct_p += 1
-                } else if snd.text == "h1" || snd.text == "h2" {
+                } else if snd.tag_id == TAG_H1 || snd.tag_id == TAG_H2 {
                     direct_h += 1
                 }
                 if direct_p >= 2 && direct_h >= 1 {
@@ -2798,8 +2781,8 @@ priv fn p_may_be_allowed_html(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
                     return true
                 }
             } else if cnd.kind == .Element
-                && (cnd.text == "strong" || cnd.text == "b" || cnd.text == "small"
-                    || cnd.text == "span" || cnd.text == "code" || cnd.text == "abbr")
+                && (cnd.tag_id == TAG_STRONG || cnd.tag_id == TAG_B || cnd.tag_id == TAG_SMALL
+                    || cnd.tag_id == TAG_SPAN || cnd.tag_id == TAG_CODE || cnd.tag_id == TAG_ABBR)
             {
                 let gc: u64 = cnd.first_child.to_u64()
                 while gc != 0 && gc < n {
@@ -2881,7 +2864,7 @@ priv fn node_may_be_comment_notify(dom: HtmlDom, keep: [bool], idx: u64) -> bool
                 if i < tn {
                     return bytes_start_with_notify_ci(t, i)
                 }
-            } else if cnd.kind == .Element && (cnd.text == "label" || cnd.text == "span") {
+            } else if cnd.kind == .Element && (cnd.tag_id == TAG_LABEL || cnd.tag_id == TAG_SPAN) {
                 let gc: u64 = cnd.first_child.to_u64()
                 while gc != 0 && gc < n {
                     if gc > ch && keep[gc] && dom.nodes[gc].kind == .Text {
@@ -2948,8 +2931,8 @@ priv fn node_has_guillemet_cue(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
                     return true
                 }
             } else if cnd.kind == .Element
-                && (cnd.text == "a" || cnd.text == "span" || cnd.text == "strong"
-                    || cnd.text == "b" || cnd.text == "em" || cnd.text == "small")
+                && (cnd.tag_id == TAG_A || cnd.tag_id == TAG_SPAN || cnd.tag_id == TAG_STRONG
+                    || cnd.tag_id == TAG_B || cnd.tag_id == TAG_EM || cnd.tag_id == TAG_SMALL)
             {
                 let gc: u64 = cnd.first_child.to_u64()
                 let gscan: u64 = 0
@@ -2990,9 +2973,9 @@ priv fn node_may_be_feedburner(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
                     return true
                 }
             } else if cnd.kind == .Element
-                && (cnd.text == "a" || cnd.text == "span" || cnd.text == "strong"
-                    || cnd.text == "b" || cnd.text == "em" || cnd.text == "small"
-                    || cnd.text == "p" || cnd.text == "label")
+                && (cnd.tag_id == TAG_A || cnd.tag_id == TAG_SPAN || cnd.tag_id == TAG_STRONG
+                    || cnd.tag_id == TAG_B || cnd.tag_id == TAG_EM || cnd.tag_id == TAG_SMALL
+                    || cnd.tag_id == TAG_P || cnd.tag_id == TAG_LABEL)
             {
                 let gc: u64 = cnd.first_child.to_u64()
                 let gscan: u64 = 0
@@ -3017,7 +3000,7 @@ priv fn is_cold_comment_hint_node(
     keep: [bool],
     stats: [NodeStats],
     nd: HtmlNode,
-    tag: str,
+    tid: u8,
     i2: u64,
     tc: u32,
     pc: u16,
@@ -3030,7 +3013,7 @@ priv fn is_cold_comment_hint_node(
     if h1c != 0u16 || tblc != 0u16 {
         return false
     }
-    if tag == "p"
+    if tid == TAG_P
         && (p_has_allowed_tags_attr(dom, nd) || p_may_be_allowed_html(dom, keep, i2))
     {
         let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, i2, 480))
@@ -3038,7 +3021,7 @@ priv fn is_cold_comment_hint_node(
             return true
         }
     }
-    if (tag == "p" || tag == "label") && codec == 0u16 && bqc == 0u16
+    if (tid == TAG_P || tid == TAG_LABEL) && codec == 0u16 && bqc == 0u16
         && tc >= 28u32 && tc < 80u32 && node_may_be_comment_notify(dom, keep, i2)
     {
         let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, i2, 80))
@@ -3048,7 +3031,7 @@ priv fn is_cold_comment_hint_node(
             return true
         }
     }
-    if (tag == "p" || tag == "div") && codec == 0u16 && bqc == 0u16 && pc <= 1u16 {
+    if (tid == TAG_P || tid == TAG_DIV) && codec == 0u16 && bqc == 0u16 && pc <= 1u16 {
         if tc >= 16u32 && tc < 180u32 && lcnt >= 2u16 && node_has_guillemet_cue(dom, keep, i2) {
             let raw_g: str = collect_node_text_bounded(dom, keep, stats, i2, 220)
             if is_guillemet_nav_text(raw_g) {
@@ -3074,7 +3057,7 @@ priv fn is_single_p_wrapper(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
         return false
     }
     let nd: HtmlNode = dom.nodes[idx]
-    if nd.kind != .Element || nd.text != "div" {
+    if nd.kind != .Element || nd.tag_id != TAG_DIV {
         return false
     }
     let p_children: u64 = 0
@@ -3087,7 +3070,7 @@ priv fn is_single_p_wrapper(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
                     return false
                 }
             } else if cnd.kind == .Element {
-                if cnd.text == "p" {
+                if cnd.tag_id == TAG_P {
                     p_children += 1
                     if p_children > 1 {
                         return false
@@ -3372,10 +3355,11 @@ priv fn itemprop_has_article_body_token(av: str, allow_main_entity: bool) -> boo
 
 /// True when an element carries semantic `itemprop="articleBody"` or `itemprop="mainEntityOfPage"`.
 priv fn is_article_body_attr(dom: HtmlDom, nd: HtmlNode) -> bool {
-    if nd.kind != .Element || nd.attr_len == 0u16 || nd.text == "p" {
+    let tid: u8 = nd.tag_id
+    if nd.kind != .Element || nd.attr_len == 0u16 || tid == TAG_P {
         return false
     }
-    let allow_main_entity: bool = nd.text != "span" && nd.text != "meta" && nd.text != "time"
+    let allow_main_entity: bool = tid != TAG_SPAN && tid != TAG_META && tid != TAG_TIME
     let a_st: u64 = nd.attr_start.to_u64()
     let a_en: u64 = a_st + nd.attr_len.to_u64()
     let ai: u64 = a_st
@@ -3421,18 +3405,19 @@ priv fn node_semantic_multiplier(dom: HtmlDom, nd: HtmlNode) -> f64 {
     if nd.kind != .Element {
         return 1.0
     }
+    let tid: u8 = nd.tag_id
     if nd.attr_len == 0u16 {
-        if nd.text == "article" || nd.text == "main" {
+        if tid == TAG_ARTICLE || tid == TAG_MAIN {
             return 1.65
         }
-        if nd.text == "body" {
+        if tid == TAG_BODY {
             return 0.50
         }
         return 1.0
     }
     let has_body_cue: bool = false
     let has_main_role: bool = false
-    let allow_main_entity: bool = nd.text != "span" && nd.text != "meta" && nd.text != "time"
+    let allow_main_entity: bool = tid != TAG_SPAN && tid != TAG_META && tid != TAG_TIME
     let a_st: u64 = nd.attr_start.to_u64()
     let a_en: u64 = a_st + nd.attr_len.to_u64()
     let ai: u64 = a_st
@@ -3460,10 +3445,10 @@ priv fn node_semantic_multiplier(dom: HtmlDom, nd: HtmlNode) -> f64 {
     if has_body_cue {
         return 2.8
     }
-    if nd.text == "article" || nd.text == "main" || has_main_role {
+    if tid == TAG_ARTICLE || tid == TAG_MAIN || has_main_role {
         return 1.65
     }
-    if nd.text == "body" {
+    if tid == TAG_BODY {
         return 0.50
     }
     1.0
@@ -3712,7 +3697,8 @@ priv fn is_popup_or_lightbox_attr(dom: HtmlDom, nd: HtmlNode) -> bool {
 priv fn is_substantive_reference_list(
     dom: HtmlDom,
     nd: HtmlNode,
-    tag: str,
+    tid: u8,
+    tf: u16,
     child_ref_list: bool,
     tc: u32,
     lc: u32,
@@ -3726,10 +3712,10 @@ priv fn is_substantive_reference_list(
     if non_link < 600u32 || punc < 20u32 || lc.to_u64() * 100 >= tc.to_u64() * 70 {
         return false
     }
-    if tag == "ol" || tag == "ul" || tag == "dl" {
+    if (tf & TF_LIST) != 0u16 || tid == TAG_DL {
         return non_link.to_u64() >= lcnt.to_u64() * 14 && node_boilerplate_attr_level(dom, nd) == 0
     }
-    if tag == "div" || tag == "section" {
+    if tid == TAG_DIV || tid == TAG_SECTION {
         return child_ref_list && node_boilerplate_attr_level(dom, nd) == 0
     }
     false
@@ -3764,11 +3750,11 @@ priv fn is_citation_fragment_anchor(dom: HtmlDom, nd: HtmlNode, tc: u32) -> bool
     }
     let n: u64 = dom.nodes.len()
     let p: u64 = nd.parent.to_u64()
-    if p < n && dom.nodes[p].kind == .Element && dom.nodes[p].text == "sup" {
+    if p < n && dom.nodes[p].kind == .Element && dom.nodes[p].tag_id == TAG_SUP {
         return true
     }
     let fc: u64 = nd.first_child.to_u64()
-    if fc != 0 && fc < n && dom.nodes[fc].kind == .Element && dom.nodes[fc].text == "sup" {
+    if fc != 0 && fc < n && dom.nodes[fc].kind == .Element && dom.nodes[fc].tag_id == TAG_SUP {
         return true
     }
     false
@@ -3990,14 +3976,14 @@ priv fn count_surviving_chars(dom: HtmlDom, keep: [bool], start_idx: u64) -> u64
     total
 }
 
-priv fn is_hub_small_text_tag(tag: str) -> bool {
-    tag == "div" || tag == "section" || tag == "table" || tag == "tr"
-        || tag == "ul" || tag == "ol" || tag == "p" || tag == "span"
+priv fn is_hub_small_text_tag(tid: u8, tf: u16) -> bool {
+    tid == TAG_DIV || tid == TAG_SECTION || tid == TAG_TABLE || tid == TAG_TR
+        || (tf & TF_LIST) != 0u16 || tid == TAG_P || tid == TAG_SPAN
 }
 
-priv fn is_hub_root_candidate_tag(tag: str) -> bool {
-    tag == "section" || tag == "table" || tag == "ol"
-        || tag == "ul" || tag == "article" || tag == "div"
+priv fn is_hub_root_candidate_tag(tid: u8, tf: u16) -> bool {
+    tid == TAG_SECTION || tid == TAG_TABLE || (tf & TF_LIST) != 0u16
+        || tid == TAG_ARTICLE || tid == TAG_DIV
 }
 
 /// Fallback selector for link-hub / news-aggregator / blog-index pages where link-density
@@ -4041,7 +4027,7 @@ priv fn run_link_hub_fallback(
                 }
                 ch = dom.nodes[ch].next_sibling.to_u64()
             }
-            if nd.kind == .Element && nd.text == "h1" {
+            if nd.kind == .Element && nd.tag_id == TAG_H1 {
                 h1c = sat_add_u16(h1c, 1u16)
             }
             hub_chars[b1] = tc
@@ -4065,9 +4051,9 @@ priv fn run_link_hub_fallback(
                     && (node_boilerplate_attr_level(dom, nd) >= 2 || has_chrome_class_token(dom, nd))
                 {
                     prune_hub = true
-                } else if nd.text == "header" && (hh1 == 0u16 || hc < 160) {
+                } else if nd.tag_id == TAG_HEADER && (hh1 == 0u16 || hc < 160) {
                     prune_hub = true
-                } else if hh1 == 0u16 && hc > 0 && hc < 180 && is_hub_small_text_tag(nd.text) {
+                } else if hh1 == 0u16 && hc > 0 && hc < 180 && is_hub_small_text_tag(nd.tag_id, nd.tag_flags) {
                     let low_txt: str = ascii_lower(collect_node_text_bounded_u32(dom, hub_keep, hub_chars, p1, 240))
                     if has_strong_boilerplate_text(low_txt)
                         || has_disclosure_boilerplate_text(low_txt)
@@ -4122,7 +4108,7 @@ priv fn run_link_hub_fallback(
             }
             hub_chars[b2] = tc
             hub_tags[b2] = tags
-            if nd.kind == .Element && nd.text == "body" {
+            if nd.kind == .Element && nd.tag_id == TAG_BODY {
                 if !has_body || b2 < body_idx {
                     body_idx = b2
                     has_body = true
@@ -4153,7 +4139,7 @@ priv fn run_link_hub_fallback(
             if nd.kind == .Element {
                 let hc: u64 = hub_chars[r].to_u64()
                 let ht: u64 = hub_tags[r].to_u64()
-                if nd.text == "main" && hc >= 150 && hc * 100 >= body_chars * 25 {
+                if nd.tag_id == TAG_MAIN && hc >= 150 && hc * 100 >= body_chars * 25 {
                     if !best_main_found || hc > best_main_chars
                         || (hc == best_main_chars && ht < best_main_tags)
                         || (hc == best_main_chars && ht == best_main_tags && r > best_main_idx)
@@ -4163,7 +4149,7 @@ priv fn run_link_hub_fallback(
                         best_main_chars = hc
                         best_main_tags = ht
                     }
-                } else if is_hub_root_candidate_tag(nd.text)
+                } else if is_hub_root_candidate_tag(nd.tag_id, nd.tag_flags)
                     && hc >= 600 && hc * 100 >= body_chars * 65
                 {
                     if !best_tight_found || ht < best_tight_tags
@@ -4244,14 +4230,14 @@ priv fn is_structured_data_table(dom: HtmlDom, tbl_idx: u64) -> bool {
         if cnd.kind != .Element {
             continue
         }
-        let ctag: str = cnd.text
-        if cur != tbl_idx && (ctag == "table" || is_raw_skip_tag(ctag)) {
+        let ctid: u8 = cnd.tag_id
+        if cur != tbl_idx && (ctid == TAG_TABLE || (cnd.tag_flags & TF_RAW_SKIP) != 0u16) {
             continue
         }
         visited += 1
-        if ctag == "thead" {
+        if ctid == TAG_THEAD {
             return true
-        } else if ctag == "th" {
+        } else if ctid == TAG_TH {
             th_count += 1
             if th_count >= 2 {
                 return true
@@ -4303,9 +4289,9 @@ priv fn starts_with_related_heading(
         return false
     }
     let hnd: HtmlNode = dom.nodes[first_ch]
-    let htag: str = hnd.text
-    if htag != "h2" && htag != "h3" && htag != "h4" && htag != "h5"
-        && htag != "p" && htag != "div" && htag != "span"
+    let htid: u8 = hnd.tag_id
+    if htid != TAG_H2 && htid != TAG_H3 && htid != TAG_H4 && htid != TAG_H5
+        && htid != TAG_P && htid != TAG_DIV && htid != TAG_SPAN
     {
         return false
     }
@@ -4368,7 +4354,7 @@ priv fn starts_with_related_heading(
 
 /// True when an element is a non-body Schema.org microdata `<span>`/`<meta>` field.
 priv fn is_non_body_microdata_span(dom: HtmlDom, nd: HtmlNode) -> bool {
-    if nd.kind != .Element || (nd.text != "span" && nd.text != "meta") || nd.attr_len == 0u16 {
+    if nd.kind != .Element || (nd.tag_id != TAG_SPAN && nd.tag_id != TAG_META) || nd.attr_len == 0u16 {
         return false
     }
     let a_st: u64 = nd.attr_start.to_u64()
@@ -4406,12 +4392,11 @@ priv fn form_has_email_input(dom: HtmlDom, form_idx: u64, p_count: u16) -> bool 
         if cnd.kind != .Element {
             continue
         }
-        let ctag: str = cnd.text
-        if is_raw_skip_tag(ctag) {
+        if (cnd.tag_flags & TF_RAW_SKIP) != 0u16 {
             continue
         }
         visited += 1
-        if ctag == "input" && cnd.attr_len > 0u16 {
+        if cnd.tag_id == TAG_INPUT && cnd.attr_len > 0u16 {
             let has_type: bool = false
             let is_text_type: bool = false
             let has_email_name_or_id: bool = false
@@ -4472,7 +4457,7 @@ priv fn has_share_link_cluster(dom: HtmlDom, keep: [bool], root_idx: u64) -> boo
             continue
         }
         visited += 1
-        if cnd.text == "a" {
+        if cnd.tag_id == TAG_A {
             if cnd.attr_len > 0u16 {
                 let a_st: u64 = cnd.attr_start.to_u64()
                 let a_en: u64 = a_st + cnd.attr_len.to_u64()
@@ -4557,7 +4542,7 @@ priv fn count_comment_hrefs_bounded(dom: HtmlDom, keep: [bool], root_idx: u64) -
             continue
         }
         visited += 1
-        if cnd.text == "a" {
+        if cnd.tag_id == TAG_A {
             if cnd.attr_len > 0u16 {
                 let a_st: u64 = cnd.attr_start.to_u64()
                 let a_en: u64 = a_st + cnd.attr_len.to_u64()
@@ -4612,7 +4597,7 @@ priv fn has_repeated_comment_items(
         pre_scan += 1
         if pch > parent_idx && keep[pch] && stats[pch].total_chars > 0u32 {
             let pcnd: HtmlNode = dom.nodes[pch]
-            if pcnd.kind == .Element && (pcnd.text == "li" || pcnd.text == "div") {
+            if pcnd.kind == .Element && (pcnd.tag_id == TAG_LI || pcnd.tag_id == TAG_DIV) {
                 pre_cnt += 1
             }
         }
@@ -4630,9 +4615,9 @@ priv fn has_repeated_comment_items(
         scanned += 1
         if ch > parent_idx && keep[ch] && stats[ch].total_chars > 0u32 {
             let cnd: HtmlNode = dom.nodes[ch]
-            if cnd.kind == .Element && (cnd.text == "li" || cnd.text == "div") {
+            if cnd.kind == .Element && (cnd.tag_id == TAG_LI || cnd.tag_id == TAG_DIV) {
                 let sig: str = child_struct_sig(dom, keep, ch)
-                let rich: bool = cnd.text == "li" || sig.contains(",")
+                let rich: bool = cnd.tag_id == TAG_LI || sig.contains(",")
                 let found: bool = false
                 let si: u64 = 0
                 while si < sigs.len() {
@@ -4675,10 +4660,11 @@ priv fn is_comment_heading_node(
     if hnd.kind != .Element {
         return false
     }
-    let htag: str = hnd.text
-    if htag != "h2" && htag != "h3" && htag != "h4" && htag != "h5" && htag != "h6"
-        && htag != "p" && htag != "div" && htag != "span"
-        && htag != "strong" && htag != "b" && htag != "legend"
+    let htid: u8 = hnd.tag_id
+    let htf: u16 = hnd.tag_flags
+    if !((htf & TF_HEADING) != 0u16 && htid != TAG_H1)
+        && htid != TAG_P && htid != TAG_DIV && htid != TAG_SPAN
+        && htid != TAG_STRONG && htid != TAG_B && hnd.text != "legend"
     {
         return false
     }
@@ -4751,7 +4737,7 @@ priv fn has_preceding_comment_heading(
                 if !is_whitespace_only(snd.text) {
                     last_el = 0
                 }
-            } else if snd.kind == .Element && snd.text != "hr" && stats[sib].total_chars > 0u32 {
+            } else if snd.kind == .Element && snd.tag_id != TAG_HR && stats[sib].total_chars > 0u32 {
                 last_el = sib
             }
         }
@@ -4767,7 +4753,7 @@ priv fn has_direct_img_child(dom: HtmlDom, nd: HtmlNode) -> bool {
     while ch != 0 && ch < n && scanned < 32 {
         scanned += 1
         let cnd: HtmlNode = dom.nodes[ch]
-        if cnd.kind == .Element && cnd.text == "img" {
+        if cnd.kind == .Element && cnd.tag_id == TAG_IMG {
             return true
         }
         ch = cnd.next_sibling.to_u64()
@@ -4827,9 +4813,9 @@ priv fn node_may_be_gallery_or_credit(dom: HtmlDom, keep: [bool], idx: u64, skip
                     return true
                 }
             } else if cnd.kind == .Element
-                && (cnd.text == "a" || cnd.text == "span" || cnd.text == "em"
-                    || cnd.text == "i" || cnd.text == "strong" || cnd.text == "b"
-                    || cnd.text == "small" || cnd.text == "cite" || cnd.text == "p")
+                && (cnd.tag_id == TAG_A || cnd.tag_id == TAG_SPAN || cnd.tag_id == TAG_EM
+                    || cnd.tag_id == TAG_I || cnd.tag_id == TAG_STRONG || cnd.tag_id == TAG_B
+                    || cnd.tag_id == TAG_SMALL || cnd.text == "cite" || cnd.tag_id == TAG_P)
             {
                 let gc: u64 = cnd.first_child.to_u64()
                 let gscan: u64 = 0
@@ -5059,13 +5045,13 @@ priv fn run_pass1_mark_and_prune(
         i0 -= 1
         let nd0: HtmlNode = dom.nodes[i0]
         if nd0.kind == .Element {
-            let t0: str = nd0.text
-            if is_raw_skip_tag(t0) {
+            let tid0: u8 = nd0.tag_id
+            if (nd0.tag_flags & TF_RAW_SKIP) != 0u16 {
                 continue
             }
-            let art_m: bool = t0 == "article" || t0 == "main" || is_article_body_attr(dom, nd0)
-            let tbl_h1: bool = t0 == "table" || t0 == "h1"
-            let pc0: u16 = if t0 == "p" { 1u16 } else { 0u16 }
+            let art_m: bool = tid0 == TAG_ARTICLE || tid0 == TAG_MAIN || is_article_body_attr(dom, nd0)
+            let tbl_h1: bool = tid0 == TAG_TABLE || tid0 == TAG_H1
+            let pc0: u16 = if tid0 == TAG_P { 1u16 } else { 0u16 }
             let ch0: u64 = nd0.first_child.to_u64()
             while ch0 != 0 && ch0 < n {
                 if ch0 > i0 {
@@ -5124,22 +5110,24 @@ priv fn run_pass1_mark_and_prune(
                 keep[i1] = false
             }
         }
+        let tid1: u8 = nd.tag_id
+        let tf1: u16 = nd.tag_flags
         if nd.kind == .Element {
-            if nd.text == "header" {
+            if tid1 == TAG_HEADER {
                 f1 = f1 | F_IN_HEADER
             }
-            if nd.text == "main" {
+            if tid1 == TAG_MAIN {
                 f1 = f1 | F_IN_MAIN
             }
-            if nd.text == "article" {
+            if tid1 == TAG_ARTICLE {
                 f1 = f1 | F_IN_ARTICLE
             }
             if !has_any_fizz_template && (f1 & F_RAW_SKIP) == 0u16
-                && nd.text == "template" && is_react_fizz_bookmark_template(dom, nd)
+                && tid1 == TAG_TEMPLATE && is_react_fizz_bookmark_template(dom, nd)
             {
                 has_any_fizz_template = true
             }
-            if (f1 & F_RAW_SKIP) == 0u16 && is_raw_skip_tag(nd.text) {
+            if (f1 & F_RAW_SKIP) == 0u16 && (tf1 & TF_RAW_SKIP) != 0u16 {
                 f1 = f1 | F_RAW_SKIP
             }
         }
@@ -5178,19 +5166,19 @@ priv fn run_pass1_mark_and_prune(
             }
             cmt_state[i1] = st
         }
-        let allow_aside: bool = nd.kind == .Element && nd.text == "aside"
+        let allow_aside: bool = nd.kind == .Element && tid1 == TAG_ASIDE
             && ((f1 & F_ART_OR_MAIN) != 0u16 || is_positive_article_aside(dom, nd)
                 || (include_comments && (f1 & F_COMMENT_BOX) != 0u16))
         let is_page_form: bool = (f1 & F_ART_OR_MAIN) != 0u16
             || ((f1 & F_TBL_OR_H1) != 0u16 && stats[i1].p_count >= 4u16)
             || stats[i1].p_count >= 5u16
-        let is_boil_form: bool = nd.kind == .Element && nd.text == "form"
+        let is_boil_form: bool = nd.kind == .Element && tid1 == TAG_FORM
             && (f1 & (F_ART_OR_MAIN | F_TBL_OR_H1)) == 0u16
             && is_boilerplate_form(dom, nd)
         let is_nl_form: bool = is_boil_form
-            || (nd.kind == .Element && nd.text == "form" && !is_page_form
+            || (nd.kind == .Element && tid1 == TAG_FORM && !is_page_form
                 && form_has_email_input(dom, i1, stats[i1].p_count))
-        let allow_form: bool = nd.kind == .Element && nd.text == "form"
+        let allow_form: bool = nd.kind == .Element && tid1 == TAG_FORM
             && !is_nl_form
             && ((f1 & (F_ART_OR_MAIN | F_TBL_OR_H1)) != 0u16 || stats[i1].p_count >= 2u16)
         f1 = f1 & (65535u16 ^ F_TBL_OR_H1)
@@ -5204,9 +5192,9 @@ priv fn run_pass1_mark_and_prune(
             keep[i1] = false
         }
         if (f1 & F_RAW_SKIP) == 0u16 && nd.kind == .Element {
-            if nd.text == "button" {
+            if tid1 == TAG_BUTTON {
                 f1 = f1 | F_IS_BTN
-            } else if nd.text == "input" {
+            } else if tid1 == TAG_INPUT {
                 let a_st: u64 = nd.attr_start.to_u64()
                 let a_en: u64 = a_st + nd.attr_len.to_u64()
                 let ai: u64 = a_st
@@ -5221,9 +5209,9 @@ priv fn run_pass1_mark_and_prune(
                     ai += 1
                 }
             } else {
-                let check_aria_hidden: bool = keep[i1] && (nd.text == "div" || nd.text == "section")
-                let check_hidden_main: bool = keep[i1] && nd.text == "main"
-                let check_fizz_div: bool = keep[i1] && nd.text == "div"
+                let check_aria_hidden: bool = keep[i1] && (tid1 == TAG_DIV || tid1 == TAG_SECTION)
+                let check_hidden_main: bool = keep[i1] && tid1 == TAG_MAIN
+                let check_fizz_div: bool = keep[i1] && tid1 == TAG_DIV
                 let seen_role: bool = false
                 let seen_ah: bool = false
                 let seen_h: bool = false
@@ -5539,7 +5527,8 @@ priv fn run_pass2_bottom_up(
             continue
         }
 
-        let tag: str = nd.text
+        let tid: u8 = nd.tag_id
+        let tf: u16 = nd.tag_flags
         let tc: u32 = 0u32
         let lc: u32 = 0u32
         let lcnt: u16 = 0u16
@@ -5588,9 +5577,10 @@ priv fn run_pass2_bottom_up(
                     }
                     let cnd: HtmlNode = dom.nodes[ch]
                     if cnd.kind == .Element {
-                        if cnd.text == "a" && cst.total_chars > 0u32 && cst.total_chars <= 48u32 {
+                        let ctid: u8 = cnd.tag_id
+                        if ctid == TAG_A && cst.total_chars > 0u32 && cst.total_chars <= 48u32 {
                             direct_cta_a = true
-                        } else if (cnd.text == "div" || cnd.text == "span" || cnd.text == "p")
+                        } else if (ctid == TAG_DIV || ctid == TAG_SPAN || ctid == TAG_P)
                             && cst.p_count == 0u16 && cst.heading_count == 0u16
                             && cst.link_count == 1u16 && cst.total_chars > 0u32 && cst.total_chars <= 48u32
                             && cst.link_chars.to_u64() * 100 >= cst.total_chars.to_u64() * 90
@@ -5608,7 +5598,7 @@ priv fn run_pass2_bottom_up(
                         pruned_wrapper_btnc = sat_add_u16(pruned_wrapper_btnc, cst.btn_count)
                     }
                     // Propagate dense list marker out of pruned <ul>/<ol>/<dl> or pure wrapper
-                    if (cf & F_DENSE_LIST) != 0u16 && ((dom.nodes[ch].kind == .Element && (dom.nodes[ch].text == "ul" || dom.nodes[ch].text == "ol" || dom.nodes[ch].text == "dl"))
+                    if (cf & F_DENSE_LIST) != 0u16 && ((dom.nodes[ch].kind == .Element && ((dom.nodes[ch].tag_flags & TF_LIST) != 0u16 || dom.nodes[ch].tag_id == TAG_DL))
                         || (cst.p_count == 0u16 && cst.heading_count == 0u16))
                     {
                         child_dense_list = true
@@ -5629,7 +5619,7 @@ priv fn run_pass2_bottom_up(
         let non_link: u32 = if tc > lc { tc - lc } else { 0u32 }
 
         // Exact bottom-up accounting for <a>, prose blocks, headings, code, and tables
-        if tag == "a" {
+        if tid == TAG_A {
             if is_citation_fragment_anchor(dom, nd, tc) {
                 lc = 0u32
                 lcnt = 0u16
@@ -5644,25 +5634,25 @@ priv fn run_pass2_bottom_up(
                 non_link = 0u32
             }
         } else {
-            if tag == "p" && non_link >= 25u32 {
+            if tid == TAG_P && non_link >= 25u32 {
                 pc = sat_add_u16(pc, 1u16)
-            } else if tag == "blockquote" {
+            } else if tid == TAG_BLOCKQUOTE {
                 bqc = sat_add_u16(bqc, 1u16)
                 if pc == 0u16 && non_link >= 25u32 {
                     pc = 1u16
                 }
-            } else if tag == "pre" {
+            } else if tid == TAG_PRE {
                 codec = sat_add_u16(codec, 1u16)
                 if pc == 0u16 && non_link >= 20u32 {
                     pc = 1u16
                 }
-            } else if tag == "code" {
+            } else if tid == TAG_CODE {
                 codec = sat_add_u16(codec, 1u16)
             }
-            if tag == "h1" {
+            if tid == TAG_H1 {
                 h1c = sat_add_u16(h1c, 1u16)
                 hc = sat_add_u16(hc, 1u16)
-            } else if tag == "h2" || tag == "h3" || tag == "h4" {
+            } else if tid == TAG_H2 || tid == TAG_H3 || tid == TAG_H4 {
                 hc = sat_add_u16(hc, 1u16)
             }
         }
@@ -5682,7 +5672,7 @@ priv fn run_pass2_bottom_up(
             bq_count: bqc,
             btn_count: btnc,
         }
-        let out_f2: u16 = if child_has_time || tag == "time" {
+        let out_f2: u16 = if child_has_time || tid == TAG_TIME {
             f2 | F_HAS_TIME
         } else {
             f2
@@ -5693,19 +5683,19 @@ priv fn run_pass2_bottom_up(
         let lc64: u64 = lc.to_u64()
 
         // Structural / density boilerplate pruning (class-name & language agnostic)
-        let is_pres_table: bool = tag == "table" && (is_layout_role(dom, nd) || is_structural_layout_table(dom, i2, tc64))
+        let is_pres_table: bool = tid == TAG_TABLE && (is_layout_role(dom, nd) || is_structural_layout_table(dom, i2, tc64))
         let protect_semantic: bool = (f2 & F_ART_OR_MAIN) != 0u16
-            && (tag != "header" || is_article_body_attr(dom, nd))
+            && (tid != TAG_HEADER || is_article_body_attr(dom, nd))
         let protect_ref_list: bool = !protect_semantic
-            && (tag == "ol" || tag == "ul" || tag == "dl" || (child_ref_list && (tag == "div" || tag == "section")))
+            && ((tf & TF_LIST) != 0u16 || tid == TAG_DL || (child_ref_list && (tid == TAG_DIV || tid == TAG_SECTION)))
             && non_link >= 600u32 && punc >= 20u32 && lc64 * 100 < tc64 * 70
-            && is_substantive_reference_list(dom, nd, tag, child_ref_list, tc, lc, lcnt, punc)
+            && is_substantive_reference_list(dom, nd, tid, tf, child_ref_list, tc, lc, lcnt, punc)
         if protect_ref_list {
             out_f2 = out_f2 | F_REF_LIST
         }
         let should_prune: bool = false
-        if !protect_semantic && is_container_tag(tag) {
-            if tag == "table" {
+        if !protect_semantic && (tf & TF_CONTAINER) != 0u16 {
+            if tid == TAG_TABLE {
                 // Prune navbox/link-layout tables; protect data & API reference tables
                 if is_pres_table {
                     if h1c == 0u16 && codec == 0u16 && tblc == 0u16 && pc == 0u16 && tc > 0u32
@@ -5739,7 +5729,7 @@ priv fn run_pass2_bottom_up(
                 // Rule B: High link-density lists, navs, sidebars, upsells, navboxes (>= 55%)
                 if !should_prune && !protect_main_cards && !protect_ref_list && !is_cmt_box && h1c == 0u16 && lcnt >= 2u16 && tc > 0u32 && lc64 * 100 >= tc64 * 55 {
                     should_prune = true
-                    if (tag == "ul" || tag == "ol" || tag == "dl") && lc64 * 100 >= tc64 * 60 {
+                    if ((tf & TF_LIST) != 0u16 || tid == TAG_DL) && lc64 * 100 >= tc64 * 60 {
                         out_f2 = out_f2 | F_DENSE_LIST
                     }
                 }
@@ -5752,11 +5742,11 @@ priv fn run_pass2_bottom_up(
                 // Rule B1 (DR #1 Mechanism B1): Repeated-link-card / low sibling-entropy sieve
                 if !should_prune && !protect_main_cards && !protect_ref_list && !is_cmt_box && h1c == 0u16 && pc <= 1u16 && lcnt >= 4u16
                     && tc > 0u32 && lc64 * 100 >= tc64 * 50
-                    && (tag == "div" || tag == "ul" || tag == "ol" || tag == "dl" || tag == "section")
+                    && (tid == TAG_DIV || (tf & TF_LIST) != 0u16 || tid == TAG_DL || tid == TAG_SECTION)
                     && has_repeated_link_cards(dom, keep, stats, i2)
                 {
                     should_prune = true
-                    if tag == "ul" || tag == "ol" || tag == "dl" {
+                    if (tf & TF_LIST) != 0u16 || tid == TAG_DL {
                         out_f2 = out_f2 | F_DENSE_LIST
                     }
                 }
@@ -5774,8 +5764,8 @@ priv fn run_pass2_bottom_up(
                     should_prune = true
                 }
                 // Rule D: Short boilerplate/ad/cookie/action/reply-CTA boxes (< 260 chars, no h1/code/table)
-                if !should_prune && h1c == 0u16 && pc <= 1u16 && (tag == "div" || tag == "section" || tag == "header") {
-                    let attr_lv: u64 = if is_cmt_box || (bqc > 0u16 && (tag == "div" || tag == "section")) {
+                if !should_prune && h1c == 0u16 && pc <= 1u16 && (tid == TAG_DIV || tid == TAG_SECTION || tid == TAG_HEADER) {
+                    let attr_lv: u64 = if is_cmt_box || (bqc > 0u16 && (tid == TAG_DIV || tid == TAG_SECTION)) {
                         0
                     } else {
                         node_boilerplate_attr_level(dom, nd)
@@ -5849,7 +5839,7 @@ priv fn run_pass2_bottom_up(
                         }
                     }
                     // Structural inline-callout outlier rule inside flat article prose flows
-                    if !should_prune && !is_cmt_box && hc == 0u16 && tag == "div" && tc > 0u32 && tc < 180u32
+                    if !should_prune && !is_cmt_box && hc == 0u16 && tid == TAG_DIV && tc > 0u32 && tc < 180u32
                         && is_single_p_wrapper(dom, keep, i2)
                         && has_callout_utility_class(dom, nd)
                         && i2 > 0 && is_article_flow_parent(dom, keep, nd.parent.to_u64())
@@ -5858,7 +5848,7 @@ priv fn run_pass2_bottom_up(
                     }
                 }
                 // Rule D2: Sidebar / widget-profile / widget-text containers (even when pc >= 2 or tc in 420..1200)
-                if !should_prune && !is_cmt_box && h1c == 0u16 && (tag == "div" || tag == "section")
+                if !should_prune && !is_cmt_box && h1c == 0u16 && (tid == TAG_DIV || tid == TAG_SECTION)
                     && tc > 0u32 && raw_body_chars >= tc64 + 100
                     && !has_positive_article_attr(dom, nd)
                 {
@@ -5876,7 +5866,7 @@ priv fn run_pass2_bottom_up(
         // Unbounded GDPR / IAB CMP consent modal, unbounded explicit comments (when include_comments == false),
         // and heavy multi-paragraph boilerplate sections (allows codec > 0 for plural/compound comment containers).
         if !protect_semantic && !is_cmt_box && !should_prune && tc > 0u32
-            && (tag == "div" || tag == "section" || tag == "ul" || tag == "ol" || tag == "dl" || tag == "header")
+            && (tid == TAG_DIV || tid == TAG_SECTION || (tf & TF_LIST) != 0u16 || tid == TAG_DL || tid == TAG_HEADER)
             && h1c == 0u16 && tblc == 0u16
         {
             let check_unbounded_comments: bool = !include_comments
@@ -5884,8 +5874,8 @@ priv fn run_pass2_bottom_up(
                 && !has_positive_article_attr(dom, nd)
             let allow_singular_comment: bool = codec == 0u16
             let check_heavy: bool = codec == 0u16 && tc64 * 100 < raw_body_chars * 65
-            let comments_only: bool = bqc > 0u16 && (tag == "div" || tag == "section")
-            if tag == "header" {
+            let comments_only: bool = bqc > 0u16 && (tid == TAG_DIV || tid == TAG_SECTION)
+            if tid == TAG_HEADER {
                 if check_heavy && node_is_heavy_boilerplate_match(dom, nd, comments_only) {
                     should_prune = true
                 }
@@ -5909,7 +5899,7 @@ priv fn run_pass2_bottom_up(
             }
             // Unambiguous short-post chrome (tag cloud / trackbacks / pingbacks / fat footer) up to 90%
             if !should_prune && codec == 0u16
-                && (tag == "ul" || tag == "ol" || tag == "div" || tag == "section")
+                && ((tf & TF_LIST) != 0u16 || tid == TAG_DIV || tid == TAG_SECTION)
                 && (tc64 * 100 < raw_body_chars * 90 || raw_body_chars >= tc64 + 100)
                 && !has_positive_article_attr(dom, nd)
                 && node_is_unambiguous_chrome(dom, nd)
@@ -5922,7 +5912,7 @@ priv fn run_pass2_bottom_up(
         }
 
         // Fast-path explicit comment <li> pruning when include_comments == false
-        if !include_comments && !protect_semantic && !should_prune && tag == "li"
+        if !include_comments && !protect_semantic && !should_prune && tid == TAG_LI
             && tc > 0u32 && h1c == 0u16 && tblc == 0u16 && codec == 0u16
             && nd.attr_len > 0u16
             && (raw_body_chars >= tc64 + 100 || tc64 * 100 < raw_body_chars * 95)
@@ -5939,7 +5929,7 @@ priv fn run_pass2_bottom_up(
         if include_comments && !is_cmt_box && !protect_semantic && !should_prune
             && tc > 0u32 && h1c == 0u16 && tblc == 0u16 && codec == 0u16
             && nd.attr_len > 0u16
-            && (tag == "div" || tag == "section" || tag == "ul" || tag == "ol" || tag == "dl" || tag == "p")
+            && (tid == TAG_DIV || tid == TAG_SECTION || (tf & TF_LIST) != 0u16 || tid == TAG_DL || tid == TAG_P)
             && node_has_comment_chrome_cue(dom, nd, false)
         {
             should_prune = true
@@ -5948,7 +5938,7 @@ priv fn run_pass2_bottom_up(
         // DR #2 Section 3.2: Class-name-independent 512B Bloom 3-shingle novelty guard
         // for large obfuscated templated CMP/vendor-list containers
         if !protect_semantic && !protect_ref_list && !is_cmt_box && !should_prune && tc >= 3500u32
-            && (tag == "div" || tag == "section" || tag == "ul" || tag == "ol" || tag == "dl")
+            && (tid == TAG_DIV || tid == TAG_SECTION || (tf & TF_LIST) != 0u16 || tid == TAG_DL)
             && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
         {
             let nov_pct: u64 = container_shingle_novelty_pct(dom, keep, stats, i2)
@@ -5962,7 +5952,7 @@ priv fn run_pass2_bottom_up(
 
         // Non-body Schema.org microdata <span>/<meta> stripping
         if !protect_semantic && !should_prune
-            && (tag == "span" || tag == "meta")
+            && (tid == TAG_SPAN || tid == TAG_META)
             && h1c == 0u16 && pc == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
             && tc < 300u32
             && is_non_body_microdata_span(dom, nd)
@@ -5972,7 +5962,7 @@ priv fn run_pass2_bottom_up(
 
         // Newsletter <form> wrapper pruning via F_P2_NL_FORM propagation
         if !protect_semantic && !is_cmt_box && !should_prune && child_nl_form
-            && (tag == "div" || tag == "section")
+            && (tid == TAG_DIV || tid == TAG_SECTION)
             && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
             && pc <= 2u16 && tc < 420u32 && tc64 * 100 < raw_body_chars * 50
         {
@@ -5982,9 +5972,9 @@ priv fn run_pass2_bottom_up(
         // Share-link cluster pruning (class-agnostic href intent patterns)
         if !protect_semantic && !is_cmt_box && !should_prune
             && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16 && lcnt >= 2u16
-            && (((tag == "ul" || tag == "ol" || tag == "div" || tag == "section")
+            && ((((tf & TF_LIST) != 0u16 || tid == TAG_DIV || tid == TAG_SECTION)
                     && tc < 320u32 && pc <= 1u16 && non_link < 120u32)
-                || (tag == "p" && tc < 240u32 && pc <= 1u16 && non_link < 80u32))
+                || (tid == TAG_P && tc < 240u32 && pc <= 1u16 && non_link < 80u32))
             && has_share_link_cluster(dom, keep, i2)
         {
             should_prune = true
@@ -5992,14 +5982,14 @@ priv fn run_pass2_bottom_up(
 
         // Class-agnostic structural comment-section pruning (include_comments == false ONLY)
         if !include_comments && !protect_semantic && !protect_ref_list && !should_prune
-            && (tag == "div" || tag == "section" || tag == "ul" || tag == "ol")
+            && (tid == TAG_DIV || tid == TAG_SECTION || (tf & TF_LIST) != 0u16)
             && h1c == 0u16 && tblc == 0u16 && codec == 0u16
             && tc > 0u32 && tc64 * 100 < raw_body_chars * 85
         {
             let rep = has_repeated_comment_items(dom, keep, stats, i2)
             if rep.0 {
                 let has_cmt_hdr: bool = starts_with_comment_heading(dom, keep, stats, i2)
-                    || ((tag == "ul" || tag == "ol") && has_preceding_comment_heading(dom, keep, stats, i2))
+                    || ((tf & TF_LIST) != 0u16 && has_preceding_comment_heading(dom, keep, stats, i2))
                 if has_cmt_hdr
                     || (rep.1 && tc64 * 100 < raw_body_chars * 75
                         && count_comment_hrefs_bounded(dom, keep, i2) >= 4)
@@ -6014,7 +6004,7 @@ priv fn run_pass2_bottom_up(
 
         // Gallery chrome (unconditional) & standalone photo-credit lines (skip_figures == true)
         if !protect_semantic && !is_cmt_box && !should_prune
-            && (tag == "p" || tag == "div" || tag == "span")
+            && (tid == TAG_P || tid == TAG_DIV || tid == TAG_SPAN)
             && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
             && pc <= 1u16 && tc > 0u32 && tc < 260u32
         {
@@ -6036,7 +6026,7 @@ priv fn run_pass2_bottom_up(
 
         // Short metadata/dateline/photo-credit/tags boxes
         if !protect_semantic && !should_prune
-            && (tag == "div" || tag == "section" || tag == "span" || tag == "p" || tag == "header")
+            && (tid == TAG_DIV || tid == TAG_SECTION || tid == TAG_SPAN || tid == TAG_P || tid == TAG_HEADER)
             && h1c == 0u16 && pc == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
             && tc > 0u32 && tc < 180u32
             && node_is_meta_credit(dom, nd)
@@ -6045,7 +6035,7 @@ priv fn run_pass2_bottom_up(
         }
 
         // Pure multi-link tag/category/nav <p> (e.g. "Tags: <a>a</a>, <a>b</a>, <a>c</a>")
-        if !protect_semantic && !should_prune && tag == "p"
+        if !protect_semantic && !should_prune && tid == TAG_P
             && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
             && lcnt >= 3u16 && tc > 0u32 && lc64 * 100 >= tc64 * 75 && non_link < 40u32
         {
@@ -6058,18 +6048,18 @@ priv fn run_pass2_bottom_up(
         // Comment-form allowed-HTML hint (<p>), email subscription prompt (<p>/<label>),
         // and surgical guillemet prev/next or FeedBurner email boxes (<p>/<div>)
         if !protect_semantic && !should_prune
-            && (tag == "p" || tag == "label"
-                || (tag == "div" && tc >= 16u32 && tc < 220u32 && pc <= 1u16
+            && (tid == TAG_P || tid == TAG_LABEL
+                || (tid == TAG_DIV && tc >= 16u32 && tc < 220u32 && pc <= 1u16
                     && codec == 0u16 && bqc == 0u16))
             && tc > 0u32 && tc < 480u32 && h1c == 0u16 && tblc == 0u16
-            && is_cold_comment_hint_node(dom, keep, stats, nd, tag, i2, tc, pc, lcnt, h1c, tblc, codec, bqc)
+            && is_cold_comment_hint_node(dom, keep, stats, nd, tid, i2, tc, pc, lcnt, h1c, tblc, codec, bqc)
         {
             should_prune = true
         }
 
         // Standalone timestamp/dateline wrappers containing <time>
         if !protect_semantic && !should_prune
-            && (tag == "div" || tag == "span" || tag == "header" || tag == "p")
+            && (tid == TAG_DIV || tid == TAG_SPAN || tid == TAG_HEADER || tid == TAG_P)
             && h1c == 0u16 && pc == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
             && tc > 0u32 && tc < 100u32 && (out_f2 & F_HAS_TIME) != 0u16 && non_link < 70u32
             && (!is_cmt_box || non_link < 25u32)
@@ -6079,16 +6069,16 @@ priv fn run_pass2_bottom_up(
         }
 
         // General real-world web chrome (Wikipedia [edit], GitHub reactions/actions, breadcrumbs, etc.)
-        if !protect_semantic && !should_prune && (is_container_tag(tag) || tag == "span" || tag == "p")
+        if !protect_semantic && !should_prune && ((tf & TF_CONTAINER) != 0u16 || tid == TAG_SPAN || tid == TAG_P)
             && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && pc <= 1u16 && tc < 220u32
-            && !(bqc > 0u16 && (tag == "div" || tag == "section"))
+            && !(bqc > 0u16 && (tid == TAG_DIV || tid == TAG_SECTION))
             && has_chrome_class_token(dom, nd)
         {
             should_prune = true
         }
 
         // Safe <main hidden> empty-body rescue: prune unless page body is otherwise empty
-        if !should_prune && tag == "main" && (f2 & F_HIDDEN_MAIN) != 0u16 {
+        if !should_prune && tid == TAG_MAIN && (f2 & F_HIDDEN_MAIN) != 0u16 {
             if raw_body_chars >= 150
                 || node_boilerplate_attr_level(dom, nd) != 0
                 || is_cmp_consent_modal(dom, nd)
@@ -6099,7 +6089,7 @@ priv fn run_pass2_bottom_up(
 
         // Orphaned post-hydration React Fizz Suspense payload (<div hidden id="{p}S:{k}">):
         // prune only when no `<template id="{p}B:{k}">` bookmark exists and visible body >= 200 chars.
-        if !should_prune && tag == "div" && (f2 & F_FIZZ_SUSPENSE) != 0u16
+        if !should_prune && tid == TAG_DIV && (f2 & F_FIZZ_SUSPENSE) != 0u16
             && !has_any_fizz_template && raw_body_chars >= 200
         {
             should_prune = true
@@ -6124,14 +6114,14 @@ priv fn run_pass2_bottom_up(
 
         // Multilingual related-content section pruning by leading heading label
         if !protect_semantic && !should_prune
-            && (tag == "div" || tag == "section")
+            && (tid == TAG_DIV || tid == TAG_SECTION)
             && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && lcnt >= 2u16
             && tc >= 60u32 && tc <= 4500u32 && tc64 * 100 < raw_body_chars * 85
             && starts_with_related_heading(dom, keep, stats, i2)
         {
             should_prune = true
         }
-        if !should_prune && tag == "article"
+        if !should_prune && tid == TAG_ARTICLE
             && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && lcnt >= 2u16
             && tc >= 60u32 && tc <= 4500u32 && tc64 * 100 < raw_body_chars * 85
             && !is_article_body_attr(dom, nd)
@@ -6139,7 +6129,7 @@ priv fn run_pass2_bottom_up(
         {
             should_prune = true
         }
-        if !should_prune && tag == "article"
+        if !should_prune && tid == TAG_ARTICLE
             && tc > 0u32 && tc < 1200u32 && h1c == 0u16
             && is_popup_or_lightbox_attr(dom, nd)
         {
@@ -6148,7 +6138,7 @@ priv fn run_pass2_bottom_up(
 
         // Unconditional cloned carousel item pruning (e.g. `.owl-item.cloned`)
         if !should_prune
-            && (tag == "div" || tag == "li" || tag == "section" || tag == "figure" || tag == "article")
+            && (tid == TAG_DIV || tid == TAG_LI || tid == TAG_SECTION || tid == TAG_FIGURE || tid == TAG_ARTICLE)
             && h1c == 0u16 && tc > 0u32 && tc64 * 100 < raw_body_chars * 50
             && !is_article_body_attr(dom, nd)
             && is_cloned_carousel_item(dom, i2)
@@ -6177,7 +6167,7 @@ priv fn run_pass2_bottom_up(
                 out_f2 = out_f2 | F_P2_NL_FORM
             }
         } else {
-            if tag == "table" && !is_pres_table {
+            if tid == TAG_TABLE && !is_pres_table {
                 stats[i2] = NodeStats {
                     total_chars: tc,
                     link_chars: lc,
@@ -6193,7 +6183,7 @@ priv fn run_pass2_bottom_up(
                     btn_count: btnc,
                 }
             }
-            if child_dense_list && (tag == "div" || tag == "section" || tag == "header")
+            if child_dense_list && (tid == TAG_DIV || tid == TAG_SECTION || tid == TAG_HEADER)
                 && h1c == 0u16 && pc <= 1u16 && non_link < 260u32
             {
                 out_f2 = out_f2 | F_DENSE_LIST
@@ -6246,7 +6236,7 @@ priv fn try_attach_sibling_comments(
     let prev_on_path: u64 = cur
     let anc: u64 = dom.nodes[cur].parent.to_u64()
     let hops: u64 = 0
-    while hops < 6 && anc < prev_on_path && dom.nodes[anc].kind == .Element && dom.nodes[anc].text != "html" {
+    while hops < 6 && anc < prev_on_path && dom.nodes[anc].kind == .Element && dom.nodes[anc].tag_id != TAG_HTML {
         if !keep[anc] {
             break
         }
@@ -6372,7 +6362,7 @@ priv fn try_attach_sibling_comments(
 /// True when `idx` is a `div`/`section` wrapper holding a direct kept `F_COMMENT_BOX` child.
 priv fn has_direct_kept_comment_box(dom: HtmlDom, flags: [u16], keep: [bool], idx: u64) -> bool {
     let nd: HtmlNode = dom.nodes[idx]
-    if nd.text != "div" && nd.text != "section" {
+    if nd.tag_id != TAG_DIV && nd.tag_id != TAG_SECTION {
         return false
     }
     let n: u64 = dom.nodes.len()
@@ -6388,7 +6378,7 @@ priv fn has_direct_kept_comment_box(dom: HtmlDom, flags: [u16], keep: [bool], id
 
 /// True when a non-`<article>` element carries an article-body `class`/`id` cue.
 priv fn is_article_body_cue_non_article(dom: HtmlDom, nd: HtmlNode) -> bool {
-    if nd.kind != .Element || nd.text == "article" || nd.attr_len == 0u16 {
+    if nd.kind != .Element || nd.tag_id == TAG_ARTICLE || nd.attr_len == 0u16 {
         return false
     }
     let a_st: u64 = nd.attr_start.to_u64()
@@ -6461,20 +6451,21 @@ priv fn has_split_body_sibling(
         if c0 > anc_idx && keep[c0] {
             let c0_nd: HtmlNode = dom.nodes[c0]
             if c0_nd.kind == .Element {
-                if c0_nd.text == "article" {
+                let c0_tid: u8 = c0_nd.tag_id
+                if c0_tid == TAG_ARTICLE {
                     if stats[c0].total_chars >= 120u32 {
                         art_count += 1
                         if art_count >= 2 {
                             return false
                         }
                     }
-                } else if c0_nd.text == "div" || c0_nd.text == "section" {
+                } else if c0_tid == TAG_DIV || c0_tid == TAG_SECTION {
                     let g0: u64 = c0_nd.first_child.to_u64()
                     while g0 != 0 && g0 < n {
                         if g0 > c0 && keep[g0] {
                             let g0_nd: HtmlNode = dom.nodes[g0]
                             if g0_nd.kind == .Element
-                                && g0_nd.text == "article"
+                                && g0_nd.tag_id == TAG_ARTICLE
                                 && stats[g0].total_chars >= 120u32
                             {
                                 art_count += 1
@@ -6496,8 +6487,9 @@ priv fn has_split_body_sibling(
         if c > anc_idx && keep[c] {
             let c_nd: HtmlNode = dom.nodes[c]
             if c_nd.kind == .Element {
+                let c_tid: u8 = c_nd.tag_id
                 if is_same_or_ancestor(dom, c, node_idx) {
-                    if c != node_idx && (c_nd.text == "div" || c_nd.text == "section") {
+                    if c != node_idx && (c_tid == TAG_DIV || c_tid == TAG_SECTION) {
                         let gc_a: u64 = c_nd.first_child.to_u64()
                         while gc_a != 0 && gc_a < n {
                             if gc_a > c && keep[gc_a] {
@@ -6514,7 +6506,7 @@ priv fn has_split_body_sibling(
                     }
                 } else if is_split_body_sibling_node(dom, c_nd, stats[c]) {
                     return true
-                } else if c_nd.text == "div" || c_nd.text == "section" {
+                } else if c_tid == TAG_DIV || c_tid == TAG_SECTION {
                     let gc: u64 = c_nd.first_child.to_u64()
                     while gc != 0 && gc < n {
                         if gc > c && keep[gc] {
@@ -6549,7 +6541,7 @@ priv fn count_split_body_cue_children(
     while c != 0 && c < n && count < 2 {
         if c > parent_idx && keep[c] {
             let c_nd: HtmlNode = dom.nodes[c]
-            if c_nd.kind == .Element && c_nd.text != "article" {
+            if c_nd.kind == .Element && c_nd.tag_id != TAG_ARTICLE {
                 let c_st: NodeStats = stats[c]
                 let non_link: u32 = if c_st.total_chars > c_st.link_chars {
                     c_st.total_chars - c_st.link_chars
@@ -6558,12 +6550,12 @@ priv fn count_split_body_cue_children(
                 }
                 if is_article_body_cue_non_article(dom, c_nd) && non_link >= 150u32 {
                     count += 1
-                } else if c_nd.text == "div" || c_nd.text == "section" {
+                } else if c_nd.tag_id == TAG_DIV || c_nd.tag_id == TAG_SECTION {
                     let gc: u64 = c_nd.first_child.to_u64()
                     while gc != 0 && gc < n && count < 2 {
                         if gc > c && keep[gc] {
                             let g_nd: HtmlNode = dom.nodes[gc]
-                            if g_nd.kind == .Element && g_nd.text != "article" {
+                            if g_nd.kind == .Element && g_nd.tag_id != TAG_ARTICLE {
                                 let g_st: NodeStats = stats[gc]
                                 let g_non_link: u32 = if g_st.total_chars > g_st.link_chars {
                                     g_st.total_chars - g_st.link_chars
@@ -6609,7 +6601,7 @@ priv fn is_independent_sem_cand(
         return false
     }
     let p: u64 = nd.parent.to_u64()
-    if nd.text == "article" {
+    if nd.tag_id == TAG_ARTICLE {
         return idx == 0 || (p < n && (flags[p] & F_IN_ARTICLE) == 0u16)
     }
     if is_article_body_attr(dom, nd) && (flags[idx] & F_IN_ARTICLE) == 0u16 {
@@ -6725,7 +6717,7 @@ priv fn extract_page_title_raw(dom: HtmlDom) -> str {
     while i < scan_lim {
         let nd: HtmlNode = dom.nodes[i]
         if nd.kind == .Element {
-            if nd.text == "title" {
+            if nd.tag_id == TAG_TITLE {
                 let buf = std.bytes.Bytes.with_capacity(256)
                 let stack: Vec<u64> = []
                 let tmp_ch: Vec<u64> = []
@@ -6774,7 +6766,7 @@ priv fn extract_page_title_raw(dom: HtmlDom) -> str {
                 if !trim_t.is_empty() {
                     return trim_t.clone()
                 }
-            } else if og_title.is_empty() && nd.text == "meta" && nd.attr_len >= 2u16 {
+            } else if og_title.is_empty() && nd.tag_id == TAG_META && nd.attr_len >= 2u16 {
                 let is_og: bool = false
                 let content_val: str = ""
                 let a_st: u64 = nd.attr_start.to_u64()
@@ -6919,8 +6911,8 @@ priv fn extract_candidate_headings_lower(
         if xnd.kind != .Element {
             continue
         }
-        let xt: str = xnd.text
-        if xt == "h1" || xt == "h2" || xt == "h3" || xt == "h4" {
+        let xtid: u8 = xnd.tag_id
+        if xtid == TAG_H1 || xtid == TAG_H2 || xtid == TAG_H3 || xtid == TAG_H4 {
             headings_seen += 1
             let hstack: Vec<u64> = []
             let htmp: Vec<u64> = []
@@ -7126,8 +7118,8 @@ priv fn run_pass3_select_and_trim(
     let i3: u64 = 0
     while i3 < n {
         let nd: HtmlNode = dom.nodes[i3]
-        if nd.kind == .Element && keep[i3] && (is_main_candidate_tag(nd.text) || ((flags[i3] & F_ART_OR_MAIN) != 0u16 && is_article_body_attr(dom, nd))) {
-            if nd.text == "body" && !has_body {
+        if nd.kind == .Element && keep[i3] && ((nd.tag_flags & TF_MAIN_CAND) != 0u16 || ((flags[i3] & F_ART_OR_MAIN) != 0u16 && is_article_body_attr(dom, nd))) {
+            if nd.tag_id == TAG_BODY && !has_body {
                 body_idx = i3
                 has_body = true
             }
@@ -7161,8 +7153,8 @@ priv fn run_pass3_select_and_trim(
                         let anc_nd: HtmlNode = dom.nodes[anc_cur]
                         let anc_st: NodeStats = stats[anc_cur]
                         if anc_nd.kind == .Element && keep[anc_cur]
-                            && anc_nd.text != "body"
-                            && (is_main_candidate_tag(anc_nd.text) || ((flags[anc_cur] & F_ART_OR_MAIN) != 0u16 && is_article_body_attr(dom, anc_nd)))
+                            && anc_nd.tag_id != TAG_BODY
+                            && ((anc_nd.tag_flags & TF_MAIN_CAND) != 0u16 || ((flags[anc_cur] & F_ART_OR_MAIN) != 0u16 && is_article_body_attr(dom, anc_nd)))
                             && anc_st.tag_count > st3.tag_count
                         {
                             let anc_tc: u64 = anc_st.total_chars.to_u64()
@@ -7197,7 +7189,7 @@ priv fn run_pass3_select_and_trim(
                                 }
                             }
                             if sem != 1.0
-                                && nd.text != "article"
+                                && nd.tag_id != TAG_ARTICLE
                                 && tc * 100 < anc_tc * 90
                                 && anc_dens >= dens * 0.55
                                 && anc_dens >= 14.0
@@ -7250,7 +7242,7 @@ priv fn run_pass3_select_and_trim(
                 } else {
                     if tc >= 120
                         && sem_cands.len() < 128
-                        && (nd.text == "article" || (nd.attr_len > 0u16 && is_article_body_attr(dom, nd)))
+                        && (nd.tag_id == TAG_ARTICLE || (nd.attr_len > 0u16 && is_article_body_attr(dom, nd)))
                         && is_independent_sem_cand(dom, flags, keep, stats, include_comments, i3)
                     {
                         sem_cands.push(i3)
@@ -7318,10 +7310,10 @@ priv fn run_pass3_select_and_trim(
             let p_hops: u64 = 0
             while p_hops < 6 && anc < cur && anc < n {
                 let anc_nd: HtmlNode = dom.nodes[anc]
-                if !keep[anc] || anc_nd.kind != .Element || anc_nd.text == "body" || anc_nd.text == "html" {
+                if !keep[anc] || anc_nd.kind != .Element || anc_nd.tag_id == TAG_BODY || anc_nd.tag_id == TAG_HTML {
                     break
                 }
-                if is_main_candidate_tag(anc_nd.text) {
+                if (anc_nd.tag_flags & TF_MAIN_CAND) != 0u16 {
                     let cur_nd: HtmlNode = dom.nodes[cur]
                     let cur_st: NodeStats = stats[cur]
                     let anc_st: NodeStats = stats[anc]
@@ -7418,7 +7410,7 @@ priv fn run_pass3_select_and_trim(
                             && node_may_be_comment_attr(dom, ch_nd)
                             && is_pure_comment_container(dom, ch_nd))
                         && !is_pass3_chrome_container(dom, ch_nd, flags[ch])
-                        && (is_layout_descent_child(dom, cnd.text, ch, stats[ch].total_chars.to_u64(), ch_nd) || is_article_body_attr(dom, ch_nd))
+                        && (is_layout_descent_child(dom, cnd.tag_id, ch, stats[ch].total_chars.to_u64(), ch_nd) || is_article_body_attr(dom, ch_nd))
                     {
                         let ch_st: NodeStats = stats[ch]
                         let ch_h1: u64 = ch_st.h1_count.to_u64()
@@ -7506,8 +7498,8 @@ priv fn run_pass3_select_and_trim(
                 if ch_w > env_idx && keep[ch_w] {
                     let ch_nd: HtmlNode = dom.nodes[ch_w]
                     if ch_nd.kind == .Element
-                        && (ch_nd.text == "div" || ch_nd.text == "section"
-                            || ch_nd.text == "article" || ch_nd.text == "main")
+                        && (ch_nd.tag_id == TAG_DIV || ch_nd.tag_id == TAG_SECTION
+                            || ch_nd.tag_id == TAG_ARTICLE || ch_nd.tag_id == TAG_MAIN)
                         && stats[ch_w].total_chars.to_u64() * 100 >= env_tc * 85
                     {
                         dom_ch = ch_w
@@ -7600,15 +7592,16 @@ priv fn run_pass3_select_and_trim(
             {
                 break
             }
-            let ch_tag: str = ch_nd.text
+            let ch_tid: u8 = ch_nd.tag_id
+            let ch_tf: u16 = ch_nd.tag_flags
             let ch_tc: u64 = ch_st.total_chars.to_u64()
             let ch_lc: u64 = ch_st.link_chars.to_u64()
             let is_pure_link: bool = ch_st.link_count >= 1u16 && ch_tc < 180 && ch_lc * 100 >= ch_tc * 80
             let is_bp_attr: bool = ch_tc < 600
                 && (node_boilerplate_attr_level(dom, ch_nd) >= 1 || node_is_meta_credit(dom, ch_nd))
             // DR #1 Section 4.2: language-agnostic trailing dangling heading amputation
-            let is_dangling_heading: bool = (ch_tag == "h2" || ch_tag == "h3" || ch_tag == "h4"
-                || ch_tag == "h5" || ch_tag == "h6")
+            let is_dangling_heading: bool = (ch_tf & TF_HEADING) != 0u16
+                && ch_tid != TAG_H1
                 && ch_st.p_count == 0u16
                 && ch_tc < 140
             let is_trailing_bp: bool = is_pure_link || is_bp_attr || is_dangling_heading || is_tail_cmt
@@ -7620,8 +7613,8 @@ priv fn run_pass3_select_and_trim(
                 let is_short_non_prose_heading: bool = pruned_tail_count >= 1
                     && ch_st.p_count == 0u16
                     && ch_tc < 80
-                    && (ch_tag == "h2" || ch_tag == "h3" || ch_tag == "h4"
-                        || ch_tag == "p" || ch_tag == "div" || ch_tag == "span")
+                    && (ch_tid == TAG_H2 || ch_tid == TAG_H3 || ch_tid == TAG_H4
+                        || ch_tid == TAG_P || ch_tid == TAG_DIV || ch_tid == TAG_SPAN)
                     && is_tail_cutoff_marker(low_t, 0)
                 if is_tail_marker || is_tail_blurb || is_short_non_prose_heading {
                     is_trailing_bp = true
@@ -7644,7 +7637,7 @@ priv fn run_pass3_select_and_trim(
                 let ch_nd: HtmlNode = dom.nodes[ch]
                 let ch_st: NodeStats = stats[ch]
                 let ch_tc: u64 = ch_st.total_chars.to_u64()
-                if (ch_nd.text == "div" || ch_nd.text == "section")
+                if (ch_nd.tag_id == TAG_DIV || ch_nd.tag_id == TAG_SECTION)
                     && ch_st.h1_count == 0u16
                     && ch_st.bq_count == 0u16
                     && ch_st.code_count == 0u16

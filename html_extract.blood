@@ -401,7 +401,7 @@ priv fn collect_plain_text(
         out.push_str(nd.text)
         return
     }
-    if nd.kind == .Element && nd.text == "br" {
+    if nd.kind == .Element && nd.tag_id == TAG_BR {
         if br_as_nl {
             out.push_byte('\n')
         } else {
@@ -409,7 +409,7 @@ priv fn collect_plain_text(
         }
         return
     }
-    let next_in_pre: bool = in_pre || (nd.kind == .Element && nd.text == "pre")
+    let next_in_pre: bool = in_pre || (nd.kind == .Element && nd.tag_id == TAG_PRE)
     let ch: u64 = nd.first_child.to_u64()
     while ch != 0 {
         collect_plain_text(dom, keep, ch, br_as_nl, next_in_pre, mut out)
@@ -600,7 +600,7 @@ priv fn detect_pre_code_lang(dom: HtmlDom, keep: [bool], idx: u64) -> str {
     while cidx != 0 {
         if keep[cidx] {
             let cnd: HtmlNode = dom.nodes[cidx]
-            if cnd.kind == .Element && cnd.text == "code" {
+            if cnd.kind == .Element && cnd.tag_id == TAG_CODE {
                 if html_get_attr(dom, cidx, "class") is .Some(ccls) {
                     let found: str = parse_code_lang_from_class(ccls)
                     if !found.is_empty() {
@@ -614,10 +614,10 @@ priv fn detect_pre_code_lang(dom: HtmlDom, keep: [bool], idx: u64) -> str {
     ""
 }
 
-priv fn is_price_skip_tag(tag: str) -> bool {
-    tag == "button" || tag == "script" || tag == "style" || tag == "svg"
-        || tag == "noscript" || tag == "select" || tag == "input"
-        || tag == "form" || tag == "textarea"
+priv fn is_price_skip_tag(tid: u8) -> bool {
+    tid == TAG_BUTTON || tid == TAG_SCRIPT || tid == TAG_STYLE || tid == TAG_SVG
+        || tid == TAG_NOSCRIPT || tid == TAG_SELECT || tid == TAG_INPUT
+        || tid == TAG_FORM || tid == TAG_TEXTAREA
 }
 
 priv fn starts_with_currency(s: str) -> bool {
@@ -642,7 +642,7 @@ priv fn extract_price_text_bounded(dom: HtmlDom, idx: u64) -> str {
                 return ""
             }
             buf.push_str(nd.text)
-        } else if nd.kind == .Element && !is_price_skip_tag(nd.text) {
+        } else if nd.kind == .Element && !is_price_skip_tag(nd.tag_id) {
             tmp_ch.clear()
             let ch: u64 = nd.first_child.to_u64()
             while ch != 0 {
@@ -710,7 +710,7 @@ priv fn scan_cell_link_text(dom: HtmlDom, keep: [bool], idx: u64, in_link: bool)
         }
         return (false, false)
     }
-    let next_in_link: bool = in_link || (nd.kind == .Element && nd.text == "a")
+    let next_in_link: bool = in_link || (nd.kind == .Element && nd.tag_id == TAG_A)
     let has_link: bool = false
     let has_non_link: bool = false
     let ch: u64 = nd.first_child.to_u64()
@@ -877,12 +877,12 @@ priv fn scan_cell_structure(dom: HtmlDom, keep: [bool], cell_idx: u64, want_pros
         if nd.kind != .Element {
             continue
         }
-        let tag: str = nd.text
-        if tag == "table" {
+        let tid: u8 = nd.tag_id
+        if tid == TAG_TABLE {
             return CellScan { has_nested_table: true, has_block_prose: has_block_prose }
         }
         if want_prose
-            && (tag == "p" || tag == "h1" || tag == "h2" || tag == "h3" || tag == "blockquote" || tag == "pre")
+            && (tid == TAG_P || tid == TAG_H1 || tid == TAG_H2 || tid == TAG_H3 || tid == TAG_BLOCKQUOTE || tid == TAG_PRE)
         {
             has_block_prose = true
         }
@@ -935,23 +935,23 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
         }
         let nd: HtmlNode = dom.nodes[cur]
         // Reject outer layout tables containing any surviving nested <table> so caller recurses cleanly
-        if nd.kind == .Element && nd.text == "table" && cur != table_idx {
+        if nd.kind == .Element && nd.tag_id == TAG_TABLE && cur != table_idx {
             return .None
         }
-        if nd.kind == .Element && nd.text == "caption" && caption.is_empty() {
+        if nd.kind == .Element && nd.tag_id == TAG_CAPTION && caption.is_empty() {
             caption = extract_node_text(dom, keep, cur)
             continue
         }
-        if nd.kind == .Element && nd.text == "tr" {
+        if nd.kind == .Element && nd.tag_id == TAG_TR {
             let cell_idxs: Vec<u64> = []
             let th_count: u64 = 0
             let cidx_walk: u64 = nd.first_child.to_u64()
             while cidx_walk != 0 {
                 if keep[cidx_walk] {
                     let cnd: HtmlNode = dom.nodes[cidx_walk]
-                    if cnd.kind == .Element && (cnd.text == "td" || cnd.text == "th") {
+                    if cnd.kind == .Element && (cnd.tag_id == TAG_TD || cnd.tag_id == TAG_TH) {
                         cell_idxs.push(cidx_walk)
-                        if cnd.text == "th" {
+                        if cnd.tag_id == TAG_TH {
                             th_count += 1
                         }
                     }
@@ -984,7 +984,7 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
             let ki: u64 = 0
             while ki < cell_idxs.len() {
                 let cidx: u64 = cell_idxs[ki]
-                let is_td: bool = dom.nodes[cidx].text == "td"
+                let is_td: bool = dom.nodes[cidx].tag_id == TAG_TD
                 let scan: CellScan = scan_cell_structure(dom, keep, cidx, is_td)
                 if scan.has_nested_table {
                     return .None
@@ -1103,9 +1103,9 @@ priv fn extract_table(dom: HtmlDom, keep: [bool], table_idx: u64) -> Option<Html
             }
             real_rows += 1
         } else {
-            let next_in_thead: bool = if nd.kind == .Element && nd.text == "thead" {
+            let next_in_thead: bool = if nd.kind == .Element && nd.tag_id == TAG_THEAD {
                 true
-            } else if nd.kind == .Element && (nd.text == "tbody" || nd.text == "tfoot") {
+            } else if nd.kind == .Element && (nd.tag_id == TAG_TBODY || nd.tag_id == TAG_TFOOT) {
                 false
             } else {
                 item.in_thead
@@ -1453,14 +1453,6 @@ priv fn normalize_markdown(raw: str) -> str {
     res.trim()
 }
 
-priv fn is_plain_block_tag(tag: str) -> bool {
-    tag == "p" || tag == "blockquote" || tag == "h2" || tag == "h3"
-        || tag == "h4" || tag == "h5" || tag == "h6" || tag == "dt"
-        || tag == "dd" || tag == "div" || tag == "section"
-        || tag == "article" || tag == "ul" || tag == "ol"
-        || tag == "caption" || tag == "table"
-}
-
 priv fn subtree_has_rich_figure_content_depth(dom: HtmlDom, keep: [bool], idx: u64, depth: u64) -> bool {
     if depth > 64 || !keep[idx] {
         return false
@@ -1469,8 +1461,8 @@ priv fn subtree_has_rich_figure_content_depth(dom: HtmlDom, keep: [bool], idx: u
     if nd.kind != .Element {
         return false
     }
-    let tag: str = nd.text
-    if tag == "table" || tag == "pre" || tag == "blockquote" {
+    let tid: u8 = nd.tag_id
+    if tid == TAG_TABLE || tid == TAG_PRE || tid == TAG_BLOCKQUOTE {
         return true
     }
     let ch: u64 = nd.first_child.to_u64()
@@ -1532,7 +1524,7 @@ priv fn count_node_non_ws_bounded(
     if nd.kind != .Element {
         return 0
     }
-    let next_in_code: bool = in_code || nd.text == "code" || nd.text == "pre"
+    let next_in_code: bool = in_code || nd.tag_id == TAG_CODE || nd.tag_id == TAG_PRE
     let total: u64 = 0
     let ch: u64 = nd.first_child.to_u64()
     while ch != 0 {
@@ -1560,12 +1552,12 @@ priv fn header_scan_prose_depth(
     if nd.kind != .Element {
         return st
     }
-    let tag: str = nd.text
-    if tag == "table" || tag == "pre" || tag == "blockquote" {
+    let tid: u8 = nd.tag_id
+    if tid == TAG_TABLE || tid == TAG_PRE || tid == TAG_BLOCKQUOTE {
         return HeaderScan { p_count: st.p_count, found: true }
     }
     let cur: HeaderScan = st
-    if tag == "p" {
+    if tid == TAG_P {
         let next_p: u64 = cur.p_count + 1
         if next_p >= 2 {
             return HeaderScan { p_count: next_p, found: true }
@@ -1620,23 +1612,23 @@ priv fn is_block_layout_cell(dom: HtmlDom, keep: [bool], td_idx: u64) -> bool {
         if nd.kind != .Element {
             continue
         }
-        let tag: str = nd.text
-        if tag == "p" || tag == "h1" || tag == "h2" || tag == "h3"
-            || tag == "h4" || tag == "h5" || tag == "h6"
-            || tag == "ul" || tag == "ol" || tag == "blockquote"
-            || tag == "pre" || tag == "table" || tag == "figure"
-            || tag == "section" || tag == "article"
+        let tid: u8 = nd.tag_id
+        let tf: u16 = nd.tag_flags
+        if tid == TAG_P || (tf & TF_HEADING) != 0u16
+            || (tf & TF_LIST) != 0u16 || tid == TAG_BLOCKQUOTE
+            || tid == TAG_PRE || tid == TAG_TABLE || tid == TAG_FIGURE
+            || tid == TAG_SECTION || tid == TAG_ARTICLE
         {
             return true
         }
-        if tag == "br" {
+        if tid == TAG_BR {
             br_count += 1
             if br_count >= 2 {
                 return true
             }
             continue
         }
-        if tag == "div" {
+        if tid == TAG_DIV {
             has_div = true
         }
         let rem: u64 = if stack.len() < 128 { 128 - stack.len() } else { 0 }
@@ -1664,7 +1656,7 @@ priv fn is_block_layout_cell(dom: HtmlDom, keep: [bool], td_idx: u64) -> bool {
     let steps: u64 = 0
     while p != 0 && steps < 3 {
         let pnd: HtmlNode = dom.nodes[p]
-        if pnd.kind == .Element && pnd.text == "table" {
+        if pnd.kind == .Element && pnd.tag_id == TAG_TABLE {
             let tbl_chars: u64 = count_node_non_ws_bounded(dom, keep, p, 400, 0, false)
             return is_structural_layout_table(dom, p, tbl_chars)
         }
@@ -1710,8 +1702,9 @@ priv fn emit_plain_text_node(
         }
         return emit_plain_code_text(nd.text, st, mut out)
     }
-    let tag: str = if nd.kind == .Element { nd.text } else { "" }
-    if tag == "figure" {
+    let tid: u8 = if nd.kind == .Element { nd.tag_id } else { TAG_OTHER }
+    let tf: u16 = if nd.kind == .Element { nd.tag_flags } else { 0u16 }
+    if tid == TAG_FIGURE {
         if skip_figure && !subtree_has_rich_figure_content(dom, keep, idx) {
             return st
         }
@@ -1723,7 +1716,7 @@ priv fn emit_plain_text_node(
         }
         return emit_plain_nl(cur, mut out)
     }
-    if tag == "figcaption" {
+    if tid == TAG_FIGCAPTION {
         if skip_figure {
             return st
         }
@@ -1735,15 +1728,15 @@ priv fn emit_plain_text_node(
         }
         return emit_plain_nl(cur, mut out)
     }
-    if tag == "header" {
+    if tid == TAG_HEADER {
         if skip_h1 && !header_has_prose_body(dom, keep, idx) {
             return st
         }
     }
-    if tag == "br" {
+    if tid == TAG_BR {
         return emit_plain_nl(st, mut out)
     }
-    if tag == "h1" {
+    if tid == TAG_H1 {
         if skip_h1 {
             return st
         }
@@ -1755,7 +1748,7 @@ priv fn emit_plain_text_node(
         }
         return emit_plain_nl(cur, mut out)
     }
-    if tag == "pre" {
+    if tid == TAG_PRE {
         let code: str = extract_raw_pre_text(dom, keep, idx)
         if !code.trim().is_empty() {
             let s1: PlainState = emit_plain_nl(st, mut out)
@@ -1771,7 +1764,7 @@ priv fn emit_plain_text_node(
         }
         return st
     }
-    if tag == "tr" || tag == "li" {
+    if tid == TAG_TR || tid == TAG_LI {
         let before: u64 = out.len()
         let cur: PlainState = st
         let ch: u64 = nd.first_child.to_u64()
@@ -1784,8 +1777,8 @@ priv fn emit_plain_text_node(
         }
         return cur
     }
-    if tag == "td" || tag == "th" {
-        if tag == "td" && is_block_layout_cell(dom, keep, idx) {
+    if tid == TAG_TD || tid == TAG_TH {
+        if tid == TAG_TD && is_block_layout_cell(dom, keep, idx) {
             let cur: PlainState = emit_plain_nl(st, mut out)
             let ch: u64 = nd.first_child.to_u64()
             while ch != 0 {
@@ -1800,7 +1793,7 @@ priv fn emit_plain_text_node(
         }
         return st
     }
-    if is_plain_block_tag(tag) {
+    if (tf & TF_PLAIN_BLOCK) != 0u16 {
         let cur: PlainState = emit_plain_nl(st, mut out)
         let ch: u64 = nd.first_child.to_u64()
         while ch != 0 {
@@ -1810,7 +1803,7 @@ priv fn emit_plain_text_node(
         return emit_plain_nl(cur, mut out)
     }
 
-    let next_in_code: bool = in_code || tag == "code"
+    let next_in_code: bool = in_code || tid == TAG_CODE
     let cur: PlainState = st
     let ch: u64 = nd.first_child.to_u64()
     while ch != 0 {
@@ -1858,28 +1851,28 @@ priv fn emit_markdown_node(
         }
         return
     }
-    let tag: str = if nd.kind == .Element { nd.text } else { "" }
-    if !include_h1 && tag == "h1" {
+    let tid: u8 = if nd.kind == .Element { nd.tag_id } else { TAG_OTHER }
+    if !include_h1 && tid == TAG_H1 {
         return
     }
-    if !include_figures && tag == "figcaption" {
+    if !include_figures && tid == TAG_FIGCAPTION {
         return
     }
-    if tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" {
+    if tid == TAG_H1 || tid == TAG_H2 || tid == TAG_H3 || tid == TAG_H4 {
         let txt: str = extract_node_text(dom, keep, idx)
         if !txt.is_empty() {
             headings.push(txt.clone())
             out.push_str("\n\n")
-            if tag == "h1" { out.push_str("# ") }
-            else if tag == "h2" { out.push_str("## ") }
-            else if tag == "h3" { out.push_str("### ") }
+            if tid == TAG_H1 { out.push_str("# ") }
+            else if tid == TAG_H2 { out.push_str("## ") }
+            else if tid == TAG_H3 { out.push_str("### ") }
             else { out.push_str("#### ") }
             out.push_str(txt)
             out.push_str("\n\n")
         }
         return
     }
-    if tag == "p" {
+    if tid == TAG_P {
         let txt: str = extract_node_text(dom, keep, idx)
         if !txt.is_empty() {
             out.push_str("\n\n")
@@ -1888,7 +1881,7 @@ priv fn emit_markdown_node(
         }
         return
     }
-    if tag == "blockquote" {
+    if tid == TAG_BLOCKQUOTE {
         let txt: str = extract_node_text(dom, keep, idx)
         if !txt.is_empty() {
             out.push_str("\n\n> ")
@@ -1897,7 +1890,7 @@ priv fn emit_markdown_node(
         }
         return
     }
-    if tag == "pre" {
+    if tid == TAG_PRE {
         let code: str = extract_raw_pre_text(dom, keep, idx)
         if !code.trim().is_empty() {
             let lang: str = detect_pre_code_lang(dom, keep, idx)
@@ -1915,7 +1908,7 @@ priv fn emit_markdown_node(
         }
         return
     }
-    if tag == "li" {
+    if tid == TAG_LI {
         let txt: str = extract_node_text(dom, keep, idx)
         if !txt.is_empty() {
             out.push_str("\n- ")
@@ -1923,7 +1916,7 @@ priv fn emit_markdown_node(
         }
         return
     }
-    if tag == "table" {
+    if tid == TAG_TABLE {
         if extract_table(dom, keep, idx) is .Some(tbl) {
             out.push_str("\n\n")
             if tbl.headers.len() > 0 {
@@ -1959,7 +1952,7 @@ priv fn emit_markdown_node(
             return
         }
     }
-    if tag == "tr" {
+    if tid == TAG_TR {
         let before_len: u64 = out.len()
         let ch: u64 = nd.first_child.to_u64()
         while ch != 0 {
@@ -1971,7 +1964,7 @@ priv fn emit_markdown_node(
         }
         return
     }
-    if tag == "a" {
+    if tid == TAG_A {
         let txt: str = extract_node_text(dom, keep, idx)
         let href: str = html_get_attr(dom, idx, "href") ?? ""
         if !txt.is_empty() && !href.is_empty() {
@@ -1984,7 +1977,7 @@ priv fn emit_markdown_node(
         return
     }
 
-    let next_in_pre: bool = in_pre || tag == "pre"
+    let next_in_pre: bool = in_pre || tid == TAG_PRE
     let ch: u64 = nd.first_child.to_u64()
     while ch != 0 {
         emit_markdown_node(dom, keep, ch, next_in_pre, include_h1, include_figures, mut out, mut headings, mut links, mut tables)
@@ -2124,10 +2117,10 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
     while i < dom.nodes.len() {
         let nd: HtmlNode = dom.nodes[i]
         if nd.kind == .Element {
-            let tag: str = nd.text
-            if tag == "title" && title.is_empty() {
+            let tid: u8 = nd.tag_id
+            if tid == TAG_TITLE && title.is_empty() {
                 title = extract_node_text_unmasked(dom, i)
-            } else if tag == "meta" {
+            } else if tid == TAG_META {
                 if html_get_attr(dom, i, "name") is .Some(nm) {
                     let nlow: str = ascii_lower(nm)
                     if nlow == "description" && desc.is_empty() {
@@ -2168,7 +2161,7 @@ pub fn extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult {
                         }
                     }
                 }
-            } else if tag == "time" && published.is_empty() {
+            } else if tid == TAG_TIME && published.is_empty() {
                 if html_get_attr(dom, i, "datetime") is .Some(dt_attr) {
                     let dtt: str = dt_attr.trim()
                     if !dtt.is_empty() {

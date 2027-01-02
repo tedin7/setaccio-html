@@ -1763,3 +1763,130 @@ test "test_layout_table_single_cell_prose_skew_br_layout" {
     assert !res.markdown.contains("Bookmarks")
     assert !res.markdown.contains("Contact Desk")
 }
+
+test "test_merkle_prunes_obfuscated_3card_recirc_grid_in_main" {
+    let html: str = "<html><head><title>Deterministic Subtree Fingerprinting</title></head><body><main><h1>Deterministic Subtree Fingerprinting for Clean Extraction</h1><p>Modern deterministic HTML extractors operate over contiguous flat arena representations so every element record, attribute slice, and text span remains cache-friendly from parsing through Markdown serialization. By avoiding recursive heap graphs and uncontrolled regular expression backtracking, extraction latency stays strictly proportional to input byte count across complex publishing templates.</p><p>Traditional heuristic boilerplate cleaners depended heavily on readable class names such as related, recommended, or promoted to identify recirculation blocks appended below an essay. However, modern utility-first styling pipelines and build-time class minifiers emit short opaque tokens that conceal every human-readable cue from string-based attribute matchers across contemporary news websites.</p><p>When an editorial article lives directly inside a main container alongside a multi-card teaser strip, structural subtree fingerprinting offers a dependable alternative to brittle class lists. Repeating compact cards that pair a linked headline with a brief excerpt share an identical coarse schema signature while contributing zero original analytical substance to the primary report.</p><p>Pruning those repeated teaser subtrees and cleaning up any orphaned section heading left behind restores crisp document boundaries without risking genuine narrative prose. Because the bottom-up fingerprint pass allocates zero per-node heap buffers and executes in bounded linear time, repeated extractions stay fast and bit-exact on every supported architecture.</p><div class=\"x9a2\"><h3>Read Next</h3><div class=\"c7\"><a href=\"https://example.org/p1\"><h4>First related story headline title here</h4></a><p>Short teaser summary blurb about the first linked story.</p></div><div class=\"c7\"><a href=\"https://example.org/p2\"><h4>Second related story headline title here</h4></a><p>Short teaser summary blurb about the second linked story.</p></div><div class=\"c7\"><a href=\"https://example.org/p3\"><h4>Third related story headline title here</h4></a><p>Short teaser summary blurb about the third linked story.</p></div></div></main></body></html>"
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("contiguous flat arena representations")
+    assert plain.contains("utility-first styling pipelines and build-time class minifiers")
+    assert plain.contains("structural subtree fingerprinting offers a dependable alternative")
+    assert plain.contains("repeated extractions stay fast and bit-exact")
+    assert !plain.contains("Read Next")
+    assert !plain.contains("First related story headline title here")
+    assert !plain.contains("Second related story headline title here")
+    assert !plain.contains("Third related story headline title here")
+    assert !plain.contains("Short teaser summary blurb")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("# Deterministic Subtree Fingerprinting for Clean Extraction")
+    assert res.markdown.contains("contiguous flat arena representations")
+    assert res.markdown.contains("utility-first styling pipelines and build-time class minifiers")
+    assert res.markdown.contains("structural subtree fingerprinting offers a dependable alternative")
+    assert res.markdown.contains("repeated extractions stay fast and bit-exact")
+    assert !res.markdown.contains("Read Next")
+    assert !res.markdown.contains("First related story headline title here")
+    assert !res.markdown.contains("Second related story headline title here")
+    assert !res.markdown.contains("Third related story headline title here")
+    assert !res.markdown.contains("Short teaser summary blurb")
+}
+
+test "test_merkle_prunes_obfuscated_article_card_grid" {
+    let html: str = "<html><head><title>Arena Architecture for Static Cleaners</title></head><body><main><h1>Arena Architecture for Static Cleaners</h1><p>High-throughput HTML cleaners must distinguish genuine long-form journalism from compact recirculation widgets even when publishers reuse semantic article elements for individual recommendation tiles. Relying solely on semantic tag preservation allows entire grids of promotional teaser cards to leak into downstream indexing pipelines and inflate output token budgets.</p><p>By computing a fixed-width coarse structural hash bottom-up during the linear DOM pass, the cleaner recognizes when an opaque container wraps three or more compact sibling cards sharing an identical linked-headline schema. This structural signal remains completely independent of English keywords, CSS class naming conventions, or site-specific selector lists.</p><p>Each substantive paragraph in the primary essay maintains high non-linked character mass, balanced sentence punctuation, and distinct narrative progression, separating it decisively from low-entropy card arrays. The deterministic scoring pass therefore retains the complete essay body while isolating every repeated teaser cluster cleanly.</p><p>Executing the entire verification pipeline with zero heap allocations per node ensures predictable memory footprints under adversarial nesting and heavy concurrency. Repeated invocations over identical input HTML bytes always yield bit-exact plain text and Markdown across every compilation target.</p><section class=\"obf_rel\"><article class=\"obf_c\"><a href=\"https://example.org/a1\"><h3>Related headline one</h3></a><p>Brief teaser blurb one.</p></article><article class=\"obf_c\"><a href=\"https://example.org/a2\"><h3>Related headline two</h3></a><p>Brief teaser blurb two.</p></article><article class=\"obf_c\"><a href=\"https://example.org/a3\"><h3>Related headline three</h3></a><p>Brief teaser blurb three.</p></article><article class=\"obf_c\"><a href=\"https://example.org/a4\"><h3>Related headline four</h3></a><p>Brief teaser blurb four.</p></article></section></main></body></html>"
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("distinguish genuine long-form journalism from compact recirculation widgets")
+    assert plain.contains("computing a fixed-width coarse structural hash bottom-up")
+    assert plain.contains("maintains high non-linked character mass, balanced sentence punctuation")
+    assert plain.contains("bit-exact plain text and Markdown across every compilation target")
+    assert !plain.contains("Related headline one")
+    assert !plain.contains("Related headline two")
+    assert !plain.contains("Related headline three")
+    assert !plain.contains("Related headline four")
+    assert !plain.contains("Brief teaser blurb")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("# Arena Architecture for Static Cleaners")
+    assert res.markdown.contains("distinguish genuine long-form journalism from compact recirculation widgets")
+    assert res.markdown.contains("computing a fixed-width coarse structural hash bottom-up")
+    assert res.markdown.contains("maintains high non-linked character mass, balanced sentence punctuation")
+    assert res.markdown.contains("bit-exact plain text and Markdown across every compilation target")
+    assert !res.markdown.contains("Related headline one")
+    assert !res.markdown.contains("Related headline two")
+    assert !res.markdown.contains("Related headline three")
+    assert !res.markdown.contains("Related headline four")
+    assert !res.markdown.contains("Brief teaser blurb")
+}
+
+test "test_merkle_preserves_editorial_listicle_and_glossary_ul" {
+    let html: str = "<html><head><title>Three Structural Findings and Core Glossary</title></head><body><main><h1>Three Structural Findings and Core Glossary</h1><p>Engineering retrospectives frequently combine an introductory narrative with a numbered series of analytical findings and a concise technical glossary at the end of the page.</p><p>Although every finding block shares an identical structural template, each subsection carries substantive unlinked prose that explains concrete system behavior in full sentences.</p><p>Similarly, a flat unordered glossary list links each defined term to its reference page while providing a complete explanatory definition outside the anchor element.</p><div class=\"s1\"><div><h2>1. First Major Finding</h2><p>Flat arena indexing keeps every element record adjacent in memory, eliminating pointer chasing during bottom-up passes. Because no headline links appear here, this analytical section represents genuine editorial prose with clear sentence boundaries.</p></div><div><h2>2. Second Major Finding</h2><p>Coarse subtree hashing distinguishes compact linked teaser grids from multi-sentence narrative subsections cleanly. Measuring non-linked prose mass and punctuation prevents false positives on structured numbered reports and technical essays.</p></div><div><h2>3. Third Major Finding</h2><p>Deterministic integer thresholds guarantee identical pruning decisions across every compiler target and operating system. Avoiding stochastic models and external vocabularies ensures predictable latency on arbitrarily large production corpora.</p></div></div><ul><li><a href=\"https://example.org/t1\">Latency</a>: End-to-end processing delay measured in milliseconds across every incoming request path.</li><li><a href=\"https://example.org/t2\">Throughput</a>: Sustained volume of HTML documents cleaned and serialized per second per core.</li><li><a href=\"https://example.org/t3\">Arena</a>: Contiguous flat vector storing every parsed DOM node without per-node heap indirection.</li><li><a href=\"https://example.org/t4\">Determinism</a>: Guarantee that identical input bytes always produce bit-exact identical output bytes.</li></ul></main></body></html>"
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Engineering retrospectives frequently combine an introductory narrative")
+    assert plain.contains("1. First Major Finding")
+    assert plain.contains("Flat arena indexing keeps every element record adjacent in memory")
+    assert plain.contains("2. Second Major Finding")
+    assert plain.contains("Coarse subtree hashing distinguishes compact linked teaser grids")
+    assert plain.contains("3. Third Major Finding")
+    assert plain.contains("Deterministic integer thresholds guarantee identical pruning decisions")
+    assert plain.contains("Latency")
+    assert plain.contains("End-to-end processing delay measured in milliseconds")
+    assert plain.contains("Throughput")
+    assert plain.contains("Sustained volume of HTML documents cleaned and serialized")
+    assert plain.contains("Arena")
+    assert plain.contains("Contiguous flat vector storing every parsed DOM node")
+    assert plain.contains("Determinism")
+    assert plain.contains("Guarantee that identical input bytes always produce bit-exact")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("# Three Structural Findings and Core Glossary")
+    assert res.markdown.contains("## 1. First Major Finding")
+    assert res.markdown.contains("Flat arena indexing keeps every element record adjacent in memory")
+    assert res.markdown.contains("## 2. Second Major Finding")
+    assert res.markdown.contains("Coarse subtree hashing distinguishes compact linked teaser grids")
+    assert res.markdown.contains("## 3. Third Major Finding")
+    assert res.markdown.contains("Deterministic integer thresholds guarantee identical pruning decisions")
+    assert res.markdown.contains("Latency")
+    assert res.markdown.contains("End-to-end processing delay measured in milliseconds")
+    assert res.markdown.contains("Throughput")
+    assert res.markdown.contains("Sustained volume of HTML documents cleaned and serialized")
+    assert res.markdown.contains("Arena")
+    assert res.markdown.contains("Contiguous flat vector storing every parsed DOM node")
+    assert res.markdown.contains("Determinism")
+    assert res.markdown.contains("Guarantee that identical input bytes always produce bit-exact")
+}
+
+test "test_merkle_preserves_obfuscated_comments_when_include_comments_true" {
+    let html: str = "<html><head><title>Benchmarking Zero-Allocation DOM Extraction</title></head><body><main><h1>Benchmarking Zero-Allocation DOM Extraction</h1><p>Measuring HTML extraction performance requires reproducible fixtures that combine substantial editorial prose with realistic community discussion threads. When callers explicitly opt into comment retention, every reader contribution must survive intact even when the publisher minifies container class attributes into short opaque tokens.</p><p>Flat arena storage allows every structural pass to traverse parent and sibling links using compact integer indices rather than heap pointers. This layout avoids cache misses and keeps memory consumption strictly bounded across both short essays and lengthy multi-section technical analyses.</p><p>During bottom-up structural cleaning, obfuscated comment threads can superficially resemble repeated card lists because each entry pairs a linked author profile with a concise response paragraph. Guarding comment retention mode prevents subtree schema hashing from mistaking reader discussion items for promotional recirculation grids.</p><p>Verifying both plain-text and Markdown output streams confirms that opt-in discussion extraction remains faithful, complete, and bit-exact deterministic across repeated runs without weakening default boilerplate removal.</p><div class=\"th_wrap\"><div class=\"cm\"><span class=\"au\"><a href=\"https://example.org/u/alice\">Alice Reader Profile Handle</a> - 2 hours ago</span><p>Thoughtful reader comment discussing the article clearly.</p></div><div class=\"cm\"><span class=\"au\"><a href=\"https://example.org/u/bob\">Bob Martin Profile Handle</a> - 3 hours ago</span><p>Second thoughtful reader comment analyzing the benchmark.</p></div><div class=\"cm\"><span class=\"au\"><a href=\"https://example.org/u/carol\">Carol Chen Profile Handle</a> - 4 hours ago</span><p>Third thoughtful reader comment checking arena behavior.</p></div><div class=\"cm\"><span class=\"au\"><a href=\"https://example.org/u/dave\">Dave Patel Profile Handle</a> - 5 hours ago</span><p>Fourth thoughtful reader comment verifying output parity.</p></div></div></main></body></html>"
+
+    let plain_default: str = extract_plain_text(html)
+    assert plain_default.contains("Measuring HTML extraction performance requires reproducible fixtures")
+    assert !plain_default.contains("Alice Reader Profile Handle")
+    assert !plain_default.contains("Thoughtful reader comment discussing the article clearly.")
+
+    let opts: ExtractOptions = extract_options_with_comments()
+    let plain: str = extract_plain_text_with(html, opts)
+    assert plain.contains("Measuring HTML extraction performance requires reproducible fixtures")
+    assert plain.contains("Guarding comment retention mode prevents subtree schema hashing")
+    assert plain.contains("Alice Reader Profile Handle")
+    assert plain.contains("Thoughtful reader comment discussing the article clearly.")
+    assert plain.contains("Bob Martin Profile Handle")
+    assert plain.contains("Second thoughtful reader comment analyzing the benchmark.")
+    assert plain.contains("Carol Chen Profile Handle")
+    assert plain.contains("Third thoughtful reader comment checking arena behavior.")
+    assert plain.contains("Dave Patel Profile Handle")
+    assert plain.contains("Fourth thoughtful reader comment verifying output parity.")
+
+    let res: HtmlResult = extract_html_with(html, opts)
+    assert res.title == "Benchmarking Zero-Allocation DOM Extraction"
+    assert res.markdown.contains("Measuring HTML extraction performance requires reproducible fixtures")
+    assert res.markdown.contains("Guarding comment retention mode prevents subtree schema hashing")
+    assert res.markdown.contains("Alice Reader Profile Handle")
+    assert res.markdown.contains("Thoughtful reader comment discussing the article clearly.")
+    assert res.markdown.contains("Bob Martin Profile Handle")
+    assert res.markdown.contains("Second thoughtful reader comment analyzing the benchmark.")
+    assert res.markdown.contains("Carol Chen Profile Handle")
+    assert res.markdown.contains("Third thoughtful reader comment checking arena behavior.")
+    assert res.markdown.contains("Dave Patel Profile Handle")
+    assert res.markdown.contains("Fourth thoughtful reader comment verifying output parity.")
+}

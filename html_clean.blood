@@ -5652,6 +5652,644 @@ priv fn has_repeated_link_cards(
     false
 }
 
+priv const RM_ANY_A: u8 = 1u8
+priv const RM_ANY_IMG: u8 = 2u8
+priv const RM_ANY_P: u8 = 4u8
+priv const RM_ANY_HEADING: u8 = 8u8
+priv const RM_A_WRAPS_HEADING: u8 = 16u8
+priv const RM_A_WRAPS_IMG: u8 = 32u8
+priv const RM_FIRST_LONG_A: u8 = 64u8
+priv const RM_CARD_LINK_WRAP: u8 = 128u8
+
+@derive(Copy)
+priv struct CardSchemaInfo {
+    sig: u32
+    role_mask: u8
+    depth: u8
+    non_link: u32
+    lc: u32
+    tc: u32
+    p_count: u16
+    punct: u32
+    disqual: bool
+}
+
+/// Zero-alloc check for `<img>`, `<figure>`, or `<picture>`.
+priv fn is_media_img_tag(raw: str, sdom: SpanDom, nd: SpanNode) -> bool {
+    let tid: u8 = nd.tag_id
+    if tid == TAG_IMG || tid == TAG_FIGURE {
+        return true
+    }
+    if tid == TAG_OTHER {
+        let tv: view str = span_node_tag_view(raw, sdom, nd)
+        let tn: u64 = tv.len()
+        if tn == 7 {
+            let bs: [u8] = tv
+            return bytes_eq_ci_range(bs, 0, tn, "picture")
+        }
+    }
+    false
+}
+
+/// Zero-alloc check for `#fragment` or comment/forum `href` on an `<a>` element.
+priv fn is_anchor_frag_or_comment(raw: str, sdom: SpanDom, nd: SpanNode) -> bool {
+    if nd.attr_len == 0u16 {
+        return false
+    }
+    let a_st: u64 = nd.attr_or_tmeta.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < sdom.attrs_pool.len() {
+        let a: SpanAttr = sdom.attrs_pool[ai]
+        if span_attr_id(a) == ATTR_HREF {
+            let av: view str = span_attr_val_view(raw, sdom, a)
+            let ln: u64 = av.len()
+            if ln > 0 {
+                if av.byte(0) == '#' {
+                    return true
+                }
+                let bs: [u8] = av
+                return bytes_is_comment_or_forum_href(bs, ln)
+            }
+            return false
+        }
+        ai += 1
+    }
+    false
+}
+
+/// True when a container's leading non-empty element child is a short unlinked section title.
+priv fn is_leading_grid_title(cnd: SpanNode, cst: NodeStats) -> bool {
+    let ctid: u8 = cnd.tag_id
+    (ctid == TAG_H2 || ctid == TAG_H3 || ctid == TAG_H4 || ctid == TAG_H5 || ctid == TAG_DIV || ctid == TAG_P)
+        && cst.total_chars <= 70u32 && cst.p_count == 0u16 && cst.link_count == 0u16
+}
+
+/// Wave 29B (DR #5 Mechanism 1): Zero-alloc stack-only coarse card-schema subtree inspection.
+/// Computes role mask, structural depth (ignoring inline formatting), and bijective `u32` signature.
+priv fn inspect_card_schema(
+    raw: str,
+    sdom: SpanDom,
+    keep: [bool],
+    slot: [u32],
+    elem_stats: [NodeStats],
+    text_ovf: [TextOvf],
+    ch_idx: u64,
+) -> CardSchemaInfo {
+    let n: u64 = sdom.nodes.len()
+    let ch_nd: SpanNode = sdom.nodes[ch_idx]
+    let cst: NodeStats = elem_stat(slot, elem_stats, ch_idx)
+    let tc: u32 = cst.total_chars
+    let lc: u32 = cst.link_chars
+    let non_link: u32 = if tc > lc { tc - lc } else { 0u32 }
+    let p_count: u16 = cst.p_count
+    let punct: u32 = ns_punct_count(cst)
+
+    if cst.code_count > 0u16 || cst.table_count > 0u8 || ns_h1_count(cst) > 0u8 || ns_has_bq(cst) {
+        return CardSchemaInfo {
+            sig: 0u32,
+            role_mask: 0u8,
+            depth: 0u8,
+            non_link: non_link,
+            lc: lc,
+            tc: tc,
+            p_count: p_count,
+            punct: punct,
+            disqual: true,
+        }
+    }
+
+    let role_mask: u8 = 0u8
+    if cst.link_count >= 1u16 {
+        role_mask = role_mask | RM_ANY_A
+    }
+    if p_count >= 1u16 {
+        role_mask = role_mask | RM_ANY_P
+    }
+    if cst.heading_count >= 1u8 {
+        role_mask = role_mask | RM_ANY_HEADING
+    }
+
+    let ctid0: u8 = ch_nd.tag_id
+    if ctid0 == TAG_A {
+        if cst.link_count >= 1u16 {
+            role_mask = role_mask | RM_CARD_LINK_WRAP
+        }
+    } else if tc > 0u32 && lc.to_u64() * 100 >= tc.to_u64() * 80 {
+        let direct_el_cnt: u8 = 0u8
+        let sole_is_a: bool = false
+        let dch: u64 = span_first_child(ch_nd)
+        while dch != 0 && dch < n {
+            if dch > ch_idx && keep[dch] {
+                let dnd: SpanNode = sdom.nodes[dch]
+                if dnd.kind == .Element {
+                    direct_el_cnt += 1u8
+                    if direct_el_cnt == 1u8 {
+                        sole_is_a = dnd.tag_id == TAG_A && elem_stat(slot, elem_stats, dch).link_count >= 1u16
+                    } else {
+                        sole_is_a = false
+                        break
+                    }
+                }
+            }
+            dch = sdom.nodes[dch].next_sibling.to_u64()
+        }
+        if direct_el_cnt == 1u8 && sole_is_a {
+            role_mask = role_mask | RM_CARD_LINK_WRAP
+        }
+    }
+
+    // Bounded left-to-right pre-order stack-only DFS (max 48 visited nodes, 0 heap allocs)
+    let st_nodes: [u32; 48] = [0u32; 48]
+    let st_depths: [u8; 48] = [0u8; 48]
+    let st_in_a: [u8; 48] = [0u8; 48]
+    let rev_nodes: [u32; 48] = [0u32; 48]
+    let rev_depths: [u8; 48] = [0u8; 48]
+    st_nodes[0] = ch_idx.to_u32()
+    st_depths[0] = 0u8
+    st_in_a[0] = 0u8
+    let sp: u64 = 1
+    let visited: u64 = 0
+    let max_depth: u8 = 0u8
+    let seen_first_text: bool = false
+
+    while sp > 0 && visited < 48 {
+        sp -= 1
+        let cur: u64 = st_nodes[sp].to_u64()
+        let cur_depth: u8 = st_depths[sp]
+        let cur_in_a: u8 = st_in_a[sp]
+        visited += 1
+        let cur_nd: SpanNode = sdom.nodes[cur]
+        if cur_nd.kind == .Text {
+            if !seen_first_text && text_char_punct(slot, text_ovf, cur).0 > 0u32 {
+                seen_first_text = true
+            }
+            continue
+        }
+        if cur_nd.kind != .Element {
+            continue
+        }
+        let ctid: u8 = cur_nd.tag_id
+        if ctid == TAG_MAIN || is_article_body_attr(raw, sdom, cur_nd) {
+            return CardSchemaInfo {
+                sig: 0u32,
+                role_mask: 0u8,
+                depth: 0u8,
+                non_link: non_link,
+                lc: lc,
+                tc: tc,
+                p_count: p_count,
+                punct: punct,
+                disqual: true,
+            }
+        }
+        if cur_depth > max_depth {
+            max_depth = cur_depth
+        }
+        let cur_st: NodeStats = elem_stat(slot, elem_stats, cur)
+        if is_media_img_tag(raw, sdom, cur_nd) {
+            role_mask = role_mask | RM_ANY_IMG
+            if cur_in_a != 0u8 {
+                role_mask = role_mask | RM_A_WRAPS_IMG
+            }
+        }
+        if ctid == TAG_H2 || ctid == TAG_H3 || ctid == TAG_H4 || ctid == TAG_H5 || ctid == TAG_H6 {
+            role_mask = role_mask | RM_ANY_HEADING
+            if cur_in_a != 0u8
+                || (cur_st.total_chars > 0u32 && cur_st.link_chars.to_u64() * 100 >= cur_st.total_chars.to_u64() * 70)
+            {
+                role_mask = role_mask | RM_A_WRAPS_HEADING
+            }
+        }
+        let next_in_a: u8 = cur_in_a
+        if ctid == TAG_A {
+            let a_tc: u32 = cur_st.total_chars
+            if !is_citation_fragment_anchor(raw, sdom, cur_nd, a_tc) {
+                if cur_st.heading_count >= 1u8 {
+                    role_mask = role_mask | RM_A_WRAPS_HEADING
+                }
+                if !seen_first_text && a_tc > 0u32 {
+                    seen_first_text = true
+                    if a_tc >= 22u32 && !is_anchor_frag_or_comment(raw, sdom, cur_nd) {
+                        role_mask = role_mask | RM_FIRST_LONG_A
+                    }
+                }
+                next_in_a = 1u8
+            } else if !seen_first_text && a_tc > 0u32 {
+                seen_first_text = true
+            }
+        }
+
+        let avail: u64 = 48 - sp
+        if avail > 0 {
+            let rc: u64 = 0
+            let kch: u64 = span_first_child(cur_nd)
+            while kch != 0 && kch < n && rc < avail {
+                if kch > cur && keep[kch] {
+                    let knd: SpanNode = sdom.nodes[kch]
+                    if knd.kind == .Element {
+                        let ktid: u8 = knd.tag_id
+                        let k_inline: bool = ktid == TAG_B || ktid == TAG_I || ktid == TAG_S || ktid == TAG_U
+                            || ktid == TAG_EM || ktid == TAG_STRONG || ktid == TAG_SPAN || ktid == TAG_SMALL
+                            || ktid == TAG_FONT || ktid == TAG_TIME || ktid == TAG_ABBR || ktid == TAG_SUB
+                            || ktid == TAG_SUP
+                        let kdepth: u8 = if k_inline {
+                            cur_depth
+                        } else if cur_depth < 3u8 {
+                            cur_depth + 1u8
+                        } else {
+                            3u8
+                        }
+                        rev_nodes[rc] = kch.to_u32()
+                        rev_depths[rc] = kdepth
+                        rc += 1
+                    } else if knd.kind == .Text && !seen_first_text && text_char_punct(slot, text_ovf, kch).0 > 0u32 {
+                        rev_nodes[rc] = kch.to_u32()
+                        rev_depths[rc] = cur_depth
+                        rc += 1
+                    }
+                }
+                kch = sdom.nodes[kch].next_sibling.to_u64()
+            }
+            let ri: u64 = rc
+            while ri > 0 {
+                ri -= 1
+                st_nodes[sp] = rev_nodes[ri]
+                st_depths[sp] = rev_depths[ri]
+                st_in_a[sp] = next_in_a
+                sp += 1
+            }
+        }
+    }
+
+    let tag_class: u32 = if ctid0 == TAG_DIV || ctid0 == TAG_SECTION {
+        1u32
+    } else if ctid0 == TAG_ARTICLE {
+        2u32
+    } else if ctid0 == TAG_LI || ctid0 == TAG_DD {
+        3u32
+    } else if ctid0 == TAG_A {
+        4u32
+    } else if ctid0 == TAG_P {
+        5u32
+    } else if ctid0 == TAG_H2 || ctid0 == TAG_H3 || ctid0 == TAG_H4 || ctid0 == TAG_H5 || ctid0 == TAG_H6 {
+        6u32
+    } else if ctid0 == TAG_FIGURE {
+        7u32
+    } else if ctid0 == TAG_UL || ctid0 == TAG_OL || ctid0 == TAG_DL {
+        8u32
+    } else {
+        0u32
+    }
+    let stable_rm: u8 = role_mask
+        & (RM_ANY_A | RM_ANY_P | RM_ANY_HEADING | RM_A_WRAPS_HEADING | RM_FIRST_LONG_A | RM_CARD_LINK_WRAP)
+    let multi_p: u32 = if p_count >= 2u16 { 1u32 } else { 0u32 }
+    let sig: u32 = tag_class
+        | (max_depth.to_u32() << 4u32)
+        | (stable_rm.to_u32() << 6u32)
+        | (multi_p << 14u32)
+
+    CardSchemaInfo {
+        sig: sig,
+        role_mask: role_mask,
+        depth: max_depth,
+        non_link: non_link,
+        lc: lc,
+        tc: tc,
+        p_count: p_count,
+        punct: punct,
+        disqual: false,
+    }
+}
+
+/// Wave 29B (DR #5 Mechanism 1): Zero-alloc Merkle coarse card-schema container suppression predicate.
+/// Enforces all 5 safety invariants: homogeneity, title-link binding, teaser-length & single-prose
+/// ceiling (exact stack-sorted median), editorial-series/slideshow exemption, and dominance guard.
+priv fn is_merkle_recirc_grid(
+    raw: str,
+    sdom: SpanDom,
+    keep: [bool],
+    slot: [u32],
+    elem_stats: [NodeStats],
+    text_ovf: [TextOvf],
+    parent_idx: u64,
+    tc: u32,
+    raw_body_chars: u64,
+    include_comments: bool,
+    tight_main_guard: bool,
+) -> bool {
+    // Invariant 5 (O(1) fast-exit): Recall-Preservation Dominance Guard
+    let tc64: u64 = tc.to_u64()
+    if tight_main_guard {
+        if !(tc64 * 100 < raw_body_chars * 35 && raw_body_chars >= tc64 + 600) {
+            return false
+        }
+    } else {
+        if !(tc64 * 100 < raw_body_chars * 55 && raw_body_chars >= tc64 + 400) {
+            return false
+        }
+    }
+
+    let n: u64 = sdom.nodes.len()
+    let pnd: SpanNode = sdom.nodes[parent_idx]
+    if is_article_body_attr(raw, sdom, pnd) || has_positive_article_attr(raw, sdom, pnd) {
+        return false
+    }
+
+    // Fast pre-check (O(deg), zero DFS): count surviving non-empty element children and linked cards
+    let pre_non_empty: u64 = 0
+    let pre_linked: u64 = 0
+    let pre_direct_text: u32 = 0u32
+    let pre_scan: u64 = 0
+    let pre_seen_first: bool = false
+    let pch: u64 = span_first_child(pnd)
+    while pch != 0 && pch < n && pre_scan < 128 {
+        pre_scan += 1
+        if pch > parent_idx && keep[pch] {
+            let cnd: SpanNode = sdom.nodes[pch]
+            if cnd.kind == .Text {
+                let d_tc: u32 = text_char_punct(slot, text_ovf, pch).0
+                pre_direct_text = sat_add_u32(pre_direct_text, d_tc)
+                if pre_direct_text >= 40u32 {
+                    return false
+                }
+            } else if cnd.kind == .Element {
+                if cnd.tag_id == TAG_MAIN || is_article_body_attr(raw, sdom, cnd) {
+                    return false
+                }
+                let cst: NodeStats = elem_stat(slot, elem_stats, pch)
+                if cst.total_chars > 0u32 {
+                    let skip_title: bool = false
+                    if !pre_seen_first {
+                        pre_seen_first = true
+                        if is_leading_grid_title(cnd, cst) {
+                            skip_title = true
+                        }
+                    }
+                    if !skip_title {
+                        pre_non_empty += 1
+                        if cst.link_count >= 1u16 {
+                            pre_linked += 1
+                        }
+                    }
+                }
+            }
+        }
+        pch = sdom.nodes[pch].next_sibling.to_u64()
+    }
+    if pre_non_empty < 2 || pre_linked < 2 || (tc >= 700u32 && (pre_non_empty < 3 || pre_linked < 3)) {
+        return false
+    }
+
+    // Stack-only clustering over up to 64 non-empty element children (0 heap allocs)
+    let sig_keys: [u32; 16] = [0u32; 16]
+    let sig_cnts: [u16; 16] = [0u16; 16]
+    let sig_qual: [u16; 16] = [0u16; 16]
+    let sig_single_p: [u16; 16] = [0u16; 16]
+    let sig_nl_sum: [u64; 16] = [0u64; 16]
+    let sig_lc_sum: [u64; 16] = [0u64; 16]
+    let sig_tc_sum: [u64; 16] = [0u64; 16]
+    let sig_punct_cnt: [u16; 16] = [0u16; 16]
+    let sig_strong_wrap: [u16; 16] = [0u16; 16]
+    let card_bkt: [u8; 64] = [255u8; 64]
+    let card_nl: [u32; 64] = [0u32; 64]
+    let sig_used: u64 = 0
+    let total_non_empty: u64 = 0
+    let seen_first: bool = false
+
+    let ch: u64 = span_first_child(pnd)
+    while ch != 0 && ch < n && total_non_empty < 64 {
+        if ch > parent_idx && keep[ch] {
+            let cnd: SpanNode = sdom.nodes[ch]
+            if cnd.kind == .Element {
+                let cst: NodeStats = elem_stat(slot, elem_stats, ch)
+                if cst.total_chars > 0u32 {
+                    let skip_title: bool = false
+                    if !seen_first {
+                        seen_first = true
+                        if is_leading_grid_title(cnd, cst) {
+                            skip_title = true
+                        }
+                    }
+                    if !skip_title {
+                        let slot_i: u64 = total_non_empty
+                        total_non_empty += 1
+                        let card: CardSchemaInfo = inspect_card_schema(
+                            raw, sdom, keep, slot, elem_stats, text_ovf, ch,
+                        )
+                        if !card.disqual {
+                            let bi: u64 = 16
+                            let si: u64 = 0
+                            while si < sig_used {
+                                if sig_keys[si] == card.sig {
+                                    bi = si
+                                    break
+                                }
+                                si += 1
+                            }
+                            if bi == 16 && sig_used < 16 {
+                                bi = sig_used
+                                sig_keys[bi] = card.sig
+                                sig_used += 1
+                            }
+                            if bi < 16 {
+                                let rm: u8 = card.role_mask
+                                let ctid: u8 = cnd.tag_id
+                                let is_title_linked: bool = (rm & (RM_CARD_LINK_WRAP | RM_A_WRAPS_HEADING)) != 0u8
+                                    || ((rm & RM_A_WRAPS_IMG) != 0u8 && card.lc.to_u64() * 100 >= card.tc.to_u64() * 20)
+                                    || (!include_comments && (rm & RM_FIRST_LONG_A) != 0u8
+                                        && (card.depth >= 2u8 || ctid == TAG_DIV || ctid == TAG_ARTICLE || ctid == TAG_SECTION)
+                                        && card.lc.to_u64() * 100 >= card.tc.to_u64() * 25)
+                                let is_strong_wrap: bool = (rm & (RM_CARD_LINK_WRAP | RM_A_WRAPS_HEADING)) != 0u8
+                                    || ((rm & RM_A_WRAPS_IMG) != 0u8 && (rm & RM_FIRST_LONG_A) != 0u8)
+
+                                sig_cnts[bi] = sig_cnts[bi] + 1u16
+                                if is_title_linked {
+                                    sig_qual[bi] = sig_qual[bi] + 1u16
+                                }
+                                if is_strong_wrap {
+                                    sig_strong_wrap[bi] = sig_strong_wrap[bi] + 1u16
+                                }
+                                if card.p_count <= 1u16 {
+                                    sig_single_p[bi] = sig_single_p[bi] + 1u16
+                                }
+                                if card.punct >= 1u32 {
+                                    sig_punct_cnt[bi] = sig_punct_cnt[bi] + 1u16
+                                }
+                                sig_nl_sum[bi] = sig_nl_sum[bi] + card.non_link.to_u64()
+                                sig_lc_sum[bi] = sig_lc_sum[bi] + card.lc.to_u64()
+                                sig_tc_sum[bi] = sig_tc_sum[bi] + card.tc.to_u64()
+                                card_bkt[slot_i] = bi.to_u8()
+                                card_nl[slot_i] = card.non_link
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ch = sdom.nodes[ch].next_sibling.to_u64()
+    }
+
+    if sig_used == 0 || total_non_empty < 2 {
+        return false
+    }
+
+    // Select dominant bucket (highest count; tie-break by highest title-linked count)
+    let best_b: u64 = 0
+    let bi: u64 = 1
+    while bi < sig_used {
+        if sig_cnts[bi] > sig_cnts[best_b]
+            || (sig_cnts[bi] == sig_cnts[best_b] && sig_qual[bi] > sig_qual[best_b])
+        {
+            best_b = bi
+        }
+        bi += 1
+    }
+
+    let k: u64 = sig_cnts[best_b].to_u64()
+    let qual: u64 = sig_qual[best_b].to_u64()
+    let single_p: u64 = sig_single_p[best_b].to_u64()
+    let punct_cards: u64 = sig_punct_cnt[best_b].to_u64()
+    let strong_wrap: u64 = sig_strong_wrap[best_b].to_u64()
+    let cluster_nl: u64 = sig_nl_sum[best_b]
+    let cluster_lc: u64 = sig_lc_sum[best_b]
+    let cluster_tc: u64 = sig_tc_sum[best_b]
+
+    // Invariant 1: Homogeneity
+    let pass_homog: bool = (k >= 3 && k * 100 >= total_non_empty * 60)
+        || (k == 2 && total_non_empty <= 3 && tc < 700u32 && qual == 2 && strong_wrap == 2)
+    if !pass_homog {
+        return false
+    }
+
+    // Invariant 2: Title-Link Binding (>= 75% title/image-linked)
+    if qual * 4 < k * 3 {
+        return false
+    }
+
+    // Invariant 3: Teaser-Length & Single-Prose Ceiling (>= 75% p_count <= 1, mean <= 200, median <= 160)
+    if single_p * 4 < k * 3 || cluster_nl > k * 200 {
+        return false
+    }
+    let nl_samples: [u32; 32] = [0u32; 32]
+    let ns: u64 = 0
+    let best_b_u8: u8 = best_b.to_u8()
+    let ci: u64 = 0
+    while ci < total_non_empty && ns < 32 {
+        if card_bkt[ci] == best_b_u8 {
+            nl_samples[ns] = card_nl[ci]
+            ns += 1
+        }
+        ci += 1
+    }
+    let si: u64 = 1
+    while si < ns {
+        let key: u32 = nl_samples[si]
+        let sj: u64 = si
+        while sj > 0 && nl_samples[sj - 1] > key {
+            nl_samples[sj] = nl_samples[sj - 1]
+            sj -= 1
+        }
+        nl_samples[sj] = key
+        si += 1
+    }
+    let median_nl: u32 = if ns == 0 {
+        0u32
+    } else if (ns & 1) == 1 {
+        nl_samples[ns / 2]
+    } else {
+        ((nl_samples[ns / 2 - 1].to_u64() + nl_samples[ns / 2].to_u64()) / 2).to_u32()
+    }
+    if median_nl > 160u32 {
+        return false
+    }
+
+    // Invariant 4: Editorial-Series / Slideshow Exemption
+    if median_nl >= 110u32 && punct_cards * 100 >= k * 60 && cluster_lc * 100 < cluster_tc * 20 {
+        return false
+    }
+
+    true
+}
+
+/// Wave 29B Point B safety gate: verifies `parent_idx` (under `protect_semantic`) has NO `TAG_MAIN`
+/// child/descendant, NO `is_article_body_attr` child, NO non-`<article>` child carrying `F_ART_OR_MAIN`,
+/// at least 3 non-empty direct `TAG_ARTICLE` children, and EVERY direct `TAG_ARTICLE` child has
+/// `h1_count == 0`, `p_count <= 1`, and `non_link <= 240`. Zero heap allocations.
+priv fn is_article_card_grid_safe(
+    raw: str,
+    sdom: SpanDom,
+    keep: [bool],
+    flags: [u16],
+    slot: [u32],
+    elem_stats: [NodeStats],
+    parent_idx: u64,
+) -> bool {
+    let n: u64 = sdom.nodes.len()
+    let pnd: SpanNode = sdom.nodes[parent_idx]
+    let art_cnt: u64 = 0
+    let scanned: u64 = 0
+    let st: [u32; 48] = [0u32; 48]
+    let ch: u64 = span_first_child(pnd)
+    while ch != 0 && ch < n {
+        scanned += 1
+        if ch > parent_idx && keep[ch] {
+            let cnd: SpanNode = sdom.nodes[ch]
+            if cnd.kind == .Element {
+                let ctid: u8 = cnd.tag_id
+                if ctid == TAG_MAIN || is_article_body_attr(raw, sdom, cnd) {
+                    return false
+                }
+                if ctid == TAG_ARTICLE {
+                    let cst: NodeStats = elem_stat(slot, elem_stats, ch)
+                    let c_nl: u32 = if cst.total_chars > cst.link_chars {
+                        cst.total_chars - cst.link_chars
+                    } else {
+                        0u32
+                    }
+                    if ns_h1_count(cst) > 0u8 || cst.p_count > 1u16 || c_nl > 240u32 {
+                        return false
+                    }
+                    if scanned <= 64 {
+                        st[0] = ch.to_u32()
+                        let sp: u64 = 1
+                        let vis: u64 = 0
+                        while sp > 0 && vis < 48 {
+                            sp -= 1
+                            let cur: u64 = st[sp].to_u64()
+                            vis += 1
+                            let cur_nd: SpanNode = sdom.nodes[cur]
+                            let kch: u64 = span_first_child(cur_nd)
+                            while kch != 0 && kch < n {
+                                if kch > cur && keep[kch] {
+                                    let knd: SpanNode = sdom.nodes[kch]
+                                    if knd.kind == .Element {
+                                        if knd.tag_id == TAG_MAIN || is_article_body_attr(raw, sdom, knd) {
+                                            return false
+                                        }
+                                        if sp < 48 {
+                                            st[sp] = kch.to_u32()
+                                            sp += 1
+                                        }
+                                    }
+                                }
+                                kch = sdom.nodes[kch].next_sibling.to_u64()
+                            }
+                        }
+                    }
+                    if cst.total_chars > 0u32 {
+                        art_cnt += 1
+                    }
+                } else if (flags[ch] & F_ART_OR_MAIN) != 0u16 {
+                    return false
+                }
+            }
+        }
+        ch = sdom.nodes[ch].next_sibling.to_u64()
+    }
+    art_cnt >= 3
+}
+
 @overflow(wrap)
 priv fn fnv1a_mix_byte(h: u64, b: u8) -> u64 {
     (h ^ b.to_u64()) * 0x100000001B3u64
@@ -7816,10 +8454,8 @@ priv fn run_pass2_bottom_up(
                         } else if cst.p_count == 0u16 && cst.heading_count == 0u8 {
                             pruned_wrapper_btnc = sat_add_u8_cap(pruned_wrapper_btnc, ns_btn_count(cst), 127u8)
                         }
-                        // Propagate dense list marker out of pruned <ul>/<ol>/<dl> or pure wrapper
-                        if (cf & F_DENSE_LIST) != 0u16 && ((cnd.kind == .Element && ((cnd.tag_flags & TF_LIST) != 0u16 || cnd.tag_id == TAG_DL))
-                            || (cst.p_count == 0u16 && cst.heading_count == 0u8))
-                        {
+                        // Propagate dense list / recirc-grid marker out of pruned child
+                        if (cf & F_DENSE_LIST) != 0u16 {
                             child_dense_list = true
                         }
                         if (cf & F_P2_NL_FORM) != 0u16 {
@@ -7983,6 +8619,17 @@ priv fn run_pass2_bottom_up(
                         out_f2 = out_f2 | F_DENSE_LIST
                     }
                 }
+                // Rule B1b (Wave 29B / DR #5 Mechanism 1): Zero-alloc Merkle coarse card-schema recirculation grid sieve
+                if !should_prune && !protect_ref_list && !is_cmt_box && h1c == 0u8 && !has_bq
+                    && tc > 0u32 && lcnt >= 2u16
+                    && (tid == TAG_DIV || tid == TAG_SECTION || (tf & TF_LIST) != 0u16 || tid == TAG_DL)
+                    && is_merkle_recirc_grid(
+                        raw, sdom, keep, slot, elem_stats, text_ovf, i2, tc, raw_body_chars, include_comments, protect_main_cards,
+                    )
+                {
+                    should_prune = true
+                    out_f2 = out_f2 | F_DENSE_LIST
+                }
                 // Rule B3: Standalone single-link CTA button wrapper (e.g. <div><a>Read more</a></div>)
                 if !should_prune && h1c == 0u8 && hc == 0u8 && pc == 0u16 && lcnt == 1u16
                     && tc > 0u32 && tc <= 48u32 && lc64 * 100 >= tc64 * 85
@@ -8111,6 +8758,24 @@ priv fn run_pass2_bottom_up(
                         }
                     }
                 }
+            }
+        }
+
+        // Wave 29B Point B: Controlled <article>-card recirculation grid exemption when protect_semantic is true
+        if protect_semantic && !should_prune && !is_cmt_box && !protect_ref_list
+            && (tid == TAG_DIV || tid == TAG_SECTION || (tf & TF_LIST) != 0u16)
+            && h1c == 0u8 && tblc == 0u8 && codec == 0u16 && !has_bq
+            && tc > 0u32 && lcnt >= 3u16
+            && tc64 * 100 < raw_body_chars * 40 && raw_body_chars >= tc64 + 600
+            && is_article_card_grid_safe(raw, sdom, keep, flags, slot, elem_stats, i2)
+        {
+            let main_guard_b: bool = (f2 & F_IN_MAIN) != 0u16 && hc >= 2u8
+                && node_boilerplate_attr_level(raw, sdom, nd) == 0
+            if is_merkle_recirc_grid(
+                raw, sdom, keep, slot, elem_stats, text_ovf, i2, tc, raw_body_chars, include_comments, main_guard_b,
+            ) {
+                should_prune = true
+                out_f2 = out_f2 | F_DENSE_LIST
             }
         }
 

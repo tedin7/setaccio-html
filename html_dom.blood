@@ -29,6 +29,7 @@ pub struct HtmlNode {
 priv struct OpenFrame {
     node_idx: u32
     last_child: u32
+    prev_last_child: u32
 }
 
 priv const TAG_OTHER: u8 = 0u8
@@ -162,10 +163,9 @@ priv const ATTR_ARIA_MODAL: u8 = 17u8
 priv const ATTR_ARIA_LABEL: u8 = 18u8
 priv const ATTR_ARIA_HIDDEN: u8 = 19u8
 priv const ATTR_DATA_TESTID: u8 = 20u8
-priv const ATTR_ARIA_CHECKED: u8 = 21u8
-priv const ATTR_DATA_AD_SLOT: u8 = 22u8
-priv const ATTR_DATA_AD_CLIENT: u8 = 23u8
-priv const ATTR_DATA_SPONSORED: u8 = 24u8
+priv const ATTR_DATA_AD_SLOT: u8 = 21u8
+priv const ATTR_DATA_AD_CLIENT: u8 = 22u8
+priv const ATTR_DATA_SPONSORED: u8 = 23u8
 
 priv const SPAN_DECODED_BIT: u32 = 0x80000000u32
 priv const SPAN_TEXT_LEN_MASK: u32 = 0x7FFFFFFFu32
@@ -400,7 +400,6 @@ priv fn attr_name_from_id(aid: u8) -> str {
     else if aid == ATTR_ARIA_LABEL { "aria-label" }
     else if aid == ATTR_ARIA_HIDDEN { "aria-hidden" }
     else if aid == ATTR_DATA_TESTID { "data-testid" }
-    else if aid == ATTR_ARIA_CHECKED { "aria-checked" }
     else if aid == ATTR_DATA_AD_SLOT { "data-ad-slot" }
     else if aid == ATTR_DATA_AD_CLIENT { "data-ad-client" }
     else if aid == ATTR_DATA_SPONSORED { "data-sponsored" }
@@ -494,11 +493,44 @@ priv fn link_top_child_span(mut nodes: Vec<SpanNode>, mut stack: Vec<OpenFrame>,
     } else {
         nodes[frame.last_child.to_u64()].next_sibling = child_idx
     }
-    stack[top] = OpenFrame { node_idx: frame.node_idx, last_child: child_idx }
+    stack[top] = OpenFrame {
+        node_idx: frame.node_idx,
+        last_child: child_idx,
+        prev_last_child: frame.prev_last_child,
+    }
 }
 
-priv fn pop_frame(mut stack: Vec<OpenFrame>) {
-    let _ = stack.pop() catch { NotFound => OpenFrame { node_idx: 0u32, last_child: 0u32 } }
+priv fn pop_frame_maybe_rollback(
+    mut nodes: Vec<SpanNode>,
+    mut stack: Vec<OpenFrame>,
+    mismatched_fmt_close: bool,
+) {
+    let fr: OpenFrame = stack.pop() catch { NotFound => return }
+    let idx: u64 = fr.node_idx.to_u64()
+    if idx > 0 && idx + 1 == nodes.len() && stack.len() > 0 {
+        let nd: SpanNode = nodes[idx]
+        if nd.kind == .Element
+            && nd.first_or_tstart == 0u32
+            && nd.attr_len == 0u16
+            && ((nd.tag_flags & TF_ELIDED_FMT) != 0u16
+                || (mismatched_fmt_close && nd.tag_id == TAG_DIV))
+        {
+            let _ = nodes.pop() catch { NotFound => nd }
+            let ptop: u64 = stack.len() - 1
+            let pfr: OpenFrame = stack[ptop]
+            let prev: u32 = fr.prev_last_child
+            if prev == 0u32 {
+                nodes[pfr.node_idx.to_u64()].first_or_tstart = 0u32
+            } else {
+                nodes[prev.to_u64()].next_sibling = 0u32
+            }
+            stack[ptop] = OpenFrame {
+                node_idx: pfr.node_idx,
+                last_child: prev,
+                prev_last_child: pfr.prev_last_child,
+            }
+        }
+    }
 }
 
 priv fn eq_ci_from1(bs: [u8], st: u64, en: u64, tail_lower: str) -> bool {
@@ -574,7 +606,7 @@ priv fn classify_tag_slice(bs: [u8], st: u64, en: u64) -> (u8, u16) {
             if r1 == 'i' || r1 == 'I' { return (TAG_LI, 0u16) }
         } else if b0 == 't' {
             if r1 == 'd' || r1 == 'D' { return (TAG_TD, TF_TABLE_PART | TF_A_BARRIER) }
-            else if r1 == 'r' || r1 == 'R' { return (TAG_TR, TF_TABLE_PART | TF_A_BARRIER) }
+            else if r1 == 'r' || r1 == 'R' { return (TAG_TR, TF_WS_ELIDE | TF_TABLE_PART | TF_A_BARRIER) }
             let b1: u8 = to_lower_ascii(r1)
             if b1 == 'h' { return (TAG_TH, TF_TABLE_PART) }
             else if b1 == 't' { return (TAG_TT, TF_ELIDED_FMT) }
@@ -782,11 +814,7 @@ priv fn intern_kept_attr_id(bs: [u8], st: u64, en: u64) -> u8 {
             if eq_ci_from1(bs, st, en, "ata-testid") { return ATTR_DATA_TESTID }
         }
     } else if alen == 12 {
-        if b0 == 'a' {
-            if eq_ci_from1(bs, st, en, "ria-checked") { return ATTR_ARIA_CHECKED }
-        } else if b0 == 'd' {
-            if eq_ci_from1(bs, st, en, "ata-ad-slot") { return ATTR_DATA_AD_SLOT }
-        }
+        if b0 == 'd' && eq_ci_from1(bs, st, en, "ata-ad-slot") { return ATTR_DATA_AD_SLOT }
     } else if alen == 14 {
         if b0 == 'd' {
             if eq_ci_from1(bs, st, en, "ata-ad-client") { return ATTR_DATA_AD_CLIENT }
@@ -799,6 +827,87 @@ priv fn intern_kept_attr_id(bs: [u8], st: u64, en: u64) -> u8 {
 priv fn attr_id_from_name(name: str) -> u8 {
     let bs: [u8] = name
     intern_kept_attr_id(bs, 0, bs.len())
+}
+
+@inline
+priv fn is_dead_attr_tag(tid: u8, tflags: u16) -> bool {
+    if (tflags & (TF_PRUNED_TAG | TF_VOID)) == 0u16 {
+        return false
+    }
+    if (tflags & TF_RAW_SKIP) != 0u16 && tid != TAG_TEMPLATE {
+        return true
+    }
+    tid == TAG_HR || tid == TAG_WBR || tid == TAG_SOURCE || tid == TAG_TRACK
+        || tid == TAG_PARAM || tid == TAG_AREA || tid == TAG_BASE || tid == TAG_LINK
+        || tid == TAG_COL || tid == TAG_OPTION || tid == TAG_OPTGROUP || tid == TAG_DATALIST
+        || tid == TAG_SELECT || tid == TAG_TEXTAREA || tid == TAG_BUTTON || tid == TAG_DIALOG
+}
+
+priv fn slice_eq_strip_ws_ci(bs: [u8], st: u64, en: u64, lower_no_ws: str) -> bool {
+    let lb: [u8] = lower_no_ws
+    let tn: u64 = lb.len()
+    if en <= st || en - st < tn {
+        return false
+    }
+    let i: u64 = st
+    let j: u64 = 0
+    while i < en {
+        let b: u8 = bs[i]
+        if !is_ws_byte(b) {
+            if j >= tn || to_lower_ascii(b) != lb[j] {
+                return false
+            }
+            j += 1
+        }
+        i += 1
+    }
+    j == tn
+}
+
+priv fn slice_is_kept_role(bs: [u8], st: u64, en: u64) -> bool {
+    let p: u64 = st
+    while p < en && is_ws_byte(bs[p]) {
+        p += 1
+    }
+    let q: u64 = en
+    while q > p && is_ws_byte(bs[q - 1]) {
+        q -= 1
+    }
+    if q <= p {
+        return false
+    }
+    let ln: u64 = q - p
+    if ln < 4 || ln > 13 {
+        return false
+    }
+    let b0: u8 = to_lower_ascii(bs[p])
+    if ln == 4 {
+        if b0 == 'n' { return eq_ci_from1(bs, p, q, "one") }
+        if b0 == 'm' { return eq_ci_from1(bs, p, q, "enu") || eq_ci_from1(bs, p, q, "ain") }
+        if b0 == 'g' { return eq_ci_from1(bs, p, q, "rid") }
+    } else if ln == 5 {
+        if b0 == 't' { return eq_ci_from1(bs, p, q, "able") }
+    } else if ln == 6 {
+        if b0 == 'b' { return eq_ci_from1(bs, p, q, "anner") || eq_ci_from1(bs, p, q, "utton") }
+        if b0 == 'd' { return eq_ci_from1(bs, p, q, "ialog") }
+        if b0 == 's' { return eq_ci_from1(bs, p, q, "earch") }
+    } else if ln == 7 {
+        if b0 == 'm' { return eq_ci_from1(bs, p, q, "enubar") }
+        if b0 == 't' { return eq_ci_from1(bs, p, q, "oolbar") }
+        if b0 == 'a' { return eq_ci_from1(bs, p, q, "rticle") }
+    } else if ln == 8 {
+        if b0 == 't' { return eq_ci_from1(bs, p, q, "reegrid") }
+    } else if ln == 10 {
+        if b0 == 'n' { return eq_ci_from1(bs, p, q, "avigation") }
+    } else if ln == 11 {
+        if b0 == 'c' { return eq_ci_from1(bs, p, q, "ontentinfo") }
+        if b0 == 'a' { return eq_ci_from1(bs, p, q, "lertdialog") }
+    } else if ln == 12 {
+        if b0 == 'p' { return eq_ci_from1(bs, p, q, "resentation") }
+    } else if ln == 13 {
+        if b0 == 'c' { return eq_ci_from1(bs, p, q, "omplementary") }
+    }
+    false
 }
 
 priv fn slice_has_hide_style(bs: [u8], st: u64, en: u64) -> bool {
@@ -1410,7 +1519,7 @@ priv fn is_whitespace_only_slice(bs: [u8], st: u64, en: u64) -> bool {
     true
 }
 
-priv fn auto_close_implicit_span(mut stack: Vec<OpenFrame>, nodes: [SpanNode], new_id: u8, new_flags: u16) {
+priv fn auto_close_implicit_span(mut stack: Vec<OpenFrame>, mut nodes: Vec<SpanNode>, new_id: u8, new_flags: u16) {
     if stack.len() <= 1 {
         return
     }
@@ -1420,7 +1529,7 @@ priv fn auto_close_implicit_span(mut stack: Vec<OpenFrame>, nodes: [SpanNode], n
             if cur_id == TAG_HEAD || cur_id == TAG_A || cur_id == TAG_P || cur_id == TAG_OPTION
                 || cur_id == TAG_OPTGROUP || cur_id == TAG_SELECT || cur_id == TAG_FONT
                 || cur_id == TAG_B || cur_id == TAG_I || cur_id == TAG_SPAN {
-                pop_frame(mut stack)
+                pop_frame_maybe_rollback(mut nodes, mut stack, false)
             } else {
                 break
             }
@@ -1442,47 +1551,47 @@ priv fn auto_close_implicit_span(mut stack: Vec<OpenFrame>, nodes: [SpanNode], n
         }
         if head_pos is .Some(hp) {
             while stack.len() > hp {
-                pop_frame(mut stack)
+                pop_frame_maybe_rollback(mut nodes, mut stack, false)
             }
         }
         return
     }
     let top_id: u8 = nodes[stack[stack.len() - 1].node_idx.to_u64()].tag_id
     if top_id == TAG_HEAD && (new_flags & TF_HEAD_CHILD) == 0u16 {
-        pop_frame(mut stack)
+        pop_frame_maybe_rollback(mut nodes, mut stack, false)
     } else if top_id == TAG_P && (new_flags & TF_CLOSES_P) != 0u16 {
-        pop_frame(mut stack)
+        pop_frame_maybe_rollback(mut nodes, mut stack, false)
     } else if (top_id == TAG_SELECT || top_id == TAG_OPTION || top_id == TAG_OPTGROUP) && (new_flags & TF_CLOSES_SELECT) != 0u16 {
         while stack.len() > 1 {
             let cur_id: u8 = nodes[stack[stack.len() - 1].node_idx.to_u64()].tag_id
             if cur_id == TAG_OPTION || cur_id == TAG_OPTGROUP || cur_id == TAG_SELECT {
-                pop_frame(mut stack)
+                pop_frame_maybe_rollback(mut nodes, mut stack, false)
             } else {
                 break
             }
         }
     } else if new_id == TAG_LI && top_id == TAG_LI {
-        pop_frame(mut stack)
+        pop_frame_maybe_rollback(mut nodes, mut stack, false)
     } else if new_id == TAG_OPTION && top_id == TAG_OPTION {
-        pop_frame(mut stack)
+        pop_frame_maybe_rollback(mut nodes, mut stack, false)
     } else if new_id == TAG_OPTGROUP && (top_id == TAG_OPTION || top_id == TAG_OPTGROUP) {
         while stack.len() > 1 {
             let cur_id: u8 = nodes[stack[stack.len() - 1].node_idx.to_u64()].tag_id
             if cur_id == TAG_OPTION || cur_id == TAG_OPTGROUP {
-                pop_frame(mut stack)
+                pop_frame_maybe_rollback(mut nodes, mut stack, false)
             } else {
                 break
             }
         }
     } else if (new_id == TAG_DT || new_id == TAG_DD) && (top_id == TAG_DT || top_id == TAG_DD) {
-        pop_frame(mut stack)
+        pop_frame_maybe_rollback(mut nodes, mut stack, false)
     } else if (new_id == TAG_TD || new_id == TAG_TH) && (top_id == TAG_TD || top_id == TAG_TH) {
-        pop_frame(mut stack)
+        pop_frame_maybe_rollback(mut nodes, mut stack, false)
     } else if new_id == TAG_TR && (top_id == TAG_TD || top_id == TAG_TH || top_id == TAG_TR) {
         while stack.len() > 1 {
             let cur_id: u8 = nodes[stack[stack.len() - 1].node_idx.to_u64()].tag_id
             if cur_id == TAG_TD || cur_id == TAG_TH || cur_id == TAG_TR {
-                pop_frame(mut stack)
+                pop_frame_maybe_rollback(mut nodes, mut stack, false)
             } else {
                 break
             }
@@ -1662,7 +1771,7 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
     })
 
     let stack: Vec<OpenFrame> = Vec.with_capacity(32)
-    stack.push(OpenFrame { node_idx: 0u32, last_child: 0u32 })
+    stack.push(OpenFrame { node_idx: 0u32, last_child: 0u32, prev_last_child: 0u32 })
     let any_fmt_elided: bool = false
 
     let max_depth: u64 = 512
@@ -1741,7 +1850,7 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                     n
                 }
                 i = if gt < n { gt + 1 } else { n }
-                if any_fmt_elided && stack.len() >= 24 && (close_flags & TF_ELIDED_FMT) != 0u16 {
+                if any_fmt_elided && (stack.len() >= 24 || nodes.len() >= 65536) && (close_flags & TF_ELIDED_FMT) != 0u16 {
                     if nodes[stack[stack.len() - 1].node_idx.to_u64()].tag_id != close_id {
                         continue
                     }
@@ -1775,8 +1884,10 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                     }
                 }
                 if match_pos is .Some(mp) {
+                    let close_is_fmt: bool = (close_flags & TF_ELIDED_FMT) != 0u16
                     while stack.len() > mp {
-                        pop_frame(mut stack)
+                        let is_mismatched_fmt: bool = close_is_fmt && stack.len() > mp + 1
+                        pop_frame_maybe_rollback(mut nodes, mut stack, is_mismatched_fmt)
                     }
                 }
                 continue
@@ -1794,8 +1905,7 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                 let tflags: u16 = tinfo.1
                 let at_max_depth_elide: bool = stack.len() >= max_depth
                     && (tid == TAG_DIV || tid == TAG_SPAN || tid == TAG_SECTION || (tflags & TF_ELIDED_FMT) != 0u16)
-                let skip_dead_attrs: bool = at_max_depth_elide
-                    || tid == TAG_SCRIPT || tid == TAG_STYLE || tid == TAG_NOSCRIPT || tid == TAG_XMP || tid == TAG_SVG
+                let skip_dead_attrs: bool = at_max_depth_elide || is_dead_attr_tag(tid, tflags)
                 let is_cell_tag: bool = tid == TAG_TD || tid == TAG_TH
                 let a_start: u32 = attrs_pool.len().to_u32()
                 let a_count: u16 = 0u16
@@ -1827,10 +1937,26 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                     }
                     let want_attr: bool = aid != ATTR_NONE
                     let is_span_attr: bool = want_attr && (aid == ATTR_COLSPAN || aid == ATTR_ROWSPAN)
-                    if (is_span_attr && !is_cell_tag) || (want_attr && aid == ATTR_ACTION && tid != TAG_FORM) {
-                        want_attr = false
+                    if want_attr {
+                        if (is_span_attr && !is_cell_tag)
+                            || (aid == ATTR_ACTION && tid != TAG_FORM)
+                            || (aid == ATTR_HREF && tid != TAG_A)
+                            || (aid == ATTR_TYPE && tid != TAG_INPUT)
+                            || (aid == ATTR_NAME && tid != TAG_INPUT && tid != TAG_META)
+                            || (aid == ATTR_PROPERTY && tid != TAG_META)
+                            || (aid == ATTR_DATETIME && tid != TAG_TIME)
+                        {
+                            want_attr = false
+                        }
                     }
                     let is_style_attr: bool = want_attr && aid == ATTR_STYLE
+                    let is_bool_true_attr: bool = want_attr && (aid == ATTR_ARIA_HIDDEN || aid == ATTR_ARIA_MODAL)
+                    let is_role_attr: bool = want_attr && aid == ATTR_ROLE
+                    let is_presence_attr: bool = want_attr && (aid == ATTR_HIDDEN
+                        || aid == ATTR_DATA_AD
+                        || aid == ATTR_DATA_AD_SLOT
+                        || aid == ATTR_DATA_AD_CLIENT
+                        || aid == ATTR_DATA_SPONSORED)
                     let val_too_large: bool = false
                     let skip_attr: bool = false
                     while j < n && is_ws_byte(bs[j]) { j += 1 }
@@ -1898,6 +2024,48 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                                     aval_start = sp_r.1
                                     aval_meta = aval_meta | (sp_r.3 & SPAN_ATTR_LEN_MASK)
                                 }
+                            } else if is_bool_true_attr {
+                                if v_en <= v_st {
+                                    skip_attr = true
+                                } else if val_first_amp >= v_en {
+                                    if slice_eq_strip_ws_ci(bs, v_st, v_en, "true") {
+                                        aval_start = v_st.to_u32()
+                                        aval_meta = aval_meta | ((v_en - v_st).to_u32() & SPAN_ATTR_LEN_MASK)
+                                    } else {
+                                        skip_attr = true
+                                    }
+                                } else {
+                                    let d_st: u64 = decoded_buf.len()
+                                    decode_html_entities_into(html, bs, v_st, v_en, val_first_amp, mut decoded_buf)
+                                    let d_len: u64 = decoded_buf.len() - d_st
+                                    if slice_eq_strip_ws_ci(decoded_buf.view_of(), d_st, d_st + d_len, "true") {
+                                        aval_start = d_st.to_u32()
+                                        aval_meta = aval_meta | SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_ATTR_LEN_MASK)
+                                    } else {
+                                        skip_attr = true
+                                    }
+                                }
+                            } else if is_role_attr {
+                                if v_en <= v_st {
+                                    skip_attr = true
+                                } else if val_first_amp >= v_en {
+                                    if slice_is_kept_role(bs, v_st, v_en) {
+                                        aval_start = v_st.to_u32()
+                                        aval_meta = aval_meta | ((v_en - v_st).to_u32() & SPAN_ATTR_LEN_MASK)
+                                    } else {
+                                        skip_attr = true
+                                    }
+                                } else {
+                                    let d_st: u64 = decoded_buf.len()
+                                    decode_html_entities_into(html, bs, v_st, v_en, val_first_amp, mut decoded_buf)
+                                    let d_len: u64 = decoded_buf.len() - d_st
+                                    if slice_is_kept_role(decoded_buf.view_of(), d_st, d_st + d_len) {
+                                        aval_start = d_st.to_u32()
+                                        aval_meta = aval_meta | SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_ATTR_LEN_MASK)
+                                    } else {
+                                        skip_attr = true
+                                    }
+                                }
                             } else if v_en > v_st {
                                 if val_first_amp >= v_en {
                                     aval_start = v_st.to_u32()
@@ -1906,12 +2074,18 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                                     let d_st: u64 = decoded_buf.len()
                                     decode_html_entities_into(html, bs, v_st, v_en, val_first_amp, mut decoded_buf)
                                     let d_len: u64 = decoded_buf.len() - d_st
-                                    aval_start = d_st.to_u32()
-                                    aval_meta = aval_meta | SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_ATTR_LEN_MASK)
+                                    if d_len == 0 && !is_presence_attr {
+                                        skip_attr = true
+                                    } else {
+                                        aval_start = d_st.to_u32()
+                                        aval_meta = aval_meta | SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_ATTR_LEN_MASK)
+                                    }
                                 }
+                            } else if !is_presence_attr {
+                                skip_attr = true
                             }
                         }
-                    } else if is_style_attr || is_span_attr {
+                    } else if !is_presence_attr {
                         skip_attr = true
                     }
                     if want_attr && !val_too_large && !skip_attr {
@@ -1930,13 +2104,15 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                     continue
                 }
 
-                if stack.len() >= 24 && a_count == 0u16 && !self_closing && (tflags & TF_ELIDED_FMT) != 0u16 {
+                if (stack.len() >= 24 || nodes.len() >= 65536) && a_count == 0u16 && !self_closing && (tflags & TF_ELIDED_FMT) != 0u16 {
                     any_fmt_elided = true
                     continue
                 }
 
-                auto_close_implicit_span(mut stack, nodes, tid, tflags)
-                let parent_idx_u32: u32 = stack[stack.len() - 1].node_idx
+                auto_close_implicit_span(mut stack, mut nodes, tid, tflags)
+                let parent_frame: OpenFrame = stack[stack.len() - 1]
+                let parent_idx_u32: u32 = parent_frame.node_idx
+                let prev_last_child: u32 = parent_frame.last_child
                 let new_idx: u64 = nodes.len()
                 let new_idx_u32: u32 = new_idx.to_u32()
                 let is_raw: bool = (tflags & TF_RAW_TEXT) != 0u16
@@ -2007,7 +2183,7 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                 } else if is_svg_tag && !self_closing {
                     i = find_close_nested_tag(bs, i, n, "svg")
                 } else if !self_closing && !is_void && stack.len() < max_depth {
-                    stack.push(OpenFrame { node_idx: new_idx_u32, last_child: 0u32 })
+                    stack.push(OpenFrame { node_idx: new_idx_u32, last_child: 0u32, prev_last_child: prev_last_child })
                 }
                 continue
             }
@@ -2047,7 +2223,7 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                 }
             }
             if stack.len() > 1 && nodes[stack[stack.len() - 1].node_idx.to_u64()].tag_id == TAG_HEAD && !ws_only {
-                pop_frame(mut stack)
+                pop_frame_maybe_rollback(mut nodes, mut stack, false)
             }
             let t_start: u32 = txt_st.to_u32()
             let t_meta: u32 = (i - txt_st).to_u32() & SPAN_TEXT_LEN_MASK

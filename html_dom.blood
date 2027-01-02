@@ -2038,7 +2038,7 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64, f
                             || (aid == ATTR_ACTION && tid != TAG_FORM)
                             || (aid == ATTR_HREF && tid != TAG_A)
                             || (aid == ATTR_TYPE && tid != TAG_INPUT)
-                            || (aid == ATTR_NAME && tid != TAG_INPUT && tid != TAG_META)
+                            || (aid == ATTR_NAME && tid != TAG_INPUT && tid != TAG_META && tid != TAG_A)
                             || (aid == ATTR_PROPERTY && tid != TAG_META)
                             || (aid == ATTR_DATETIME && tid != TAG_TIME)
                         {

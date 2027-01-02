@@ -3912,3 +3912,106 @@ test "test_wave35a_attributed_leaf_fusion_preserves_parse_html_dom_max_nodes" {
     assert det.nodes_allocated <= 25
     assert det.text == p1
 }
+
+test "test_wave36a_h1_comments_heading_pruned" {
+    let html: str = "<html><head><title>Harbor Dredging Schedule Announced</title></head><body><main><article><h1>Harbor Dredging Schedule Announced</h1><p>Port authorities published the seasonal dredging schedule covering the north approach channel and inner turning basin, detailing phased barge movements designed to preserve continuous freight access throughout the autumn tide window.</p><p>Survey crews completed multi-beam bathymetric scans last week to map silt accumulation near the outer breakwater, confirming that targeted suction work will restore certified draft depths before winter storm surges arrive.</p><p>Harbor pilots and municipal ferry operators have coordinated rolling anchorage advisories so passenger vessels maintain reliable departures while maintenance tugs operate around the eastern mooring slips.</p><div class=\"comments-template\"><div id=\"comments\"><h1 class=\"comments\">12 Comments</h1><ul class=\"commentlist\"><li><div class=\"comment-body\"><p>Reader reply one about dredge barge schedules and tide charts.</p></div></li><li><div class=\"comment-body\"><p>Reader reply two asking about evening ferry clearances.</p></div></li></ul></div></div></article></main></body></html>"
+
+    let p1: str = extract_plain_text(html)
+    let p2: str = extract_plain_text(html)
+    assert p1 == p2
+    assert p1.contains("seasonal dredging schedule covering the north approach channel")
+    assert p1.contains("multi-beam bathymetric scans last week to map silt accumulation")
+    assert p1.contains("coordinated rolling anchorage advisories so passenger vessels")
+    assert !p1.contains("Reader reply one")
+    assert !p1.contains("12 Comments")
+
+    let opts: ExtractOptions = ExtractOptions {
+        include_h1: false,
+        include_figures: false,
+        include_comments: true,
+        max_input_bytes: 0,
+        max_nodes: 0,
+    }
+    let with_cmt: str = extract_plain_text_with(html, opts)
+    assert with_cmt.contains("Reader reply one")
+    assert with_cmt.contains("Reader reply two")
+}
+
+test "test_wave36a_short_photo_post_hentry_with_comments" {
+    let html: str = "<html><head><title>Autumn Harbor Sketch</title></head><body><div class=\"post hentry\"><h3 class=\"post-title\"><a href=\"/posts/harbor\">Autumn Harbor Sketch</a></h3><div class=\"post-body\"><img src=\"/img/harbor.jpg\" alt=\"Harbor\"/></div></div><div id=\"comments\"><dl id=\"comment_list\"><dt>Alice</dt><dd><p>Lovely brushstrokes and lighting on the wooden pier timbers.</p></dd><dt>Bob</dt><dd><p>The watercolor reflection across the breakwater looks wonderful.</p></dd></dl></div></body></html>"
+
+    let p1: str = extract_plain_text(html)
+    let p2: str = extract_plain_text(html)
+    assert p1 == p2
+    assert p1.contains("Autumn Harbor Sketch")
+    assert !p1.contains("Lovely brushstrokes")
+    assert !p1.contains("watercolor reflection")
+}
+
+test "test_wave36a_flat_sibling_comments_anchor_and_c_ids" {
+    let html: str = "<html><head><title>Regional Rail Electrification Milestone</title></head><body><div id=\"content\"><h1>Regional Rail Electrification Milestone</h1><p>Transit engineers energized the final twenty-kilometer stretch of the northern commuter corridor this morning, completing a three-year substation and overhead contact wire upgrade aimed at cutting diesel emissions across the metropolitan valley.</p><p>Acceptance trials verified stable pantograph tension at cruising speeds under simulated peak loads, allowing dispatchers to phase electric multiple units onto regular weekday rotations without disrupting existing freight windows.</p><p>Regional planning boards noted that regenerative braking recovery along the hill grades is expected to lower traction energy demand materially while improving station-to-station acceleration between suburban stops.</p><h2><a id=\"comments\"></a>Comments</h2><div id=\"c115816\"><p>Great to see overhead catenary poles going up along the valley line.</p></div><p class=\"posted\">Posted by: Dana at October 29, 2012 01:15 AM</p><div id=\"c115817\"><p>Will weekend express trains run on the upgraded timetable too?</p></div><p class=\"posted\">Posted by: Eli at October 29, 2012 02:40 AM</p></div></body></html>"
+
+    let p1: str = extract_plain_text(html)
+    let p2: str = extract_plain_text(html)
+    assert p1 == p2
+    assert p1.contains("energized the final twenty-kilometer stretch of the northern commuter corridor")
+    assert p1.contains("verified stable pantograph tension at cruising speeds")
+    assert p1.contains("regenerative braking recovery along the hill grades")
+    assert !p1.contains("overhead catenary poles")
+    assert !p1.contains("weekend express trains")
+
+    let opts: ExtractOptions = ExtractOptions {
+        include_h1: false,
+        include_figures: false,
+        include_comments: true,
+        max_input_bytes: 0,
+        max_nodes: 0,
+    }
+    let with_cmt: str = extract_plain_text_with(html, opts)
+    assert with_cmt.contains("energized the final twenty-kilometer stretch of the northern commuter corridor")
+    assert with_cmt.contains("verified stable pantograph tension at cruising speeds")
+    assert with_cmt.contains("regenerative braking recovery along the hill grades")
+    assert with_cmt.contains("overhead catenary poles")
+}
+
+test "test_wave36a_flat_sibling_commentsection_and_report_comment" {
+    let html_a: str = "<html><head><title>Reservoir Maintenance Bulletin</title></head><body><div id=\"story\"><table><tr><td>Summary</td><td>2026</td></tr></table><p>First long article paragraph about municipal water reservoir maintenance and turbine refurbishment scheduled across the dry autumn months, detailing wicket-gate bearing replacements, stator winding checks, and temporary bypass valve calibrations performed by certified hydro technicians.</p><p>Second long article paragraph about seasonal rainfall gauges and spillway inspection schedules across the upper catchment basin, confirming automated crest sensors and drainage culverts remain fully operational ahead of anticipated winter runoff events.</p><hr><a name=\"commentSection\"></a><b>Comments are now closed for this story</b><br><br><b>Reader One</b><br>Unwrapped flat comment text complaining about local utility bills.<br><br><b>Reader Two</b><br>Second unwrapped flat comment text debating reservoir capacity.</div></body></html>"
+
+    let pa1: str = extract_plain_text(html_a)
+    let pa2: str = extract_plain_text(html_a)
+    assert pa1 == pa2
+    assert pa1.contains("municipal water reservoir maintenance and turbine refurbishment")
+    assert pa1.contains("seasonal rainfall gauges and spillway inspection schedules")
+    assert !pa1.contains("Comments are now closed")
+    assert !pa1.contains("local utility bills")
+
+    let html_b: str = "<html><head><title>Coastal Lighthouse Restoration</title></head><body><div id=\"story\"><p>First long article paragraph about coastal lighthouse lens restoration and optical prism alignment conducted inside the historic lantern room, explaining how conservators cleaned decades of salt haze from brass frames and verified focal rotation accuracy.</p><p>Second long article paragraph about maritime heritage volunteers polishing brass gear trains and documenting replacement glass panels in archival ledgers so future caretakers can service the clockwork drive using reversible preservation methods.</p><p class=\"story\">Reader rant about lighthouse parking fees.<br><b>Posted by Morgan on January 10, 2008 4:37 PM</b><br><span class=\"small\"><a href=\"mailto:feedback@example.org\">Report this comment</a></span></p><p class=\"story\">Another reader reply arguing about ferry ticket pricing.<br><b>Posted by Jordan on January 10, 2008 5:12 PM</b><br><span class=\"small\"><a href=\"mailto:feedback@example.org\">Report this comment</a></span></p></div></body></html>"
+
+    let pb1: str = extract_plain_text(html_b)
+    let pb2: str = extract_plain_text(html_b)
+    assert pb1 == pb2
+    assert pb1.contains("coastal lighthouse lens restoration and optical prism alignment")
+    assert pb1.contains("maritime heritage volunteers polishing brass gear trains")
+    assert !pb1.contains("lighthouse parking fees")
+    assert !pb1.contains("ferry ticket pricing")
+}
+
+test "test_wave36a_editorial_comments_heading_not_truncated" {
+    let html: str = "<html><head><title>Annual Budget Review</title></head><body><main><h1>Annual Budget Review</h1><p>Municipal finance officers presented the consolidated annual budget review covering transit operations, water infrastructure upgrades, and neighborhood library renovations across all four administrative districts, noting steady revenue collections and disciplined expenditure controls throughout the fiscal year.</p><p>Debt-service ratios remained comfortably below statutory thresholds following the spring refinancing package, freeing operating capacity for preventative bridge maintenance and energy-efficiency retrofits scheduled for public schools and civic centers over the coming twelve months.</p><h2>Comments on Fiscal Policy</h2><p>Independent auditors emphasized that multi-year capital reserves smoothed municipal bond yields across both quarters.</p><p>Regional treasury analysts expect steady infrastructure spending through the upcoming fiscal calendar.</p></main></body></html>"
+
+    let p1: str = extract_plain_text(html)
+    let p2: str = extract_plain_text(html)
+    assert p1 == p2
+    assert p1.contains("Comments on Fiscal Policy")
+    assert p1.contains("Independent auditors emphasized")
+    assert p1.contains("Regional treasury analysts expect")
+}
+
+test "test_wave36a_programming_lang_comments_section_preserved" {
+    let html: str = "<html><head><title>Language Grammar Reference</title></head><body><div id=\"content\"><h1>Lexical Structure</h1><p>Identifiers begin with an alphabetic character or underscore and continue with alphanumeric characters across source modules. Numeric literals support decimal, hexadecimal, and floating-point exponents while ignoring embedded underscores for readability.</p><h2><a id=\"comments\"></a>Comments</h2><p>Up to the previous revision of the specification, the standard line comment started with a semicolon and continued until the next newline character. Block comments may also nest arbitrarily so engineers can disable multi-line expressions cleanly during debugging.</p></div></body></html>"
+    let p1: str = extract_plain_text(html)
+    let p2: str = extract_plain_text(html)
+    assert p1 == p2
+    assert p1.contains("standard line comment started with a semicolon")
+    assert p1.contains("Block comments may also nest arbitrarily")
+}

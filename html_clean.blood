@@ -10548,6 +10548,1063 @@ priv fn run_pass3_select_root(
     cur
 }
 
+@inline
+priv fn b2u8(b: bool) -> u8 {
+    if b { 1u8 } else { 0u8 }
+}
+
+@inline
+priv fn is_ascii_alnum(b: u8) -> bool {
+    is_ascii_alpha(b) || is_ascii_digit(b)
+}
+
+@inline
+priv fn latin1_lower_cont(b: u8) -> u8 {
+    if (b >= 0x80u8 && b <= 0x96u8) || (b >= 0x98u8 && b <= 0x9Eu8) {
+        b + 0x20u8
+    } else {
+        b
+    }
+}
+
+@inline
+priv fn is_author_word_byte(b: u8) -> bool {
+    is_ascii_alnum(b) || b >= 0x80u8
+}
+
+/// Zero-alloc whitespace-delimited case-insensitive token check on an attribute value.
+priv fn attr_has_ws_token_ci(val: str, target_lower: str) -> bool {
+    let n: u64 = val.len()
+    let tn: u64 = target_lower.len()
+    if n < tn || tn == 0 {
+        return false
+    }
+    let bs: [u8] = val
+    let i: u64 = 0
+    while i < n {
+        while i < n && is_ascii_ws(bs[i]) {
+            i += 1
+        }
+        let st: u64 = i
+        while i < n && !is_ascii_ws(bs[i]) {
+            i += 1
+        }
+        if i - st == tn && bytes_eq_ci_range(bs, st, i, target_lower) {
+            return true
+        }
+    }
+    false
+}
+
+/// Validate and trim an author candidate string into ASCII-bounded UTF-8-safe byte offsets `(st, en)`.
+/// Returns `(0, 0)` if rejected (empty, < 4 B, > 80 B, URL, `@...`, or generic org name).
+priv fn validate_author_span(v: str) -> (u64, u64) {
+    let n: u64 = v.len()
+    if n < 4 {
+        return (0, 0)
+    }
+    let bs: [u8] = v
+    let st: u64 = 0
+    while st < n && is_ascii_ws(bs[st]) {
+        st += 1
+    }
+    let en: u64 = n
+    while en > st && is_ascii_ws(bs[en - 1]) {
+        en -= 1
+    }
+    if en - st >= 3 && bytes_starts_with_ci_range(bs, st, en, "by") && is_ascii_ws(bs[st + 2]) {
+        st += 3
+        while st < en && is_ascii_ws(bs[st]) {
+            st += 1
+        }
+    }
+    let ln: u64 = en - st
+    if ln < 4 || ln > 80 {
+        return (0, 0)
+    }
+    if bs[st] == '@' {
+        return (0, 0)
+    }
+    if ln >= 7 && (bytes_contains_ci_raw(bs[st..en], ln, "http://")
+        || bytes_contains_ci_raw(bs[st..en], ln, "https://"))
+    {
+        return (0, 0)
+    }
+    let b0: u8 = to_lower_ascii(bs[st])
+    let is_generic: bool = if b0 == 'a' {
+        bytes_eq_ci_range(bs, st, en, "admin")
+            || bytes_eq_ci_range(bs, st, en, "author")
+            || bytes_eq_ci_range(bs, st, en, "anonymous")
+    } else if b0 == 'e' {
+        bytes_eq_ci_range(bs, st, en, "editor")
+            || bytes_eq_ci_range(bs, st, en, "editors")
+            || bytes_eq_ci_range(bs, st, en, "editorial")
+    } else if b0 == 'g' {
+        bytes_eq_ci_range(bs, st, en, "guest")
+    } else if b0 == 'n' {
+        bytes_eq_ci_range(bs, st, en, "news")
+            || bytes_eq_ci_range(bs, st, en, "newsroom")
+    } else if b0 == 'r' {
+        bytes_eq_ci_range(bs, st, en, "redazione")
+            || bytes_eq_ci_range(bs, st, en, "redaktion")
+            || bytes_eq_ci_range(bs, st, en, "redaction")
+            || (ln == 10 && bs[st + 1] == 0xC3u8
+                && (bs[st + 2] == 0xA9u8 || bs[st + 2] == 0x89u8)
+                && bytes_eq_ci_range(bs, st + 3, en, "daction"))
+    } else if b0 == 's' {
+        bytes_eq_ci_range(bs, st, en, "staff")
+    } else if b0 == 't' {
+        bytes_eq_ci_range(bs, st, en, "team")
+    } else if b0 == 'u' {
+        bytes_eq_ci_range(bs, st, en, "unknown")
+    } else if b0 == 'w' {
+        bytes_eq_ci_range(bs, st, en, "writer")
+    } else {
+        false
+    }
+    if is_generic {
+        return (0, 0)
+    }
+    (st, en)
+}
+
+/// Locate a single non-whitespace `.Text` node inside `elem_idx` (stepping through at most
+/// 3 single-child wrapper elements). Returns `0` if absent or multi-text.
+priv fn single_text_node_idx(raw: str, sdom: SpanDom, elem_idx: u64) -> u64 {
+    let n: u64 = sdom.nodes.len()
+    let cur: u64 = elem_idx
+    let depth: u64 = 0
+    while cur < n && depth < 4 {
+        let cnd: SpanNode = sdom.nodes[cur]
+        let found_text: u64 = 0
+        let found_elem: u64 = 0
+        let ch: u64 = span_first_child(cnd)
+        let scanned: u64 = 0
+        while ch != 0 && ch < n && scanned < 16 {
+            scanned += 1
+            let nd: SpanNode = sdom.nodes[ch]
+            if nd.kind == .Text {
+                if !is_whitespace_only(span_text_view(raw, sdom, nd)) {
+                    if found_text != 0 || found_elem != 0 {
+                        return 0
+                    }
+                    found_text = ch
+                }
+            } else if nd.kind == .Element {
+                if found_text != 0 || found_elem != 0 {
+                    return 0
+                }
+                found_elem = ch
+            }
+            ch = nd.next_sibling.to_u64()
+        }
+        if found_text != 0 {
+            return found_text
+        }
+        if found_elem == 0 {
+            return 0
+        }
+        cur = found_elem
+        depth += 1
+    }
+    0
+}
+
+/// Wave 29C (DR #5 Mechanism 2): Zero-alloc page author extractor from `<meta>` tags
+/// with bounded fallback (first 2048 nodes) to `itemprop="author"` / nested `itemprop="name"`.
+priv fn extract_page_author_view(raw: str, sdom: SpanDom) -> view str from { raw, sdom } {
+    let n: u64 = sdom.nodes.len()
+    let i: u64 = 0
+    while i < n {
+        let nd: SpanNode = sdom.nodes[i]
+        if nd.kind == .Element && nd.tag_id == TAG_META && nd.attr_len >= 2u16 {
+            let is_author_meta: bool = false
+            let has_content: bool = false
+            let content_ai: u64 = 0
+            let a_st: u64 = nd.attr_or_tmeta.to_u64()
+            let a_en: u64 = a_st + nd.attr_len.to_u64()
+            let ai: u64 = a_st
+            while ai < a_en && ai < sdom.attrs_pool.len() {
+                let a: SpanAttr = sdom.attrs_pool[ai]
+                let aid: u8 = span_attr_id(a)
+                if aid == ATTR_NAME {
+                    let av: view str = span_attr_val_view(raw, sdom, a)
+                    let an: u64 = av.len()
+                    if an >= 3 {
+                        let abs: [u8] = av
+                        let ast: u64 = 0
+                        while ast < an && is_ascii_ws(abs[ast]) {
+                            ast += 1
+                        }
+                        let aen: u64 = an
+                        while aen > ast && is_ascii_ws(abs[aen - 1]) {
+                            aen -= 1
+                        }
+                        if bytes_eq_ci_range(abs, ast, aen, "author")
+                            || bytes_eq_ci_range(abs, ast, aen, "dc.creator")
+                            || bytes_eq_ci_range(abs, ast, aen, "dcterms.creator")
+                            || bytes_eq_ci_range(abs, ast, aen, "byl")
+                            || bytes_eq_ci_range(abs, ast, aen, "parsely-author")
+                            || bytes_eq_ci_range(abs, ast, aen, "sailthru.author")
+                        {
+                            is_author_meta = true
+                        }
+                    }
+                } else if aid == ATTR_PROPERTY {
+                    let av: view str = span_attr_val_view(raw, sdom, a)
+                    let an: u64 = av.len()
+                    if an >= 6 {
+                        let abs: [u8] = av
+                        let ast: u64 = 0
+                        while ast < an && is_ascii_ws(abs[ast]) {
+                            ast += 1
+                        }
+                        let aen: u64 = an
+                        while aen > ast && is_ascii_ws(abs[aen - 1]) {
+                            aen -= 1
+                        }
+                        if bytes_eq_ci_range(abs, ast, aen, "article:author")
+                            || bytes_eq_ci_range(abs, ast, aen, "author")
+                        {
+                            is_author_meta = true
+                        }
+                    }
+                } else if aid == ATTR_ITEMPROP {
+                    if attr_has_ws_token_ci(span_attr_val_view(raw, sdom, a), "author") {
+                        is_author_meta = true
+                    }
+                } else if aid == ATTR_CONTENT {
+                    has_content = true
+                    content_ai = ai
+                }
+                ai += 1
+            }
+            if is_author_meta && has_content {
+                let cv: view str = span_attr_val_view(raw, sdom, sdom.attrs_pool[content_ai])
+                let sp = validate_author_span(cv)
+                if sp.1 > sp.0 {
+                    return cv[sp.0..sp.1]
+                }
+            }
+        }
+        i += 1
+    }
+
+    // Bounded fallback (first 2048 nodes) to short single-text itemprop="author"
+    // or child itemprop="name" inside itemprop="author"
+    let lim: u64 = if n < 2048 { n } else { 2048 }
+    let st_buf: [u32; 16] = [0u32; 16]
+    let j: u64 = 0
+    while j < lim {
+        let nd: SpanNode = sdom.nodes[j]
+        if nd.kind == .Element && nd.tag_id != TAG_META && nd.attr_len > 0u16 {
+            let ip: view str = span_get_attr_view(raw, sdom, nd, ATTR_ITEMPROP)
+            if !ip.is_empty() && attr_has_ws_token_ci(ip, "author") {
+                // First check descendants for itemprop="name" (bounded <= 16 nodes)
+                let sp_cnt: u64 = 0
+                let ch0: u64 = span_first_child(nd)
+                while ch0 != 0 && ch0 < n && sp_cnt < 16 {
+                    if ch0 > j && sdom.nodes[ch0].kind == .Element {
+                        st_buf[sp_cnt] = ch0.to_u32()
+                        sp_cnt += 1
+                    }
+                    ch0 = sdom.nodes[ch0].next_sibling.to_u64()
+                }
+                let vis: u64 = 0
+                while sp_cnt > 0 && vis < 16 {
+                    sp_cnt -= 1
+                    let cur: u64 = st_buf[sp_cnt].to_u64()
+                    vis += 1
+                    let cnd: SpanNode = sdom.nodes[cur]
+                    if cnd.attr_len > 0u16 {
+                        let cip: view str = span_get_attr_view(raw, sdom, cnd, ATTR_ITEMPROP)
+                        if !cip.is_empty() && attr_has_ws_token_ci(cip, "name") {
+                            let cval: view str = span_get_attr_view(raw, sdom, cnd, ATTR_CONTENT)
+                            if !cval.is_empty() {
+                                let sp = validate_author_span(cval)
+                                if sp.1 > sp.0 {
+                                    return cval[sp.0..sp.1]
+                                }
+                            }
+                            let tidx: u64 = single_text_node_idx(raw, sdom, cur)
+                            if tidx != 0 {
+                                let tv: view str = span_text_view(raw, sdom, sdom.nodes[tidx])
+                                let sp = validate_author_span(tv)
+                                if sp.1 > sp.0 {
+                                    return tv[sp.0..sp.1]
+                                }
+                            }
+                        }
+                    }
+                    let gch: u64 = span_first_child(cnd)
+                    while gch != 0 && gch < n && sp_cnt < 16 {
+                        if gch > cur && sdom.nodes[gch].kind == .Element {
+                            st_buf[sp_cnt] = gch.to_u32()
+                            sp_cnt += 1
+                        }
+                        gch = sdom.nodes[gch].next_sibling.to_u64()
+                    }
+                }
+                // Direct single-text itemprop="author" fallback
+                let tidx_self: u64 = single_text_node_idx(raw, sdom, j)
+                if tidx_self != 0 {
+                    let tv: view str = span_text_view(raw, sdom, sdom.nodes[tidx_self])
+                    let sp = validate_author_span(tv)
+                    if sp.1 > sp.0 {
+                        return tv[sp.0..sp.1]
+                    }
+                }
+            }
+        }
+        j += 1
+    }
+    raw[0..0]
+}
+
+/// Zero-alloc word-bounded ASCII/Latin-1 case-insensitive search for `pat[pat_st..pat_en]`
+/// within `bs[0..lim]` (checking the right word boundary against full length `n`).
+priv fn bytes_contains_word_ci(
+    bs: [u8],
+    n: u64,
+    lim: u64,
+    pat: [u8],
+    pat_st: u64,
+    pat_en: u64,
+) -> bool {
+    let plen: u64 = pat_en - pat_st
+    let eff_lim: u64 = if lim < n { lim } else { n }
+    if plen == 0 || eff_lim < plen {
+        return false
+    }
+    let b0: u8 = to_lower_ascii(pat[pat_st])
+    let max_i: u64 = eff_lim - plen + 1
+    let i: u64 = 0
+    while i < max_i {
+        if (i == 0 || !is_author_word_byte(bs[i - 1])) && to_lower_ascii(bs[i]) == b0 {
+            let k: u64 = 1
+            while k < plen {
+                let pb: u8 = pat[pat_st + k]
+                let bb: u8 = bs[i + k]
+                let eq: bool = if pat[pat_st + k - 1] == 0xC3u8 && bs[i + k - 1] == 0xC3u8 {
+                    latin1_lower_cont(bb) == latin1_lower_cont(pb)
+                } else {
+                    to_lower_ascii(bb) == to_lower_ascii(pb)
+                }
+                if !eq {
+                    break
+                }
+                k += 1
+            }
+            if k == plen {
+                let end_p: u64 = i + plen
+                if end_p == n || !is_author_word_byte(bs[end_p]) {
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+/// Wave 29C Signal S1: Word-bounded match of `page_author` (first 160 B) or surname
+/// (first 80 B, >= 2 words, last ASCII alpha token >= 4 B excl. suffixes), OR leading
+/// explicit multilingual author-bio header within first 24 non-whitespace bytes.
+priv fn bytes_match_author_or_bio_header(bs: [u8], blen: u64, page_author: view str) -> bool {
+    let n: u64 = if blen < bs.len() { blen } else { bs.len() }
+    if n == 0 {
+        return false
+    }
+    if !page_author.is_empty() {
+        let pab: [u8] = page_author
+        let pan: u64 = page_author.len()
+        let lim160: u64 = if n < 160 { n } else { 160 }
+        if bytes_contains_word_ci(bs, n, lim160, pab, 0, pan) {
+            return true
+        }
+        let word_count: u64 = 0
+        let last_st: u64 = 0
+        let last_en: u64 = 0
+        let pi: u64 = 0
+        while pi < pan {
+            while pi < pan && !is_ascii_alpha(pab[pi]) {
+                pi += 1
+            }
+            let ts: u64 = pi
+            while pi < pan && is_ascii_alpha(pab[pi]) {
+                pi += 1
+            }
+            let tl: u64 = pi - ts
+            if tl > 0 {
+                let is_suffix: bool = (tl == 2
+                        && (bytes_eq_ci_range(pab, ts, pi, "jr")
+                            || bytes_eq_ci_range(pab, ts, pi, "sr")
+                            || bytes_eq_ci_range(pab, ts, pi, "md")
+                            || bytes_eq_ci_range(pab, ts, pi, "ii")))
+                    || (tl == 3
+                        && (bytes_eq_ci_range(pab, ts, pi, "phd")
+                            || bytes_eq_ci_range(pab, ts, pi, "iii")))
+                if !is_suffix {
+                    word_count += 1
+                    last_st = ts
+                    last_en = pi
+                }
+            }
+        }
+        if word_count >= 2 && last_en > last_st && last_en - last_st >= 4 {
+            let lim80: u64 = if n < 80 { n } else { 80 }
+            if bytes_contains_word_ci(bs, n, lim80, pab, last_st, last_en) {
+                return true
+            }
+        }
+    }
+
+    // Leading explicit bio header within first 24 non-ws bytes
+    let non_ws: u64 = 0
+    let i: u64 = 0
+    while i < n && non_ws < 24 {
+        let b: u8 = bs[i]
+        if !is_ascii_ws(b) {
+            if i == 0 || !is_author_word_byte(bs[i - 1]) {
+                let lb: u8 = to_lower_ascii(b)
+                if lb == 'a' {
+                    if bytes_match_ci_at(bs, i, n, "about the author")
+                        || bytes_match_ci_at(bs, i, n, "about author")
+                        || bytes_match_ci_at(bs, i, n, "author bio")
+                        || bytes_match_ci_at(bs, i, n, "about the writer")
+                        || bytes_match_ci_at(bs, i, n, "about the contributor")
+                    {
+                        return true
+                    }
+                } else if lb == 'w' {
+                    if bytes_match_ci_at(bs, i, n, "written by ") {
+                        return true
+                    }
+                } else if lb == 's' {
+                    if bytes_match_ci_at(bs, i, n, "sobre el autor")
+                        || bytes_match_ci_at(bs, i, n, "sobre la autora")
+                        || bytes_match_ci_at(bs, i, n, "sull'autore")
+                        || bytes_match_ci_at(bs, i, n, "sobre o autor")
+                    {
+                        return true
+                    }
+                } else if lb == 'c' {
+                    if bytes_match_ci_at(bs, i, n, "chi è l'autore") {
+                        return true
+                    }
+                } else if b == 0xC3u8 && i + 1 < n {
+                    let b1: u8 = latin1_lower_cont(bs[i + 1])
+                    if b1 == 0xBCu8 {
+                        if bytes_starts_with_ci_range(bs, i + 2, n, "ber den autor")
+                            || bytes_starts_with_ci_range(bs, i + 2, n, "ber die autorin")
+                        {
+                            return true
+                        }
+                    } else if b1 == 0xA0u8 {
+                        if bytes_starts_with_ci_range(bs, i + 2, n, " propos de l'auteur") {
+                            return true
+                        }
+                    }
+                }
+            }
+            non_ws += 1
+        }
+        i += 1
+    }
+    false
+}
+
+/// Wave 29C Signal S2: Single-pass zero-alloc scanner over lowercased `bs[0..blen]`
+/// for journalistic/editorial bio copulas, contact/disclosure cues, and DE/FR/ES/IT equivalents.
+priv fn bytes_has_bio_lexical_cue(bs: [u8], blen: u64) -> bool {
+    let n: u64 = if blen < bs.len() { blen } else { bs.len() }
+    if n < 8 {
+        return false
+    }
+    let i: u64 = 0
+    while i + 8 <= n {
+        let b: u8 = bs[i]
+        match b {
+            ' ' => {
+                let b1: u8 = bs[i + 1]
+                if b1 == 'i' {
+                    if bytes_match_at(bs, i, n, " is a staff ")
+                        || bytes_match_at(bs, i, n, " is a senior ")
+                        || bytes_match_at(bs, i, n, " is a contributing ")
+                        || bytes_match_at(bs, i, n, " is a freelance ")
+                        || bytes_match_at(bs, i, n, " is a reporter")
+                        || bytes_match_at(bs, i, n, " is a journalist")
+                        || bytes_match_at(bs, i, n, " is a columnist")
+                        || bytes_match_at(bs, i, n, " is a correspondent")
+                        || bytes_match_at(bs, i, n, " is an editor")
+                        || bytes_match_at(bs, i, n, " is the editor")
+                        || bytes_match_at(bs, i, n, " is a writer")
+                        || bytes_match_at(bs, i, n, " is the author of")
+                        || bytes_match_at(bs, i, n, " is a contributor")
+                        || bytes_match_at(bs, i, n, " is a regular contributor")
+                        || bytes_match_at(bs, i, n, " is a blogger")
+                        || bytes_match_at(bs, i, n, " ist redakteur")
+                        || bytes_match_at(bs, i, n, " ist journalist")
+                    {
+                        return true
+                    }
+                } else if b1 == 'w' {
+                    if bytes_match_at(bs, i, n, " writes about ")
+                        || bytes_match_at(bs, i, n, " writes for ")
+                    {
+                        return true
+                    }
+                } else if b1 == 'b' {
+                    if bytes_match_at(bs, i, n, " based in ") {
+                        return true
+                    }
+                } else if b1 == 'e' {
+                    if bytes_match_at(bs, i, n, " est journaliste")
+                        || bytes_match_at(bs, i, n, " es periodista")
+                    {
+                        return true
+                    }
+                } else if b1 == 0xC3u8 {
+                    if bytes_match_at(bs, i, n, " è giornalista") {
+                        return true
+                    }
+                } else if b1 == 's' {
+                    if bytes_match_at(bs, i, n, " scrive di ") {
+                        return true
+                    }
+                }
+            },
+            'a' => {
+                if bytes_match_at(bs, i, n, "all posts by ") {
+                    return true
+                }
+            },
+            'b' => {
+                if bytes_match_at(bs, i, n, "before joining") {
+                    return true
+                }
+            },
+            'c' => {
+                if bytes_match_at(bs, i, n, "can be reached at")
+                    || bytes_match_at(bs, i, n, "contact the author")
+                {
+                    return true
+                }
+            },
+            'f' => {
+                if bytes_match_at(bs, i, n, "follow him on")
+                    || bytes_match_at(bs, i, n, "follow her on")
+                    || bytes_match_at(bs, i, n, "follow them on")
+                    || bytes_match_at(bs, i, n, "follow me on")
+                    || bytes_match_at(bs, i, n, "follow @")
+                {
+                    return true
+                }
+            },
+            'h' => {
+                if bytes_match_at(bs, i, n, "has written for") {
+                    return true
+                }
+            },
+            'm' => {
+                if bytes_match_at(bs, i, n, "more posts by ") {
+                    return true
+                }
+            },
+            'o' => {
+                if bytes_match_at(bs, i, n, "opinions expressed are") {
+                    return true
+                }
+            },
+            'p' => {
+                if bytes_match_at(bs, i, n, "previously wrote for")
+                    || bytes_match_at(bs, i, n, "prior to joining")
+                {
+                    return true
+                }
+            },
+            'r' => {
+                if bytes_match_at(bs, i, n, "reach him at")
+                    || bytes_match_at(bs, i, n, "reach her at")
+                    || bytes_match_at(bs, i, n, "reach them at")
+                    || bytes_match_at(bs, i, n, "read more by ")
+                {
+                    return true
+                }
+            },
+            't' => {
+                if (i == 0 || bs[i - 1] == ' ') && bytes_match_at(bs, i, n, "tutti gli articoli di ") {
+                    return true
+                }
+            },
+            'v' => {
+                if bytes_match_at(bs, i, n, "views expressed are")
+                    || bytes_match_at(bs, i, n, "view all posts")
+                {
+                    return true
+                }
+            },
+            _ => {},
+        }
+        i += 1
+    }
+    false
+}
+
+/// Zero-alloc case-insensitive host-bounded domain search (`/` or `.` or start before `domain_lower`).
+priv fn bytes_contains_domain_ci(bs: [u8], n: u64, domain_lower: str) -> bool {
+    let m: u64 = domain_lower.len()
+    if m == 0 || n < m {
+        return false
+    }
+    let lb: [u8] = domain_lower
+    let b0: u8 = lb[0]
+    let lim: u64 = n - m + 1
+    let i: u64 = 0
+    while i < lim {
+        if (i == 0 || bs[i - 1] == '/' || bs[i - 1] == '.') && to_lower_ascii(bs[i]) == b0 {
+            let j: u64 = 1
+            while j < m && to_lower_ascii(bs[i + j]) == lb[j] {
+                j += 1
+            }
+            if j == m {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+/// Wave 29C Signal S3: Zero-alloc case-insensitive author-profile href detector.
+/// Excludes `github.com`, `mailto:?` share intents, and `twitter.com`/`x.com` status links.
+priv fn bytes_is_author_profile_href(bs: [u8], n: u64) -> bool {
+    let ln: u64 = if n < bs.len() { n } else { bs.len() }
+    if ln < 5 {
+        return false
+    }
+    if bytes_contains_ci_raw(bs, ln, "github.com") {
+        return false
+    }
+    let st: u64 = 0
+    while st < ln && is_ascii_ws(bs[st]) {
+        st += 1
+    }
+    if bytes_starts_with_ci_range(bs, st, ln, "mailto:") && st + 7 < ln && bs[st + 7] != '?' {
+        return true
+    }
+    if bytes_contains_ci_raw(bs, ln, "/author/")
+        || bytes_contains_ci_raw(bs, ln, "/authors/")
+        || bytes_contains_ci_raw(bs, ln, "/writer/")
+        || bytes_contains_ci_raw(bs, ln, "/writers/")
+        || bytes_contains_ci_raw(bs, ln, "/staff/")
+        || bytes_contains_ci_raw(bs, ln, "/contributor/")
+        || bytes_contains_ci_raw(bs, ln, "/contributors/")
+        || bytes_contains_ci_raw(bs, ln, "/bio/")
+        || bytes_contains_domain_ci(bs, ln, "linkedin.com/in/")
+        || bytes_contains_domain_ci(bs, ln, "bsky.app/profile/")
+        || bytes_contains_domain_ci(bs, ln, "threads.net/@")
+        || bytes_contains_domain_ci(bs, ln, "mastodon.")
+        || bytes_contains_domain_ci(bs, ln, "substack.com")
+    {
+        return true
+    }
+    if (bytes_contains_domain_ci(bs, ln, "twitter.com/") || bytes_contains_domain_ci(bs, ln, "x.com/"))
+        && !bytes_contains_ci_raw(bs, ln, "/status/")
+        && !bytes_contains_ci_raw(bs, ln, "/statuses/")
+    {
+        return true
+    }
+    false
+}
+
+/// Wave 29C Signal S5 helper: Detect `@handle` (`>= 3` ASCII alnum/`_`, not preceded by alnum)
+/// or plain email `a@b.c` (alnum before `@`, domain with `.` and `>= 2` ASCII alpha TLD).
+priv fn bytes_has_handle_or_email(bs: [u8], blen: u64) -> bool {
+    let n: u64 = if blen < bs.len() { blen } else { bs.len() }
+    if n < 4 {
+        return false
+    }
+    let i: u64 = 0
+    while i < n {
+        if bs[i] == '@' {
+            if i == 0 || !is_ascii_alnum(bs[i - 1]) {
+                let j: u64 = i + 1
+                while j < n && (is_ascii_alnum(bs[j]) || bs[j] == '_') {
+                    j += 1
+                }
+                if j - (i + 1) >= 3 {
+                    return true
+                }
+            } else {
+                let j: u64 = i + 1
+                let has_dot: bool = false
+                let last_dot: u64 = 0
+                let label_len: u64 = 0
+                while j < n {
+                    let c: u8 = bs[j]
+                    if is_ascii_alnum(c) || c == '-' {
+                        label_len += 1
+                        j += 1
+                    } else if c == '.' {
+                        if label_len == 0 {
+                            break
+                        }
+                        if j + 1 >= n || !is_ascii_alnum(bs[j + 1]) {
+                            break
+                        }
+                        has_dot = true
+                        last_dot = j
+                        label_len = 0
+                        j += 1
+                    } else {
+                        break
+                    }
+                }
+                if has_dot && label_len >= 2 {
+                    let tld_ok: bool = true
+                    let tk: u64 = last_dot + 1
+                    while tk < j {
+                        if !is_ascii_alpha(bs[tk]) {
+                            tld_ok = false
+                            break
+                        }
+                        tk += 1
+                    }
+                    if tld_ok && j - (last_dot + 1) >= 2 {
+                        return true
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+/// Wave 29C Signal S4 helper: True iff any DOM sibling strictly between `prev_idx`
+/// and `target_idx` (bounded <= 32 steps) is an `<hr>` (`TAG_HR`).
+priv fn has_preceding_hr_sibling(sdom: SpanDom, prev_idx: u64, target_idx: u64) -> bool {
+    let n: u64 = sdom.nodes.len()
+    if prev_idx >= n || target_idx >= n {
+        return false
+    }
+    let cur: u64 = sdom.nodes[prev_idx].next_sibling.to_u64()
+    let steps: u64 = 0
+    while cur != 0 && cur < n && cur != target_idx && steps < 32 {
+        steps += 1
+        let nd: SpanNode = sdom.nodes[cur]
+        if nd.kind == .Element && nd.tag_id == TAG_HR {
+            return true
+        }
+        cur = nd.next_sibling.to_u64()
+    }
+    false
+}
+
+/// Wave 29C Signal S5 helper: Check `itemprop="author"`, `role="contentinfo"`, or soft
+/// delimiter-bounded `class`/`id` token (`author`, `bio`, `writer`, `contributor`, `byline`).
+priv fn node_has_soft_bio_attr(raw: str, sdom: SpanDom, nd: SpanNode) -> bool {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
+        return false
+    }
+    let a_st: u64 = nd.attr_or_tmeta.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < sdom.attrs_pool.len() {
+        let a: SpanAttr = sdom.attrs_pool[ai]
+        let aid: u8 = span_attr_id(a)
+        if aid == ATTR_ITEMPROP {
+            if attr_has_ws_token_ci(span_attr_val_view(raw, sdom, a), "author") {
+                return true
+            }
+        } else if aid == ATTR_ROLE {
+            let av: view str = span_attr_val_view(raw, sdom, a)
+            let an: u64 = av.len()
+            if an >= 11 {
+                let bs: [u8] = av
+                if bytes_eq_strip_ws_ci(bs, an, "contentinfo") {
+                    return true
+                }
+            }
+        } else if aid == ATTR_CLASS || aid == ATTR_ID {
+            let av: view str = span_attr_val_view(raw, sdom, a)
+            let an: u64 = av.len()
+            if an >= 3 {
+                let bs: [u8] = av
+                let i: u64 = 0
+                while i < an {
+                    while i < an && is_attr_delim(bs[i]) {
+                        i += 1
+                    }
+                    let st: u64 = i
+                    while i < an && !is_attr_delim(bs[i]) {
+                        i += 1
+                    }
+                    let tl: u64 = i - st
+                    if tl == 3 {
+                        if bytes_eq_ci_range(bs, st, i, "bio") {
+                            return true
+                        }
+                    } else if tl == 6 {
+                        if bytes_eq_ci_range(bs, st, i, "author")
+                            || bytes_eq_ci_range(bs, st, i, "writer")
+                            || bytes_eq_ci_range(bs, st, i, "byline")
+                        {
+                            return true
+                        }
+                    } else if tl == 11 {
+                        if bytes_eq_ci_range(bs, st, i, "contributor") {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        ai += 1
+    }
+    false
+}
+
+/// Wave 29C (DR #5 Mechanism 2): Zero-alloc 5-signal trailing author-bio discriminator.
+/// Evaluates S1 (author/header), S2 (bio lexical cue), S3 (profile href), S4 (visual/tag
+/// separator), and S5 (heading/handle/email/soft attr) in a single bounded 48-node stack DFS.
+priv fn is_trailing_author_bio(
+    raw: str,
+    sdom: SpanDom,
+    flags: [u16],
+    keep: [bool],
+    slot: [u32],
+    elem_stats: [NodeStats],
+    idx: u64,
+    env_tc: u64,
+    include_comments: bool,
+    has_prev_hr: bool,
+    page_author: view str,
+) -> bool {
+    let n: u64 = sdom.nodes.len()
+    if idx >= n || !keep[idx] {
+        return false
+    }
+    let nd: SpanNode = sdom.nodes[idx]
+    if nd.kind != .Element {
+        return false
+    }
+    let tid: u8 = nd.tag_id
+    if tid != TAG_DIV && tid != TAG_SECTION && tid != TAG_P
+        && tid != TAG_ASIDE && tid != TAG_ADDRESS && tid != TAG_FOOTER
+    {
+        return false
+    }
+    let st: NodeStats = elem_stat(slot, elem_stats, idx)
+    if ns_h1_count(st) != 0u8 || ns_has_bq(st) || st.code_count != 0u16 || st.table_count != 0u8 {
+        return false
+    }
+    if is_article_body_attr(raw, sdom, nd) || has_positive_article_attr(raw, sdom, nd) {
+        return false
+    }
+    let tc: u64 = st.total_chars.to_u64()
+    if tc < 30 || tc > 560 || env_tc < 500 || tc * 100 > env_tc * 22 {
+        return false
+    }
+    if st.p_count > 2u16 || (st.p_count >= 2u16 && tc > 460) {
+        return false
+    }
+    if include_comments {
+        if (flags[idx] & (F_COMMENT_BOX | F_HAS_TIME)) != 0u16
+            || has_direct_kept_comment_box(sdom, flags, keep, idx)
+            || is_pure_comment_container(raw, sdom, nd)
+        {
+            return false
+        }
+    }
+
+    let allow_img_s4: bool = (tid == TAG_DIV || tid == TAG_SECTION || tid == TAG_ASIDE || tid == TAG_ADDRESS)
+        && tc <= 520
+    let s3: bool = false
+    let s4: bool = has_prev_hr || tid == TAG_ADDRESS || tid == TAG_ASIDE
+    let s5: bool = (st.heading_count >= 1u8 && st.p_count <= 2u16 && tc <= 480)
+        || node_has_soft_bio_attr(raw, sdom, nd)
+
+    // Single bounded stack-only DFS (max 48 nodes, zero heap allocations)
+    let buf: [u8; 640] = [0u8; 640]
+    let blen: u64 = 0
+    let last_was_ws: bool = true
+    let st_arr: [u32; 48] = [0u32; 48]
+    let tmp: [u32; 32] = [0u32; 32]
+    st_arr[0] = idx.to_u32()
+    let sp: u64 = 1
+    let visited: u64 = 0
+    let non_link_li_count: u64 = 0
+
+    while sp > 0 && visited < 48 {
+        sp -= 1
+        let cur: u64 = st_arr[sp].to_u64()
+        if cur >= n || !keep[cur] {
+            continue
+        }
+        visited += 1
+        let cnd: SpanNode = sdom.nodes[cur]
+        if cnd.kind == .Text {
+            let tv: view str = span_text_view(raw, sdom, cnd)
+            let tlen: u64 = tv.len()
+            if tlen > 0 && blen < 640 {
+                let tbs: [u8] = tv
+                let bi: u64 = 0
+                while bi < tlen && blen < 640 {
+                    let b: u8 = tbs[bi]
+                    if is_ascii_ws(b) {
+                        if !last_was_ws {
+                            buf[blen] = ' '
+                            blen += 1
+                            last_was_ws = true
+                        }
+                        bi += 1
+                    } else if b < 0x80u8 {
+                        buf[blen] = to_lower_ascii(b)
+                        blen += 1
+                        last_was_ws = false
+                        bi += 1
+                    } else if b == 0xC3u8 && bi + 1 < tlen {
+                        if blen + 2 <= 640 {
+                            buf[blen] = 0xC3u8
+                            buf[blen + 1] = latin1_lower_cont(tbs[bi + 1])
+                            blen += 2
+                            last_was_ws = false
+                        }
+                        bi += 2
+                    } else if b == 0xE2u8 && bi + 2 < tlen && tbs[bi + 1] == 0x80u8 && tbs[bi + 2] == 0x99u8 {
+                        buf[blen] = '\''
+                        blen += 1
+                        last_was_ws = false
+                        bi += 3
+                    } else if b == 0xC2u8 && bi + 1 < tlen && tbs[bi + 1] == 0xA0u8 {
+                        if !last_was_ws {
+                            buf[blen] = ' '
+                            blen += 1
+                            last_was_ws = true
+                        }
+                        bi += 2
+                    } else {
+                        buf[blen] = b
+                        blen += 1
+                        last_was_ws = false
+                        bi += 1
+                    }
+                }
+            }
+            continue
+        }
+        if cnd.kind != .Element {
+            continue
+        }
+        let ctid: u8 = cnd.tag_id
+        if cur != idx && !last_was_ws && blen < 640 {
+            let is_inline: bool = ctid == TAG_SPAN || ctid == TAG_A || ctid == TAG_EM || ctid == TAG_I
+                || ctid == TAG_B || ctid == TAG_STRONG || ctid == TAG_SMALL || ctid == TAG_ABBR
+                || ctid == TAG_CITE || ctid == TAG_SUB || ctid == TAG_SUP || ctid == TAG_FONT
+                || ctid == TAG_U || ctid == TAG_S || ctid == TAG_DEL || ctid == TAG_INS
+            if !is_inline {
+                buf[blen] = ' '
+                blen += 1
+                last_was_ws = true
+            }
+        }
+        if ctid == TAG_LI {
+            let cst: NodeStats = elem_stat(slot, elem_stats, cur)
+            if cst.total_chars > cst.link_chars && cst.total_chars - cst.link_chars > 4u32 {
+                non_link_li_count += 1
+                if non_link_li_count >= 2 {
+                    return false
+                }
+            }
+        } else if ctid == TAG_A {
+            if cnd.attr_len > 0u16 {
+                let a_st: u64 = cnd.attr_or_tmeta.to_u64()
+                let a_en: u64 = a_st + cnd.attr_len.to_u64()
+                let ai: u64 = a_st
+                while ai < a_en && ai < sdom.attrs_pool.len() {
+                    let a: SpanAttr = sdom.attrs_pool[ai]
+                    if span_attr_id(a) == ATTR_HREF {
+                        let hv: view str = span_attr_val_view(raw, sdom, a)
+                        let hn: u64 = hv.len()
+                        if hn >= 5 {
+                            let hbs: [u8] = hv
+                            if include_comments && bytes_is_comment_or_forum_href(hbs, hn) {
+                                return false
+                            }
+                            if !s3 && bytes_is_author_profile_href(hbs, hn) {
+                                s3 = true
+                            }
+                        }
+                        break
+                    }
+                    ai += 1
+                }
+            }
+        }
+        if !s4 {
+            if allow_img_s4 && is_media_img_tag(raw, sdom, cnd) {
+                s4 = true
+            } else if ctid == TAG_SMALL
+                || ((ctid == TAG_EM || ctid == TAG_I) && (tid == TAG_P || st.p_count <= 1u16))
+            {
+                if elem_stat(slot, elem_stats, cur).total_chars.to_u64() * 100 >= tc * 85 {
+                    s4 = true
+                }
+            }
+        }
+        if !s5 && cur != idx && cnd.parent.to_u64() == idx && node_has_soft_bio_attr(raw, sdom, cnd) {
+            s5 = true
+        }
+
+        let avail: u64 = 48 - sp
+        let max_push: u64 = if avail < 32 { avail } else { 32 }
+        if max_push > 0 {
+            let rc: u64 = 0
+            let kch: u64 = span_first_child(cnd)
+            while kch != 0 && kch < n && rc < max_push {
+                if kch > cur && keep[kch] {
+                    tmp[rc] = kch.to_u32()
+                    rc += 1
+                }
+                kch = sdom.nodes[kch].next_sibling.to_u64()
+            }
+            let ri: u64 = rc
+            while ri > 0 {
+                ri -= 1
+                st_arr[sp] = tmp[ri]
+                sp += 1
+            }
+        }
+    }
+
+    if blen > 0 && buf[blen - 1] == ' ' {
+        blen -= 1
+    }
+    if include_comments && blen >= 4 {
+        if bytes_contains_exact(buf[0..blen], " ago")
+            || bytes_contains_exact(buf[0..blen], "replied")
+            || bytes_contains_exact(buf[0..blen], "posted on")
+        {
+            return false
+        }
+    }
+
+    let s1: bool = bytes_match_author_or_bio_header(buf[0..blen], blen, page_author)
+    let s2: bool = bytes_has_bio_lexical_cue(buf[0..blen], blen)
+    if !s5 && bytes_has_handle_or_email(buf[0..blen], blen) {
+        s5 = true
+    }
+
+    let sig_count: u8 = b2u8(s1) + b2u8(s2) + b2u8(s3) + b2u8(s4) + b2u8(s5)
+    if include_comments {
+        s1 && sig_count >= 2u8
+    } else {
+        sig_count >= 3u8 || (sig_count >= 2u8 && (s1 || s2))
+    }
+}
+
 /// Pass 3b: Two-pointer `[head -> ... <- tail]` contiguous prose envelope trimmer,
 /// sibling comment attachment, and surviving-character count.
 /// Returns `(final_root, surviving_chars)`.
@@ -10571,6 +11628,9 @@ priv fn run_pass3b_trim_envelope(
         let dfs_stack: Vec<u64> = Vec.with_capacity(16)
         let dfs_tmp: Vec<u64> = Vec.with_capacity(16)
         let env_idx: u64 = out_cur
+        let desc_chain: [u64; 5] = [0u64; 5]
+        desc_chain[0] = out_cur
+        let desc_len: u64 = 1
         let w_steps: u64 = 0
         while w_steps < 4 {
             w_steps += 1
@@ -10596,9 +11656,12 @@ priv fn run_pass3b_trim_envelope(
                 break
             }
             env_idx = dom_ch
+            desc_chain[desc_len] = env_idx
+            desc_len += 1
         }
 
         let env_node: SpanNode = sdom.nodes[env_idx]
+        let env_tc_final: u64 = elem_stat(slot, elem_stats, env_idx).total_chars.to_u64()
         let surv: Vec<u64> = []
         let ch_s: u64 = span_first_child(env_node)
         while ch_s != 0 && ch_s < n {
@@ -10612,6 +11675,10 @@ priv fn run_pass3b_trim_envelope(
 
         let slen: u64 = surv.len()
         let pruned_any: bool = false
+        let author_loaded: bool = false
+        let page_author: view str = raw[0..0]
+        let bio_pruned_count: u64 = 0
+        let pruned_outer: bool = false
 
         // Forward lead trim (head from 0 upward)
         let hi: u64 = 0
@@ -10710,6 +11777,33 @@ priv fn run_pass3b_trim_envelope(
                     is_trailing_bp = true
                 }
             }
+            if !is_trailing_bp && bio_pruned_count < 2
+                && ch_tc >= 30 && ch_tc <= 560 && env_tc_final >= 500
+                && (ch_tid == TAG_DIV || ch_tid == TAG_SECTION || ch_tid == TAG_P
+                    || ch_tid == TAG_ASIDE || ch_tid == TAG_ADDRESS || ch_tid == TAG_FOOTER)
+            {
+                if !author_loaded {
+                    page_author = extract_page_author_view(raw, sdom)
+                    author_loaded = true
+                }
+                let prev_hr: bool = has_preceding_hr_sibling(sdom, surv[ti - 1], ch)
+                if is_trailing_author_bio(
+                    raw,
+                    sdom,
+                    flags,
+                    keep,
+                    slot,
+                    elem_stats,
+                    ch,
+                    env_tc_final,
+                    include_comments,
+                    prev_hr,
+                    page_author,
+                ) {
+                    is_trailing_bp = true
+                    bio_pruned_count += 1
+                }
+            }
             if is_trailing_bp {
                 keep[ch] = false
                 pruned_tail_count += 1
@@ -10746,12 +11840,138 @@ priv fn run_pass3b_trim_envelope(
             mi += 1
         }
 
+        // Outer env_idx sibling-tail trim along descent chain (catches author bios / tail chrome
+        // placed as siblings after the descended >= 85% article-body wrapper)
+        if desc_len >= 2 {
+            let outer_bio_pruned: u64 = 0
+            let k: u64 = 0
+            while k + 1 < desc_len {
+                let par_idx: u64 = desc_chain[k]
+                let body_idx: u64 = desc_chain[k + 1]
+                let par_tc: u64 = elem_stat(slot, elem_stats, par_idx).total_chars.to_u64()
+                let outer_sibs: [u64; 16] = [0u64; 16]
+                let outer_len: u64 = 0
+                let outer_overflow: bool = false
+                let s_cur: u64 = sdom.nodes[body_idx].next_sibling.to_u64()
+                while s_cur != 0 && s_cur < n {
+                    if s_cur > par_idx && keep[s_cur]
+                        && sdom.nodes[s_cur].kind == .Element
+                        && elem_stat(slot, elem_stats, s_cur).total_chars > 0u32
+                    {
+                        if outer_len < 16 {
+                            outer_sibs[outer_len] = s_cur
+                            outer_len += 1
+                        } else {
+                            outer_overflow = true
+                            break
+                        }
+                    }
+                    s_cur = sdom.nodes[s_cur].next_sibling.to_u64()
+                }
+                if !outer_overflow && outer_len > 0 {
+                    let oi: u64 = outer_len
+                    let outer_pruned_tail: u64 = 0
+                    while oi > 0 {
+                        oi -= 1
+                        let sib: u64 = outer_sibs[oi]
+                        if !keep[sib] {
+                            continue
+                        }
+                        let sib_st: NodeStats = elem_stat(slot, elem_stats, sib)
+                        let sib_nd: SpanNode = sdom.nodes[sib]
+                        let sib_tail_cmt: bool = !include_comments
+                            && ns_h1_count(sib_st) == 0u8 && sib_st.table_count == 0u8
+                            && !is_article_body_attr(raw, sdom, sib_nd)
+                            && !has_positive_article_attr(raw, sdom, sib_nd)
+                            && node_may_be_comment_attr(raw, sdom, sib_nd)
+                            && is_pure_comment_container(raw, sdom, sib_nd)
+                        if !sib_tail_cmt && (ns_h1_count(sib_st) > 0u8 || ns_has_bq(sib_st)
+                            || sib_st.code_count > 0u16 || sib_st.table_count > 0u8
+                            || (include_comments && ((flags[sib] & F_COMMENT_BOX) != 0u16
+                                || has_direct_kept_comment_box(sdom, flags, keep, sib))))
+                        {
+                            break
+                        }
+                        let sib_tid: u8 = sib_nd.tag_id
+                        let sib_tf: u16 = sib_nd.tag_flags
+                        let sib_tc: u64 = sib_st.total_chars.to_u64()
+                        let sib_lc: u64 = sib_st.link_chars.to_u64()
+                        let sib_pure_link: bool = sib_st.link_count >= 1u16 && sib_tc < 180 && sib_lc * 100 >= sib_tc * 80
+                        let sib_bp_attr: bool = sib_tc < 600
+                            && (node_boilerplate_attr_level(raw, sdom, sib_nd) >= 1 || node_is_meta_credit(raw, sdom, sib_nd))
+                        let sib_dangling_h: bool = (sib_tf & TF_HEADING) != 0u16
+                            && sib_tid != TAG_H1
+                            && sib_st.p_count == 0u16
+                            && sib_tc < 140
+                        let sib_is_bp: bool = sib_pure_link || sib_bp_attr || sib_dangling_h || sib_tail_cmt
+                        if !sib_is_bp && sib_tc < 280 {
+                            collect_node_text_bounded_into(
+                                raw, sdom, keep, slot, elem_stats, text_ovf, sib, 300, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
+                            )
+                            let low_raw_o: str = txt_buf.to_str() catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
+                            let low_o: str = low_raw_o.trim()
+                            let sib_tail_marker: bool = sib_tc < 140 && is_tail_cutoff_marker(low_o, sib_st.p_count.to_u64())
+                            let low_ob: [u8] = low_o
+                            let sib_tail_blurb: bool = bytes_is_trailing_blurb(low_ob)
+                            let sib_short_h: bool = outer_pruned_tail >= 1
+                                && sib_st.p_count == 0u16
+                                && sib_tc < 80
+                                && (sib_tid == TAG_H2 || sib_tid == TAG_H3 || sib_tid == TAG_H4
+                                    || sib_tid == TAG_P || sib_tid == TAG_DIV || sib_tid == TAG_SPAN)
+                                && is_tail_cutoff_marker(low_o, 0)
+                            if sib_tail_marker || sib_tail_blurb || sib_short_h {
+                                sib_is_bp = true
+                            }
+                        }
+                        if !sib_is_bp && outer_bio_pruned < 2
+                            && sib_tc >= 30 && sib_tc <= 560 && par_tc >= 500
+                            && (sib_tid == TAG_DIV || sib_tid == TAG_SECTION || sib_tid == TAG_P
+                                || sib_tid == TAG_ASIDE || sib_tid == TAG_ADDRESS || sib_tid == TAG_FOOTER)
+                        {
+                            if !author_loaded {
+                                page_author = extract_page_author_view(raw, sdom)
+                                author_loaded = true
+                            }
+                            let prev_sib: u64 = if oi > 0 { outer_sibs[oi - 1] } else { body_idx }
+                            let prev_hr: bool = has_preceding_hr_sibling(sdom, prev_sib, sib)
+                            if is_trailing_author_bio(
+                                raw,
+                                sdom,
+                                flags,
+                                keep,
+                                slot,
+                                elem_stats,
+                                sib,
+                                par_tc,
+                                include_comments,
+                                prev_hr,
+                                page_author,
+                            ) {
+                                sib_is_bp = true
+                                outer_bio_pruned += 1
+                            }
+                        }
+                        if sib_is_bp {
+                            keep[sib] = false
+                            outer_pruned_tail += 1
+                            pruned_any = true
+                            pruned_outer = true
+                        } else {
+                            break
+                        }
+                    }
+                }
+                k += 1
+            }
+        }
+
         if pruned_any {
             pass3b_pruned = true
-            let ip: u64 = env_idx + 1
+            let prop_root: u64 = if pruned_outer { out_cur } else { env_idx }
+            let ip: u64 = prop_root + 1
             while ip < n {
                 let par: u64 = sdom.nodes[ip].parent.to_u64()
-                if par >= env_idx && par < ip && !keep[par] {
+                if par >= prop_root && par < ip && !keep[par] {
                     keep[ip] = false
                 }
                 ip += 1

@@ -2065,3 +2065,116 @@ test "test_teff_obfuscated_span_ticker_vs_article" {
     assert !r1.markdown.contains("EPSILON 2245")
     assert !r1.markdown.contains("XI 610.4")
 }
+
+test "test_wave29c_trailing_author_bio_obfuscated_inner_tail" {
+    let html: str = "<html><head><title>Semiconductor Fab Capacity and Supply Chain Resilience</title><meta name=\"author\" content=\"Elena Rossi\"></head><body><main><h1>Semiconductor Fab Capacity and Supply Chain Resilience</h1><p>Global foundry operators have expanded cleanroom capacity across multiple continents to buffer advanced logic and memory production against regional logistics disruptions. Long lead times for extreme ultraviolet lithography tools mean that investment decisions made today shape wafer availability for the rest of the decade.</p><p>Packaging bottlenecks have simultaneously shifted engineering attention toward heterogeneous chiplet interconnects and substrate sourcing. Equipment suppliers report that thermal testing and high-bandwidth memory stacking now account for a rapidly growing share of total manufacturing cycle times across leading assembly plants.</p><p>Industry analysts note that dual-sourcing raw silicon ingots, photoresists, and specialty process gases requires multi-year qualification cycles with automotive and data-center customers. Standardized yield telemetry is gradually helping consortium partners identify defect clusters weeks earlier than legacy batch inspections allowed.</p><hr><div class=\"x9f_2\"><img src=\"https://example.org/av.jpg\" alt=\"Elena\"><p>Elena Rossi is a senior correspondent covering semiconductor supply chains. Follow her on <a href=\"https://x.com/erossi\">@erossi</a> or browse <a href=\"https://example.org/author/elena-rossi\">all posts</a>.</p></div></main></body></html>"
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Global foundry operators have expanded cleanroom capacity")
+    assert plain.contains("heterogeneous chiplet interconnects and substrate sourcing")
+    assert plain.contains("dual-sourcing raw silicon ingots, photoresists, and specialty process gases")
+    assert !plain.contains("Elena Rossi is a senior correspondent")
+    assert !plain.contains("@erossi")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.meta.author == "Elena Rossi"
+    assert res.markdown.contains("# Semiconductor Fab Capacity and Supply Chain Resilience")
+    assert res.markdown.contains("Global foundry operators have expanded cleanroom capacity")
+    assert res.markdown.contains("heterogeneous chiplet interconnects and substrate sourcing")
+    assert res.markdown.contains("dual-sourcing raw silicon ingots, photoresists, and specialty process gases")
+    assert !res.markdown.contains("Elena Rossi is a senior correspondent")
+    assert !res.markdown.contains("@erossi")
+}
+
+test "test_wave29c_trailing_author_bio_env_sibling_tail_no_meta" {
+    let html: str = "<html><head><title>Distributed Compilers at Scale</title></head><body><article><h1>Distributed Compilers at Scale</h1><div class=\"b_wrap\"><p>Modern distributed build clusters partition compilation graphs across dozens of stateless worker machines so incremental type-checking finishes in seconds rather than minutes. Content-addressed artifact caches ensure that identical source trees and compiler flags produce bit-exact intermediate representations regardless of which node executes each step.</p><p>Designing deterministic front-end parsers for these clusters requires eliminating hidden global state, wall-clock timestamps, and nondeterministic hash iteration order from every phase of semantic analysis. When diagnostics and symbol tables remain strictly reproducible, engineers can bisect subtle regressions across thousands of commits without chasing flaky build artifacts.</p><p>Scheduling algorithms also balance network transfer overhead against local compilation latency by grouping tightly coupled modules onto co-located compute pools. Measuring serialization throughput alongside CPU utilization reveals that compact flat arenas routinely outperform pointer-heavy abstract syntax trees during both lowering and code generation.</p><p>As multi-language monorepos expand, remote execution engines increasingly verify output hashes across heterogeneous architectures to catch toolchain drift early. Publishing transparent latency percentiles and memory watermarks gives platform teams concrete evidence when evaluating new optimization passes or linker upgrades.</p></div><div class=\"c_7a\"><h4>Marcus Vance</h4><p>Marcus Vance is a staff writer based in Chicago who writes about distributed compilers. Reach him at <a href=\"mailto:marcus@example.org\">marcus@example.org</a> or <a href=\"https://linkedin.com/in/mvance\">LinkedIn</a>.</p></div></article></body></html>"
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Modern distributed build clusters partition compilation graphs")
+    assert plain.contains("Designing deterministic front-end parsers for these clusters")
+    assert plain.contains("Scheduling algorithms also balance network transfer overhead")
+    assert plain.contains("remote execution engines increasingly verify output hashes")
+    assert !plain.contains("Marcus Vance is a staff writer")
+    assert !plain.contains("marcus@example.org")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("# Distributed Compilers at Scale")
+    assert res.markdown.contains("Modern distributed build clusters partition compilation graphs")
+    assert res.markdown.contains("Designing deterministic front-end parsers for these clusters")
+    assert res.markdown.contains("Scheduling algorithms also balance network transfer overhead")
+    assert res.markdown.contains("remote execution engines increasingly verify output hashes")
+    assert !res.markdown.contains("Marcus Vance is a staff writer")
+    assert !res.markdown.contains("marcus@example.org")
+}
+
+test "test_wave29c_preserves_essay_conclusion_and_large_closing_prose" {
+    let html_a: str = "<html><head><title>Formal Verification and Computability</title><meta name=\"author\" content=\"Clara Lin\"></head><body><main><h1>Formal Verification and Computability</h1><p>Formal verification frameworks translate high-level safety invariants into decidable logical obligations that automated theorem provers can discharge before deployment. Separating specification semantics from low-level execution mechanics allows teams to audit core kernel transitions without inspecting every optimization pass.</p><p>Historical studies of abstract computing machines demonstrated that simple transition rules suffice to model arbitrarily complex symbolic transformations. Modern proof assistants inherit this minimalism by keeping their trusted checking kernels small, deterministic, and independent of external heuristics.</p><p>Practical verification pipelines combine static type constraints with exhaustive model checking over bounded state spaces. When a counterexample emerges, reproducible execution traces guide engineers directly to the violated precondition rather than forcing speculative debugging.</p><hr><p>In conclusion, Alan Turing is a pioneer of theoretical computer science whose insights guide verifier design, as discussed in <a href=\"https://x.com/acm/status/99999\">this archived thread</a> and implemented in <a href=\"https://github.com/org/verifier\">the reference repository</a>.</p></main></body></html>"
+
+    let plain_a: str = extract_plain_text(html_a)
+    assert plain_a.contains("Formal verification frameworks translate high-level safety invariants")
+    assert plain_a.contains("Historical studies of abstract computing machines")
+    assert plain_a.contains("Practical verification pipelines combine static type constraints")
+    assert plain_a.contains("In conclusion, Alan Turing is a pioneer of theoretical computer science")
+    assert plain_a.contains("this archived thread")
+    assert plain_a.contains("the reference repository")
+
+    let res_a: HtmlResult = extract_html(html_a)
+    assert res_a.meta.author == "Clara Lin"
+    assert res_a.markdown.contains("Formal verification frameworks translate high-level safety invariants")
+    assert res_a.markdown.contains("Historical studies of abstract computing machines")
+    assert res_a.markdown.contains("Practical verification pipelines combine static type constraints")
+    assert res_a.markdown.contains("In conclusion, Alan Turing is a pioneer of theoretical computer science")
+    assert res_a.markdown.contains("this archived thread")
+    assert res_a.markdown.contains("the reference repository")
+
+    let html_b: str = "<html><head><title>Long-Form Methodology Notes</title><meta name=\"author\" content=\"Clara Lin\"></head><body><main><h1>Long-Form Methodology Notes</h1><p>Empirical evaluation of document extraction pipelines requires diverse fixtures that span news reports, reference encyclopedias, and long-form essays. Measuring precision and recall on both plain-text and structured Markdown outputs prevents silent regressions in either serialization path.</p><p>Every benchmark run records raw input size, surviving character count, and exact SHA-256 digests so cross-platform verification remains effortless. By constraining allocations to linear flat buffers, latency stays predictable even when parsing malformed archives with deep wrapper nesting.</p><p>Careful threshold calibration ensures that structural rules strip navigation chrome and short boilerplate cards without truncating genuine closing commentary. Reviewing edge cases where narrative conclusions mention contributors or contact addresses protects long-form journalism from over-pruning.</p><div class=\"closing_notes\"><p>In preparing this annual retrospective, Clara Lin reviewed twelve quarters of archival telemetry alongside independent audit logs compiled by regional university laboratories. Every figure reported above was recomputed from primary raw datasets rather than secondary summaries to preserve complete reproducibility.</p><p>Readers interested in replicating the benchmark suite can inspect the calibration scripts, input corpora, and deterministic checksum manifests published in the companion appendix. Corrections or supplementary measurement traces can be submitted directly to the <a href=\"mailto:desk@example.org\">editorial desk</a> for inclusion in the next quarterly errata bulletin.</p><p>Future installments in this technical series will examine incremental parser caching, cross-platform memory alignment, and long-horizon regression tracking across diverse multilingual web archives.</p></div></main></body></html>"
+
+    let plain_b: str = extract_plain_text(html_b)
+    assert plain_b.contains("Empirical evaluation of document extraction pipelines")
+    assert plain_b.contains("Every benchmark run records raw input size")
+    assert plain_b.contains("Careful threshold calibration ensures that structural rules")
+    assert plain_b.contains("Clara Lin reviewed twelve quarters of archival telemetry")
+    assert plain_b.contains("editorial desk")
+    assert plain_b.contains("Future installments in this technical series")
+
+    let res_b: HtmlResult = extract_html(html_b)
+    assert res_b.meta.author == "Clara Lin"
+    assert res_b.markdown.contains("Empirical evaluation of document extraction pipelines")
+    assert res_b.markdown.contains("Every benchmark run records raw input size")
+    assert res_b.markdown.contains("Careful threshold calibration ensures that structural rules")
+    assert res_b.markdown.contains("Clara Lin reviewed twelve quarters of archival telemetry")
+    assert res_b.markdown.contains("editorial desk")
+    assert res_b.markdown.contains("Future installments in this technical series")
+}
+
+test "test_wave29c_preserves_comments_when_include_comments_true" {
+    let html: str = "<html><head><title>Deterministic Parser Architecture Notes</title><meta name=\"author\" content=\"Elena Rossi\"></head><body><article><h1>Deterministic Parser Architecture Notes</h1><div class=\"b_wrap\"><p>Deterministic HTML parsers rely on finite-state tokenization and flat arena buffers so every element, attribute span, and text slice resides in contiguous memory. Avoiding per-node pointer chasing eliminates allocation jitter and guarantees identical traversal order across Linux, macOS, and embedded targets. When combined with strict input and node bounds, the front end remains resilient against adversarial nesting, truncated documents, and malformed markup.</p><p>Bottom-up statistical passes compute character mass, link density, punctuation counts, and effective tag weights in a single post-order sweep over the arena. Because each container summarizes its descendants using fixed-size integer accumulators, downstream root selection runs in linear time without revisiting text nodes or allocating temporary strings. This discipline keeps tail latency tight and memory usage strictly bounded even on multi-megabyte archival snapshots.</p><p>Post-selection envelope trimming inspects leading and trailing siblings around the dominant prose block to remove residual bylines, share bars, and promotional cards while preserving headings, blockquotes, and code listings. Carefully separating structural chrome cues from genuine narrative conclusions prevents accidental truncation on long-form essays that end with external citations or multi-paragraph editorial notes.</p><p>When callers explicitly enable opt-in discussion retention, the cleaner must honor that preference consistently across both semantic comment wrappers and minified reader thread tails. Preserving timestamps, participant handles, and short conversational replies ensures downstream indexing pipelines capture full community context across every output stream without regressing default boilerplate removal.</p><div class=\"cm_tail\"><p><a href=\"https://example.org/profile/bob\">Bob Martin</a> (<time datetime=\"2026-01-01\">2 hours ago</time>): Great breakdown — I am a contributing developer who writes about parsers and follow @bobm for notes.</p></div></div><div class=\"comments\"><h3>Reader Discussion</h3><p>Alice Reader: Clear explanation of flat arena allocation and bottom-up structural scoring across large documents.</p></div></article></body></html>"
+
+    let plain_default: str = extract_plain_text(html)
+    assert plain_default.contains("Deterministic HTML parsers rely on finite-state tokenization")
+    assert plain_default.contains("Bottom-up statistical passes compute character mass")
+    assert plain_default.contains("Post-selection envelope trimming inspects leading and trailing siblings")
+    assert plain_default.contains("When callers explicitly enable opt-in discussion retention")
+    assert !plain_default.contains("Reader Discussion")
+    assert !plain_default.contains("Alice Reader")
+
+    let opts: ExtractOptions = extract_options_with_comments()
+    let plain_cmt: str = extract_plain_text_with(html, opts)
+    assert plain_cmt.contains("Deterministic HTML parsers rely on finite-state tokenization")
+    assert plain_cmt.contains("Bottom-up statistical passes compute character mass")
+    assert plain_cmt.contains("Post-selection envelope trimming inspects leading and trailing siblings")
+    assert plain_cmt.contains("When callers explicitly enable opt-in discussion retention")
+    assert plain_cmt.contains("Alice Reader: Clear explanation of flat arena allocation")
+    assert plain_cmt.contains("Bob Martin")
+    assert plain_cmt.contains("Great breakdown — I am a contributing developer who writes about parsers and follow @bobm for notes.")
+
+    let res_cmt: HtmlResult = extract_html_with(html, opts)
+    assert res_cmt.meta.author == "Elena Rossi"
+    assert res_cmt.markdown.contains("Deterministic HTML parsers rely on finite-state tokenization")
+    assert res_cmt.markdown.contains("Bottom-up statistical passes compute character mass")
+    assert res_cmt.markdown.contains("Post-selection envelope trimming inspects leading and trailing siblings")
+    assert res_cmt.markdown.contains("When callers explicitly enable opt-in discussion retention")
+    assert res_cmt.markdown.contains("Alice Reader: Clear explanation of flat arena allocation")
+    assert res_cmt.markdown.contains("Bob Martin")
+    assert res_cmt.markdown.contains("Great breakdown — I am a contributing developer who writes about parsers and follow @bobm for notes.")
+}

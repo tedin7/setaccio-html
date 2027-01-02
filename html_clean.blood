@@ -910,6 +910,7 @@ priv const F_ARIA_HIDDEN: u16 = 1024u16
 priv const F_HIDDEN_MAIN: u16 = 2048u16
 priv const F_IN_ARTICLE: u16 = 4096u16
 priv const F_FIZZ_SUSPENSE: u16 = 8192u16
+priv const F_REF_LIST: u16 = 16384u16
 
 priv fn empty_node_stats() -> NodeStats {
     NodeStats {
@@ -1910,6 +1911,100 @@ priv fn child_struct_sig(dom: HtmlDom, keep: [bool], idx: u64) -> str {
     bytes_to_str_safe(buf)
 }
 
+/// Detect modal, lightbox, or popup containers by `class`/`id` attribute tokens.
+priv fn is_popup_or_lightbox_attr(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.attr_len == 0u16 {
+        return false
+    }
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" {
+            let av: str = dom.attrs_pool[ai].value
+            if av.len() >= 5
+                && (av.contains("lightbox") || av.contains("popup")
+                    || av.contains("modal-dialog") || av.contains("modal-content")
+                    || av.contains("Lightbox") || av.contains("Popup")
+                    || av.contains("Modal-Dialog") || av.contains("Modal-Content"))
+            {
+                return true
+            }
+        }
+        ai += 1
+    }
+    false
+}
+
+/// Structural guard preserving substantive encyclopedic/reference/bibliography lists
+/// (`<ol>` / `<ul>` and arbitrary-depth `<div>`/`<section>` wrappers via bottom-up
+/// `F_REF_LIST` propagation) with dense prose punctuation.
+priv fn is_substantive_reference_list(
+    dom: HtmlDom,
+    nd: HtmlNode,
+    tag: str,
+    child_ref_list: bool,
+    tc: u32,
+    lc: u32,
+    lcnt: u16,
+    punc: u32,
+) -> bool {
+    if tc <= lc {
+        return false
+    }
+    let non_link: u32 = tc - lc
+    if non_link < 600u32 || punc < 20u32 || lc.to_u64() * 100 >= tc.to_u64() * 70 {
+        return false
+    }
+    if tag == "ol" || tag == "ul" {
+        return non_link.to_u64() >= lcnt.to_u64() * 14 && node_boilerplate_attr_level(dom, nd) == 0
+    }
+    if tag == "div" || tag == "section" {
+        return child_ref_list && node_boilerplate_attr_level(dom, nd) == 0
+    }
+    false
+}
+
+/// True when an `<a>` is a same-page citation marker or backlink (`href="#..."` with
+/// `tc <= 4` such as `^`, `↑`, `↩`, `a`, `b`, `[1]`, or inside/wrapping `<sup>`).
+/// Full-length `#section` TOC anchors remain counted as navigation links.
+priv fn is_citation_fragment_anchor(dom: HtmlDom, nd: HtmlNode, tc: u32) -> bool {
+    if nd.attr_len == 0u16 {
+        return false
+    }
+    let has_hash_href: bool = false
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        if dom.attrs_pool[ai].name == "href" {
+            let av: str = dom.attrs_pool[ai].value
+            if av.len() >= 2 && av.byte(0) == '#' {
+                has_hash_href = true
+            }
+            break
+        }
+        ai += 1
+    }
+    if !has_hash_href {
+        return false
+    }
+    if tc <= 4u32 {
+        return true
+    }
+    let n: u64 = dom.nodes.len()
+    let p: u64 = nd.parent.to_u64()
+    if p < n && dom.nodes[p].kind == .Element && dom.nodes[p].text == "sup" {
+        return true
+    }
+    let fc: u64 = nd.first_child.to_u64()
+    if fc != 0 && fc < n && dom.nodes[fc].kind == .Element && dom.nodes[fc].text == "sup" {
+        return true
+    }
+    false
+}
+
 /// DR #1 Mechanism B1: Intra-page structural sibling-entropy / repeated-link-card sieve.
 /// True when container has >= 4 surviving child elements sharing the same structural
 /// tag signature, each containing at least one surviving <a> link.
@@ -2489,18 +2584,15 @@ priv fn starts_with_related_heading(
         || pref.contains("相关文章")
 }
 
-/// Wave 1 O(N) DP boilerplate cleaner & main-content root selector.
-/// Zero class-name crutches: generalizes to obfuscated Tailwind/CSS-in-JS DOMs.
-pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
+/// Pre-Pass 0 + Pass 1: Bottom-up semantic wrapper detection, top-down hard pruning,
+/// button/raw-skip flags, and raw non-header body text snapshot for link-hub fallback.
+priv fn run_pass1_mark_and_prune(
+    dom: HtmlDom,
+    mut stats: Vec<NodeStats>,
+    mut flags: Vec<u16>,
+    mut keep: Vec<bool>,
+) -> (u64, bool) {
     let n: u64 = dom.nodes.len()
-    if n == 0 {
-        return (0, [])
-    }
-
-    // Compact DP storage: 32 B/node NodeStats + 2 B/node flags + 1 B/node keep (35 B/node vs 115 B/node)
-    let stats: Vec<NodeStats> = Vec.filled(n, empty_node_stats())
-    let flags: Vec<u16> = Vec.filled(n, 0u16)
-    let keep: Vec<bool> = Vec.filled(n, true)
 
     // Pre-Pass 0: Bottom-up check for <aside>/<form> wrappers holding main content
     // (temporarily stores p_desc_count in stats[i0].p_count, cleared cleanly in Pass 1)
@@ -2697,7 +2789,21 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         s1 += 1
     }
 
-    // Pass 2: Single bottom-up O(N) DP pass (child_idx > parent_idx invariant)
+    (raw_body_chars, has_any_fizz_template)
+}
+
+/// Pass 2 + Pass 2b: Single bottom-up O(N) DP pass (child_idx > parent_idx invariant)
+/// with citation-anchor exclusion, `F_REF_LIST` propagation, structural/density pruning,
+/// Bloom 3-shingle novelty guard, and top-down keep=false cascade.
+priv fn run_pass2_bottom_up(
+    dom: HtmlDom,
+    raw_body_chars: u64,
+    has_any_fizz_template: bool,
+    mut stats: Vec<NodeStats>,
+    mut flags: Vec<u16>,
+    mut keep: Vec<bool>,
+) -> u64 {
+    let n: u64 = dom.nodes.len()
     let cmp_pruned_chars: u64 = 0
 
     let i2: u64 = n
@@ -2810,6 +2916,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         let child_dense_list: bool = false
         let direct_cta_a: bool = false
         let child_has_time: bool = false
+        let child_ref_list: bool = false
 
         let ch: u64 = nd.first_child.to_u64()
         while ch != 0 && ch < n {
@@ -2834,6 +2941,9 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     }
                     if (cf & F_HAS_TIME) != 0u16 {
                         child_has_time = true
+                    }
+                    if (cf & F_REF_LIST) != 0u16 {
+                        child_ref_list = true
                     }
                     let cnd: HtmlNode = dom.nodes[ch]
                     if cnd.kind == .Element {
@@ -2876,11 +2986,19 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
 
         // Exact bottom-up accounting for <a>, prose blocks, headings, code, and tables
         if tag == "a" {
-            lc = tc
-            lcnt = 1u16
-            punc = 0u32
-            pc = 0u16
-            non_link = 0u32
+            if is_citation_fragment_anchor(dom, nd, tc) {
+                lc = 0u32
+                lcnt = 0u16
+                punc = 0u32
+                pc = 0u16
+                non_link = tc
+            } else {
+                lc = tc
+                lcnt = 1u16
+                punc = 0u32
+                pc = 0u16
+                non_link = 0u32
+            }
         } else {
             if tag == "p" && non_link >= 25u32 {
                 pc = sat_add_u16(pc, 1u16)
@@ -2933,6 +3051,13 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         let is_pres_table: bool = tag == "table" && is_layout_role(dom, nd)
         let protect_semantic: bool = is_article_body_attr(dom, nd)
             || ((f2 & F_ART_OR_MAIN) != 0u16 && tag != "header")
+        let protect_ref_list: bool = !protect_semantic
+            && (tag == "ol" || tag == "ul" || (child_ref_list && (tag == "div" || tag == "section")))
+            && non_link >= 600u32 && punc >= 20u32 && lc64 * 100 < tc64 * 70
+            && is_substantive_reference_list(dom, nd, tag, child_ref_list, tc, lc, lcnt, punc)
+        if protect_ref_list {
+            out_f2 = out_f2 | F_REF_LIST
+        }
         let should_prune: bool = false
         if !protect_semantic && is_container_tag(tag) {
             if tag == "table" {
@@ -2966,7 +3091,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     should_prune = true
                 }
                 // Rule B: High link-density lists, navs, sidebars, upsells, navboxes (>= 55%)
-                if !should_prune && !protect_main_cards && h1c == 0u16 && lcnt >= 2u16 && tc > 0u32 && lc64 * 100 >= tc64 * 55 {
+                if !should_prune && !protect_main_cards && !protect_ref_list && h1c == 0u16 && lcnt >= 2u16 && tc > 0u32 && lc64 * 100 >= tc64 * 55 {
                     should_prune = true
                     if (tag == "ul" || tag == "ol") && lc64 * 100 >= tc64 * 60 {
                         out_f2 = out_f2 | F_DENSE_LIST
@@ -2979,7 +3104,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
                     should_prune = true
                 }
                 // Rule B1 (DR #1 Mechanism B1): Repeated-link-card / low sibling-entropy sieve
-                if !should_prune && !protect_main_cards && h1c == 0u16 && pc <= 1u16 && lcnt >= 4u16
+                if !should_prune && !protect_main_cards && !protect_ref_list && h1c == 0u16 && pc <= 1u16 && lcnt >= 4u16
                     && tc > 0u32 && lc64 * 100 >= tc64 * 50
                     && (tag == "div" || tag == "ul" || tag == "ol" || tag == "section")
                     && has_repeated_link_cards(dom, keep, stats, i2)
@@ -3103,7 +3228,7 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
 
         // DR #2 Section 3.2: Class-name-independent 512B Bloom 3-shingle novelty guard
         // for large obfuscated templated CMP/vendor-list containers
-        if !protect_semantic && !should_prune && tc >= 3500u32
+        if !protect_semantic && !protect_ref_list && !should_prune && tc >= 3500u32
             && (tag == "div" || tag == "section" || tag == "ul" || tag == "ol")
             && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
             && !is_article_body_attr(dom, nd)
@@ -3218,6 +3343,12 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         {
             should_prune = true
         }
+        if !should_prune && tag == "article"
+            && tc > 0u32 && tc < 1200u32 && h1c == 0u16
+            && is_popup_or_lightbox_attr(dom, nd)
+        {
+            should_prune = true
+        }
 
         if should_prune {
             keep[i2] = false
@@ -3260,6 +3391,19 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
         }
         i2b += 1
     }
+
+    cmp_pruned_chars
+}
+
+/// Pass 3 + Pass 3b: Main-content root scoring, top-down descent into tightest container,
+/// and two-pointer `[head -> ... <- tail]` contiguous prose envelope trimmer.
+/// Returns `(best_root, surviving_chars)`.
+priv fn run_pass3_select_and_trim(
+    dom: HtmlDom,
+    stats: [NodeStats],
+    mut keep: Vec<bool>,
+) -> (u64, u64) {
+    let n: u64 = dom.nodes.len()
 
     // Pass 3: Score surviving main-content candidates + tightest container preference
     let best_idx: u64 = 0
@@ -3653,6 +3797,32 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
     } else {
         stats[cur].total_chars.to_u64()
     }
+    (cur, surviving_chars)
+}
+
+/// Wave 1 O(N) DP boilerplate cleaner & main-content root selector.
+/// Zero class-name crutches: generalizes to obfuscated Tailwind/CSS-in-JS DOMs.
+pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
+    let n: u64 = dom.nodes.len()
+    if n == 0 {
+        return (0, [])
+    }
+
+    // Compact DP storage: 32 B/node NodeStats + 2 B/node flags + 1 B/node keep (35 B/node vs 115 B/node)
+    let stats: Vec<NodeStats> = Vec.filled(n, empty_node_stats())
+    let flags: Vec<u16> = Vec.filled(n, 0u16)
+    let keep: Vec<bool> = Vec.filled(n, true)
+
+    let p1 = run_pass1_mark_and_prune(dom, mut stats, mut flags, mut keep)
+    let raw_body_chars: u64 = p1.0
+    let has_any_fizz_template: bool = p1.1
+    let cmp_pruned_chars: u64 = run_pass2_bottom_up(
+        dom, raw_body_chars, has_any_fizz_template, mut stats, mut flags, mut keep,
+    )
+    let p3 = run_pass3_select_and_trim(dom, stats, mut keep)
+    let cur: u64 = p3.0
+    let surviving_chars: u64 = p3.1
+
     let eff_raw_body_chars: u64 = if raw_body_chars > cmp_pruned_chars {
         raw_body_chars - cmp_pruned_chars
     } else {

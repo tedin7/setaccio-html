@@ -893,3 +893,83 @@ test "v050_related_heading_fastpath_preserves_cards_prunes_related" {
     assert !plain.contains("You May Also Like")
     assert !plain.contains("Other Story One")
 }
+
+test "v050_substantive_reference_list_preserved_vs_toc_pruned" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><body><main><article><h1>Encyclopedic Topic</h1><p>Detailed introductory paragraph discussing computer science algorithms and deterministic parsing invariants across multilingual documents.</p>")
+    buf.push_str("<div class=\"toc\"><ul><li><a href=\"#s1\">1 History</a></li><li><a href=\"#s2\">2 Design</a></li><li><a href=\"#s3\">3 Benchmarks</a></li><li><a href=\"#s4\">4 See also</a></li><li><a href=\"#s5\">5 External links</a></li></ul></div>")
+    buf.push_str("<div class=\"reflist\"><ol class=\"references\">")
+    buf.push_str("<li>Graham, R. L., Knuth, D. E., Patashnik, O. (1994). <a href=\"/paper1\">Concrete Mathematics: A Foundation for Computer Science, Second Edition Analysis and Formal Proofs</a>. Addison-Wesley, pp. 102-150. ISBN 0-201-55802-5.</li>")
+    buf.push_str("<li>Aho, A. V., Lam, M. S., Sethi, R., Ullman, J. D. (2006). <a href=\"/paper2\">Compilers: Principles, Techniques, and Tools, Deterministic LR Parsing Chapters and Formal Grammars</a>. Pearson, pp. 215-290. ISBN 0-321-48681-1.</li>")
+    buf.push_str("<li>Cormen, T. H., Leiserson, C. E., Rivest, R. L. (2009). <a href=\"/paper3\">Introduction to Algorithms: Amortized Analysis, Linear-Time Selection, and Balanced Search Structures</a>. MIT Press, pp. 451-510. ISBN 0-262-03384-4.</li>")
+    buf.push_str("<li>Sedgewick, R., Wayne, K. (2011). <a href=\"/paper4\">Algorithms in Java and C: Fast String Searching, Suffix Arrays, and Deterministic Finite Automata Design</a>. Addison-Wesley, pp. 754-812. ISBN 0-321-57351-X.</li>")
+    buf.push_str("<li>Knuth, D. E. (1997). <a href=\"/paper5\">The Art of Computer Programming, Volume 1: Fundamental Algorithms, Linked Structures, and Parsing Trees</a>. Addison-Wesley, pp. 308-420. ISBN 0-201-89683-4.</li>")
+    buf.push_str("<li>Appel, A. W., Palsberg, J. (2002). <a href=\"/paper6\">Modern Compiler Implementation in Java: Lexical Analysis, Parsing Tables, and Abstract Syntax Trees</a>. Cambridge, pp. 40-115. ISBN 0-521-82060-X.</li>")
+    buf.push_str("<li>Wirth, N. (1996). <a href=\"/paper7\">Compiler Construction: Recursive Descent Parsing, Symbol Tables, and Intermediate Code Representations</a>. Addison-Wesley, pp. 12-68. ISBN 0-201-40353-6.</li>")
+    buf.push_str("<li>Hopcroft, J. E., Motwani, R., Ullman, J. D. (2006). <a href=\"/paper8\">Introduction to Automata Theory, Languages, and Computation: Context-Free Grammars and Pushdown Machines</a>. Pearson, pp. 169-230. ISBN 0-321-45536-3.</li>")
+    buf.push_str("<li>Sipser, M. (2012). <a href=\"/paper9\">Introduction to the Theory of Computation: Regular Languages, Decidability, and Time Complexity Bounds</a>. Cengage, pp. 101-160. ISBN 1-133-18779-X.</li>")
+    buf.push_str("<li>Parr, T., Fisher, K. (2011). <a href=\"/paper10\">Adaptive LL Parser Generator Foundations and Deterministic Lookahead Prediction Parsing Strategies</a>. ACM Press, pp. 425-436. ISBN 1-450-30663-0.</li>")
+    buf.push_str("</ol></div></article></main></body></html>")
+    let html: str = bytes_to_str_safe(buf)
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert plain.contains("ISBN 0-201-55802-5")
+    assert plain.contains("Graham, R. L.")
+    assert plain.contains("Parr, T., Fisher, K.")
+    assert !plain.contains("External links")
+    assert res.markdown.contains("ISBN 0-201-55802-5")
+    assert res.markdown.contains("Graham, R. L.")
+    assert res.markdown.contains("Parr, T., Fisher, K.")
+    assert !res.markdown.contains("External links")
+}
+
+test "v050_article_lightbox_popup_pruned" {
+    let html: str = "<html><body><article class=\"video-popup-content vs-lightbox-content\"><p>CLOSE X Watch this promotional video overlay popup window now.</p></article><article class=\"story\"><p>Primary editorial article body explaining real news facts and verified engineering numbers in full detail.</p><p>Second paragraph of the real editorial story with clear prose structure.</p></article></body></html>"
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert plain.contains("Primary editorial article body")
+    assert !plain.contains("promotional video overlay popup")
+    assert res.markdown.contains("Primary editorial article body")
+    assert !res.markdown.contains("promotional video overlay popup")
+}
+
+test "v050_nested_div_reflist_and_sup_citation_links_preserved" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><body><main><article><h1>North Sea Geography</h1><p>Comprehensive geographic overview of the North Sea basin, ocean currents, hydrology, and coastal engineering history across northern Europe.<sup id=\"cite_ref-1\"><a href=\"#cite_note-1\">[1]</a></sup></p>")
+    buf.push_str("<div class=\"toc\"><ul><li><a href=\"#Geography\">1 Geography and Basin Extent</a></li><li><a href=\"#Hydrology\">2 Hydrology and Ocean Currents</a></li><li><a href=\"#Ecology\">3 Marine Ecology and Fisheries</a></li><li><a href=\"#Economy\">4 Offshore Energy and Shipping</a></li></ul></div>")
+    buf.push_str("<div class=\"reflist references-small\"><div class=\"references\"><ol>")
+    buf.push_str("<li id=\"cite_note-1\"><a href=\"#cite_ref-1\">^</a> <a href=\"#cite_ref-1a\"><sup>a</sup></a> <a href=\"#cite_ref-1b\"><sup>b</sup></a> Huthnance, J. M. (1991). <a href=\"https://example.org/north-sea/1\">Physical Oceanography of the North Sea</a>. Cambridge University Press, pp. 12-48. ISBN 978-0-521-81234-5.</li>")
+    buf.push_str("<li id=\"cite_note-2\"><a href=\"#cite_ref-2\">^</a> <a href=\"#cite_ref-2a\"><sup>a</sup></a> <a href=\"#cite_ref-2b\"><sup>b</sup></a> Otto, L.; Zimmerman, J. (1990). <a href=\"https://example.org/north-sea/2\">Review of the Physical Oceanography</a>. Springer Nature, pp. 102-135. ISBN 978-3-540-51120-2.</li>")
+    buf.push_str("<li id=\"cite_note-3\"><a href=\"#cite_ref-3\">^</a> <a href=\"#cite_ref-3a\"><sup>a</sup></a> <a href=\"#cite_ref-3b\"><sup>b</sup></a> Bennema, F.; Rijnsdorp, A. (2015). <a href=\"https://example.org/north-sea/3\">North Sea Fisheries and Ecology</a>. Routledge, pp. 44-79. ISBN 978-0-415-72019-9.</li>")
+    buf.push_str("<li id=\"cite_note-4\"><a href=\"#cite_ref-4\">^</a> <a href=\"#cite_ref-4a\"><sup>a</sup></a> <a href=\"#cite_ref-4b\"><sup>b</sup></a> Sundermann, J.; Pohlmann, T. (2011). <a href=\"https://example.org/north-sea/4\">Coastal Circulation and Tides</a>. Elsevier, pp. 210-241. ISBN 978-0-123-84910-1.</li>")
+    buf.push_str("<li id=\"cite_note-5\"><a href=\"#cite_ref-5\">^</a> <a href=\"#cite_ref-5a\"><sup>a</sup></a> <a href=\"#cite_ref-5b\"><sup>b</sup></a> Eisma, D.; Irion, G. (1988). <a href=\"https://example.org/north-sea/5\">Suspended Matter and Sedimentation</a>. Blackwell Science, pp. 15-52. ISBN 978-0-632-02440-7.</li>")
+    buf.push_str("<li id=\"cite_note-6\"><a href=\"#cite_ref-6\">^</a> <a href=\"#cite_ref-6a\"><sup>a</sup></a> <a href=\"#cite_ref-6b\"><sup>b</sup></a> Winther, N.; Johannessen, J. (2006). <a href=\"https://example.org/north-sea/6\">North Sea Shelf Sea Modelling</a>. Wiley Press, pp. 88-114. ISBN 978-1-405-13341-6.</li>")
+    buf.push_str("<li id=\"cite_note-7\"><a href=\"#cite_ref-7\">^</a> <a href=\"#cite_ref-7a\"><sup>a</sup></a> <a href=\"#cite_ref-7b\"><sup>b</sup></a> de Jong, F.; Bakker, J. (2006). <a href=\"https://example.org/north-sea/7\">Quality Status of the Wadden Sea</a>. Oxford Press, pp. 5-39. ISBN 978-0-198-57012-7.</li>")
+    buf.push_str("<li id=\"cite_note-8\"><a href=\"#cite_ref-8\">^</a> <a href=\"#cite_ref-8a\"><sup>a</sup></a> <a href=\"#cite_ref-8b\"><sup>b</sup></a> Lenhart, H.; Patsch, J. (2002). <a href=\"https://example.org/north-sea/8\">Nutrient Transport and Budgets</a>. Kluwer Academic, pp. 171-198. ISBN 978-1-402-00856-5.</li>")
+    buf.push_str("<li id=\"cite_note-9\"><a href=\"#cite_ref-9\">^</a> <a href=\"#cite_ref-9a\"><sup>a</sup></a> <a href=\"#cite_ref-9b\"><sup>b</sup></a> Reid, P.; Edwards, M. (2001). <a href=\"https://example.org/north-sea/9\">Long-Term Plankton Changes</a>. Academic Press, pp. 301-328. ISBN 978-0-125-86710-3.</li>")
+    buf.push_str("<li id=\"cite_note-10\"><a href=\"#cite_ref-10\">^</a> <a href=\"#cite_ref-10a\"><sup>a</sup></a> <a href=\"#cite_ref-10b\"><sup>b</sup></a> Quante, M.; Colijn, F. (2016). <a href=\"https://example.org/north-sea/10\">North Sea Region Climate Change</a>. Springer Cham, pp. 61-94. ISBN 978-3-319-39744-3.</li>")
+    buf.push_str("</ol></div></div></article></main></body></html>")
+    let html: str = bytes_to_str_safe(buf)
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert plain.contains("ISBN 978-0-521-81234-5")
+    assert plain.contains("Huthnance, J. M.")
+    assert plain.contains("Quante, M.; Colijn, F.")
+    assert !plain.contains("#Geography")
+    assert !plain.contains("Offshore Energy and Shipping")
+    assert res.markdown.contains("ISBN 978-0-521-81234-5")
+    assert res.markdown.contains("Huthnance, J. M.")
+    assert res.markdown.contains("Quante, M.; Colijn, F.")
+    assert !res.markdown.contains("#Geography")
+    assert !res.markdown.contains("Offshore Energy and Shipping")
+}
+
+test "v050_encyclopedic_paragraph_with_sup_citations_preserved" {
+    let html: str = "<html><body><main><article><p>Donald Knuth created the <a href=\"/wiki/TeX\">TeX</a> typesetting system<sup id=\"cite_ref-1\"><a href=\"#cite_note-1\">[1]</a></sup> and <a href=\"/wiki/METAFONT\">METAFONT</a> font definition language<sup id=\"cite_ref-2\"><a href=\"#cite_note-2\">[2]</a></sup> alongside <a href=\"/wiki/WEB\">WEB</a> literate programming<sup id=\"cite_ref-3\"><a href=\"#cite_note-3\">[3]</a></sup> while writing his multi-volume series.<sup id=\"cite_ref-4\"><a href=\"#cite_note-4\">[4]</a></sup></p></article></main></body></html>"
+    let plain: str = extract_plain_text(html)
+    let res: HtmlResult = extract_html(html)
+    assert plain.contains("Donald Knuth created")
+    assert plain.contains("multi-volume series")
+    assert res.markdown.contains("Donald Knuth created")
+    assert res.markdown.contains("multi-volume series")
+}

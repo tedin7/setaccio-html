@@ -5,12 +5,12 @@ description: Fast 100% deterministic pure-Blood (caps: []) HTML-to-Markdown, pla
 
 # setaccio-html
 
-Pure-Blood (`caps: []`, zero `unsafe`, zero FFI, zero external dependencies, zero ML) deterministic HTML extractor built on `blood 0.0.30` (`104/104` `--release` tests, `0` lint). Compiles (`sh_runner.main`) to `664.6 KiB` (x86_64, `blood 0.0.30`) / `662.5 KiB` (aarch64, `blood 0.0.28`), backed by a SpanDom fixed-slab arena (20B `SpanNode`) and compact DAAC + 8-bit pilot PHF static matchers.
+Pure-Blood (`caps: []`, zero `unsafe`, zero FFI, zero external dependencies, zero ML) deterministic HTML extractor built on `blood 0.0.30` (`135/135` `--release` tests, `0` lint). Compiles (`sh_runner.main`) to `687.2 KiB` (`703,688 B`, x86_64 on `blood 0.0.30`), backed by a SpanDom fixed-slab arena with single-text-leaf fusion, `O(1)` stack-iterative emitters, SIMD SNEU + NUL stripping, HTML5 table-scope implicit close, and compact DAAC + 240-key PHF static matchers.
 
 ## Install
 
 ```sh
-blood pkg add github:tedin7/setaccio-html@v0.5.0 --name setaccio_html
+blood pkg add github:tedin7/setaccio-html@v0.6.0 --name setaccio_html
 ```
 
 Run `blood map --sig` to inspect exported signatures across `types.blood`, `html_dom.blood`, `html_clean.blood`, and `html_extract.blood`.
@@ -29,6 +29,6 @@ Run `blood map --sig` to inspect exported signatures across `types.blood`, `html
 ## Guardrails
 
 - For untrusted multi-MiB HTML, always pass explicit `ExtractOptions { max_input_bytes, max_nodes, .. }`.
-- Enable `include_comments: true` (or `extract_options_with_comments()`) only when reader discussion threads are desired; `md+cmt` carries `-13.4%` to `-33.9%` throughput and up to `+36.8%` Peak RSS overhead vs default Markdown and relies mainly on unobfuscated comment DOM tokens.
+- Enable `include_comments: true` (or `extract_options_with_comments()`) only when reader discussion threads are desired; in `v0.6.0`, `plain_comments` carries `-13.6%` to `-36.4%` throughput and `-3.2%` to `+35.0%` Peak RSS overhead vs default `plain` (carried-forward `v0.5.0` `md+cmt`: `-13.4%` to `-33.9%` throughput, up to `+36.8%` RSS) and relies mainly on unobfuscated comment DOM tokens.
 - Keep `caps: []`, zero `unsafe`, zero FFI, and deterministic bit-exact output.
 - Verify with `blood load . && blood check --all-errors && blood lint && blood test --release`.

@@ -1,225 +1,218 @@
-# `setaccio_html` v0.5.0 — Cross-Language Scientific Benchmark Report
+# `setaccio_html` v0.6.0 — Apples-to-Apples Scientific Benchmark Report
 
-This report documents the empirical evaluation of **`setaccio_html` v0.5.0** (release commit `97f8dad681696f77f6113b1c3fdcb2933ce6ef8a`, `2027-01-02T15:09:30Z`, MIT license, Pure Blood `0.0.30 (#b47e811c, store vintage #0a10e4f8)`, `caps: []`, zero `unsafe`, zero `extern`/`@ptr`/`@ffi`, zero external dependencies, zero ML) across:
-- **Single-compiler binary accounting & `readelf -SW` section breakdown** on x86_64 (`blood 0.0.30`, **`680,504 B` / `664.6 KiB` / `0.65 MiB`** stripped release binary) and ARM64 `PRoot-Distro` userspace Linux (`blood 0.0.28 #cfa97bf2`, **`678,408 B` / `662.5 KiB` / `0.65 MiB`** stripped release binary), compared against `v0.4.0` and reference cross-language rivals;
-- **All 9 academic corpora** (`3,895` unique pages / `3,986` evaluations including `sh_obf91`, an obfuscated mirror of `sh_hold91`) plus **`dragnet_content`** (`1,379`) and **`cetd700_na50c`** (`132`) across all **4 unconfounded extraction modes** (`plain`, `markdown`, `plain_comments`, `markdown_comments`), with full `v0.4.0` baseline parity and symmetric error audits;
-- **A frozen 68-page modern-web holdout** (`20.40 MiB`, evaluated post-hoc against a `trafilatura==2.4.0` silver reference);
-- **Strictly interleaved `N = 7` pinned single-core (`taskset -c 0`) throughput and Peak RSS** on x86_64 (`blood 0.0.30`) plus **interleaved `N = 5` ARM64 userspace Linux (`live_20`) throughput and Peak RSS**;
-- **Adversarial scaling** (`1..32 MiB` plain and `1..16 MiB` materialized Markdown / `markdown_comments` on `blood 0.0.30`);
-- **Multi-size 4-mode fuzzing** (`20,000` disjoint `1–256 KiB` cases, `300.93 MB`) and **full release-gate & dictionary hygiene**.
+This report documents the empirical evaluation of **`setaccio_html` v0.6.0** (MIT license, Pure Blood `0.0.30 (#b47e811c, store vintage #0a10e4f8)`, `caps: []`, zero `unsafe`, zero `extern`, zero FFI, zero external dependencies, zero ML) compared strictly apples-to-apples against **`setaccio_html` v0.5.0**: both binaries were built with the exact same **`blood 0.0.30`** toolchain and re-scored identically under the exact same 4-shingle micro-F1 / macro-F1 / `p10/p50/min` / `W/L/T` evaluator so every reported delta is unconfounded.
+
+Evaluation scope across 6 sections:
+1. **Binary sizes, SHA-256 hashes & `readelf -SW` section breakdown** on x86_64 (`blood 0.0.30`: `v0.5.0` **`680,504 B` (`664.6 KiB`)** vs `v0.6.0` **`703,688 B` (`687.2 KiB`)**, `+23,184 B` / `+22.6 KiB`), plus clearly labeled carried-forward cross-language rival sizes.
+2. **All 9 academic corpora** (`3,895` unique pages / `3,986` evaluations including `sh_obf91`, an obfuscated mirror of `sh_hold91`) plus **`dragnet_content`** (`1,379`) across all **4 unconfounded modes** (`plain`, `markdown`, `plain_comments`, `markdown_comments`), with full `v0.5.0 → v0.6.0` deltas, `W/L/T`, `emp`, and **`40/40`** 2-run bit-exact SHA-256 determinism (`16,936` file-runs / `16,216` GT-evals per pass × 2, `100%` match).
+3. **Frozen modern-web holdout (`blind68`)** (`68` pages, `20.40 MiB`, evaluated post-hoc against a `trafilatura 2.4.0` silver reference) across all 4 modes with exact SHA-256 prefixes.
+4. **Strictly interleaved `N = 9` pinned single-core (`taskset -c 0`, host loadavg `31.87`, `blood 0.0.30`) throughput & Peak RSS** across `sh_181`, `cetd700`, `dragnet`, and `blind68` in `plain`, `markdown`, and `plain_comments` (all 12 rows), reporting median ms, **IQR `[p25, p75]`**, MiB/s, delta %, and Peak RSS.
+5. **All 7 adversarial `16 MiB` stress patterns** (`colspan_rows_16m`, `colspan_cells_16m`, `card_attr_16m`, `deep_nest_16m`, `attr_storm_16m`, `misnested_fmt_16m`, `misnested_txt_16m`, `mode=plain`, `N = 3` interleaved, `taskset -c 0`), **linear prose scaling (`1 → 4 → 16 → 32 MiB`)**, and **`8,192`-level deep nesting + embedded `\x00` NUL safety**.
+6. **`20,000`-execution 4-mode fuzzing** (`seed=20270102`, `5,000` unique docs, `3,109,808 B` / `2.97 MiB` per mode), machine-verified release gate (**`135/135`** `--release` tests, **`0`** lint findings, `caps: []`, zero `unsafe`/`extern`/FFI, CLI fail-closed exit code `2`), static matcher hygiene, and disclosed caveats.
 
 ---
 
 ## 1. Binary Sizes, `readelf -SW` Breakdown & Reference Rivals
 
-Both `v0.4.0` and `v0.5.0` were compiled as standalone stripped release benchmark runner executables wrapping the `setaccio_html` library. Between library source commit `a0afaa61896e85bac9ef81ea74dba6e37de34ff4` (`2027-01-02T14:39:36Z`) and release commit `97f8dad681696f77f6113b1c3fdcb2933ce6ef8a` (`2027-01-02T15:09:30Z`), only `package.blood` changed (`version: "0.4.0"` → `"0.5.0"`, 1 insertion / 1 deletion); all four library source files (`types.blood`, `html_dom.blood`, `html_clean.blood`, `html_extract.blood`) are byte-identical.
+Both `v0.5.0` and `v0.6.0` were compiled as standalone stripped x86_64 release benchmark runner executables (`sh_runner.main`) using `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)`.
 
 ### A. Stripped Binary Size Comparison
 
-| Implementation | Target / Toolchain | Stripped Size | Delta / Ratio vs `v0.5.0` x86_64 | SHA-256 |
+| Implementation | Target / Toolchain | Stripped Size | Delta / Ratio vs `v0.6.0` | SHA-256 |
 |---|---|---:|---:|---|
-| `setaccio_html v0.4.0` | x86_64 (`blood 0.0.30 #b47e811c`) | `454,824 B` (`444.2 KiB`) | `-225,680 B` (`-220.4 KiB`) | `ab4e42993d29be82bff160e5ec4a4830552390d04f301c747f59b6d5a2f67c47` |
-| **`setaccio_html v0.5.0`** (`97f8dad`) | x86_64 (`blood 0.0.30 #b47e811c`) | **`680,504 B` (`664.6 KiB`)** | **`1.00×`** (`+225,680 B` vs `v0.4.0`) | `c6be38acc9c4a3d1302463a12a000bbc48217d5ebc956cee6c5badc6195c63d5` |
-| `setaccio_html v0.4.0` | `aarch64` `PRoot-Distro` (`blood 0.0.28 #cfa97bf2`) | `472,776 B` (`461.7 KiB`) | `-205,632 B` vs `v0.5.0` aarch64 | `d8c46002cb54ca94bf344d3cdf3c16054fe97277d6dc9b225c5dbaa0b0a083af` |
-| **`setaccio_html v0.5.0`** (`a0afaa6`) | `aarch64` `PRoot-Distro` (`blood 0.0.28 #cfa97bf2`) | **`678,408 B` (`662.5 KiB`)** | `+205,632 B` vs `v0.4.0` aarch64 | `09195f20beab1e32a3cf7904736d0d663e7b92c97e60e4c50ad5765254781d99` |
-| `dom_smoothie 0.14.0` *(ref, `v0.3.0`)* | x86_64 (Rust LTO + strip) | `2.16 MB` (`2,211 KiB`) | `3.33×` larger | *(carried forward; not re-run in `v0.5.0`)* |
-| `rs-trafilatura 0.2.2` *(ref, `v0.3.0`)* | x86_64 (Rust LTO + strip) | `5.35 MB` (`5,478 KiB`) | `8.24×` larger | *(carried forward; not re-run in `v0.5.0`)* |
-| `go-trafilatura v1.12.3` *(ref, `v0.3.0`)* | x86_64 (Go `1.25.0`, `-s -w`) | `13.12 MB` (`13,435 KiB`) | `20.2×` larger | *(carried forward; not re-run in `v0.5.0`)* |
+| `setaccio_html v0.5.0` | x86_64 (`blood 0.0.30`) | `680,504 B` (`664.6 KiB`) | `-23,184 B` (`-22.6 KiB`) | `c6be38acc9c4a3d1302463a12a000bbc48217d5ebc956cee6c5badc6195c63d5` |
+| **`setaccio_html v0.6.0`** | x86_64 (`blood 0.0.30`) | **`703,688 B` (`687.2 KiB`)** | **`1.00×`** (`+23,184 B` / `+22.6 KiB` vs `v0.5.0`) | `b9037fa7fe36f99eba46b9921f4d2b9fcdd9af688628038a15df0bd4357b8ece` |
+| `dom_smoothie 0.14.0` *(ref, `v0.3.0`)* | x86_64 (Rust LTO + strip) | `2.16 MB` (`2,211 KiB`) | `3.22×` larger | *(carried forward; not re-run in `v0.6.0`)* |
+| `rs-trafilatura 0.2.2` *(ref, `v0.3.0`)* | x86_64 (Rust LTO + strip) | `5.35 MB` (`5,478 KiB`) | `7.97×` larger | *(carried forward; not re-run in `v0.6.0`)* |
+| `go-trafilatura v1.12.3` *(ref, `v0.3.0`)* | x86_64 (Go `1.25.0`, `-s -w`) | `13.12 MB` (`13,435 KiB`) | `19.6×` larger | *(carried forward; not re-run in `v0.6.0`)* |
 | `py-trafilatura 2.4.0` *(ref)* | `CPython + lxml` | Interpreter + extensions | — | *(used as silver reference in Section 3)* |
 
-### B. `readelf -SW` Key Section Summary
+### B. `readelf -SW` Key Section Summary (x86_64, `blood 0.0.30`)
 
-| ELF Section | x86_64 `v0.4.0` (`blood 0.0.30`) | x86_64 `v0.5.0` (`blood 0.0.30`) | `aarch64` `v0.4.0` (`blood 0.0.28`) | `aarch64` `v0.5.0` (`blood 0.0.28`) |
-|---|---:|---:|---:|---:|
-| `.text` | `0x623ec` (`402,412 B`) | `0x8c86c` (`575,596 B`) | `0x66cd0` (`421,072 B`) | `0x8d550` (`578,896 B`) |
-| `.rodata` | `0x0449c` (`17,564 B`) | `0x0de80` (`56,960 B`) | `0x02abe` (`10,942 B`) | `0x0939e` (`37,790 B`) |
-| `.blood_loc` | `0x00281` (`641 B`) | `0x0027e` (`638 B`) | `0x03e7f` (`15,999 B`) | `0x068f9` (`26,873 B`) |
-| `.blood_blame` | `0x03de8` (`15,848 B`) | `0x06524` (`25,892 B`) | `0x03bd6` (`15,318 B`) | `0x06322` (`25,378 B`) |
-| `.eh_frame_hdr` | `0x00024` (`36 B`) | `0x00024` (`36 B`) | `0x00044` (`68 B`) | `0x00044` (`68 B`) |
-| `.eh_frame` | `0x00078` (`120 B`) | `0x00078` (`120 B`) | `0x000b8` (`184 B`) | `0x000b8` (`184 B`) |
-| `.data.rel.ro` | `0x023c0` (`9,152 B`) | `0x02f90` (`12,176 B`) | `0x00080` (`128 B`) | `0x00080` (`128 B`) |
-| `.data` | `0x00009` (`9 B`) | `0x00009` (`9 B`) | `0x00008` (`8 B`) | `0x00008` (`8 B`) |
+| ELF Section | `v0.5.0` | `v0.6.0` | Delta (`v0.6.0 - v0.5.0`) |
+|---|---:|---:|---:|
+| `.text` | `0x8c86c` (`575,596 B`) | `0x8e5ec` (`583,148 B`) | `+7,552 B` |
+| `.rodata` | `0x0de80` (`56,960 B`) | `0x12a48` (`76,360 B`) | `+19,400 B` |
+| `.blood_loc` | `0x0027e` (`638 B`) | `0x0028d` (`653 B`) | `+15 B` |
+| `.blood_blame` | `0x06524` (`25,892 B`) | `0x077f8` (`30,712 B`) | `+4,820 B` |
+| `.eh_frame_hdr` | `0x00024` (`36 B`) | `0x00024` (`36 B`) | `0 B` |
+| `.eh_frame` | `0x00078` (`120 B`) | `0x00078` (`120 B`) | `0 B` |
+| `.data.rel.ro` | `0x02f90` (`12,176 B`) | `0x00e60` (`3,680 B`) | `-8,496 B` |
+| `.data` | `0x00009` (`9 B`) | `0x00009` (`9 B`) | `0 B` |
 
----
-
-## 2. Academic Corpora Across All 4 Unconfounded Modes (`v0.4.0` vs `v0.5.0`)
-
-- **100% `blood 0.0.30` bit-exact verification (`0 / 16,216` diffs):** Direct cross-compilation parity checks across all `3,986` academic evaluations (`9` corpora, where `sh_obf91` is an obfuscated mirror of `sh_hold91`) plus `68` modern-web holdout pages × `4` extraction modes (`16,216` total extractions) produced **`0 / 16,216` diffs** (`sh_hold91:0/0/0/0`, `sh_obf91:0/0/0/0`, `cpe71:0/0/0/0`, `read115:0/0/0/0`, `cleaneval:0/0/0/0`, `gt2017:0/0/0/0`, `l3s621:0/0/0/0`, `cetd700:0/0/0/0`, `dragnet:0/0/0/0`, `blind68:0/0/0/0`). Every score in Sections 2 and 3 holds identically for the `blood 0.0.30` release binary (`97f8dad`).
-- **Unconfounded 4-mode protocol:** `plain` (`extract_plain_text`) and `plain_comments` (`include_comments: true`) share identical formatting options; `markdown` (`extract_html`, `include_h1: true, include_figures: true`) and `markdown_comments` (`include_comments: true, include_h1: true, include_figures: true`) isolate `include_comments` alone.
-- **Scoring metrics:** ScrapingHub 4-shingle micro-averaged `sh_f1` (`2*mean(P)*mean(R)/(mean(P)+mean(R))`), per-document `macro_f1`, quantiles `p10/p50/min`, empty-output count `emp`, per-page `W/L/T` (`v0.4.0 → v0.5.0`), and 2-run determinism diffs `det(p/m/pc/mc)`.
-- **Formal danger definitions:**
-  - `raw_danger`: count of outputs containing case-insensitive `<script`, `</script`, `<iframe`, `<object`, or `<embed` anywhere.
-  - `md_noncode_danger`: count after stripping fenced ` ```...``` ` and inline `` `...` `` Markdown code spans.
-  - `plain_outside_md_code`: proxy cross-check of `plain` `raw_danger` hits against paired Markdown code spans.
-
-### A. Default Plain & Markdown (`v0.4.0` vs `v0.5.0` Full Parity)
-
-| Corpus | `N` | `v0.4.0` `sp` (`macro`, `p10/p50/min`, `emp`) | `v0.5.0` `sp` (`macro`, `p10/p50/min`, `emp`) | `sp` Delta (`W/L/T`) | `v0.4.0 → v0.5.0` `md` | `raw_d / noncode` (default) | `det (p/m/pc/mc)` |
-|---|---:|---|---|---|---:|---:|---:|
-| `sh_hold91` | `91` | `0.9627` (`0.9564`, `0.907/0.989/0.106`, `e=0`) | **`0.9702`** (`0.9685`, `0.920/0.989/0.771`, `e=0`) | `+0.75pt` (`12/1/78`) | `0.9514 → 0.9585` | `0/0` (md `0/0`) | `0/0/0/0` |
-| `sh_obf91` *(mirror)* | `91` | `0.9410` (`0.9311`, `0.835/0.970/0.106`, `e=0`) | **`0.9499`** (`0.9410`, `0.876/0.976/0.106`, `e=0`) | `+0.89pt` (`24/3/64`) | `0.9264 → 0.9356` | `0/0` (md `0/0`) | `0/0/0/0` |
-| `cpe71` | `71` | `0.9474` (`0.9316`, `0.857/0.978/0.000`, `e=0`) | **`0.9447`** (`0.9290`, `0.857/0.974/0.000`, `e=0`) | `-0.27pt` (`4/5/62`) | `0.9485 → 0.9481` | `0/0` (md `0/0`) | `0/0/0/0` |
-| `read115` | `115` | `0.9528` (`0.9460`, `0.885/0.988/0.292`, `e=0`) | **`0.9550`** (`0.9496`, `0.893/0.989/0.292`, `e=0`) | `+0.22pt` (`7/7/101`) | `0.9615 → 0.9634` | `1/0` (md `1/0`) | `0/0/0/0` |
-| `cleaneval` | `738` | `0.9044` (`0.8889`, `0.683/0.961/0.000`, `e=0`) | **`0.9037`** (`0.8866`, `0.680/0.963/0.000`, `e=0`) | `-0.07pt` (`237/117/384`) | `0.9069 → 0.9047` | `0/0` (md `0/0`) | `0/0/0/0` |
-| `gt2017` | `180` | `0.8505` (`0.8293`, `0.451/0.928/0.000`, `e=0`) | **`0.8685`** (`0.8444`, `0.577/0.933/0.000`, `e=0`) | `+1.80pt` (`21/13/146`) | `0.8434 → 0.8600` | `0/0` (md `0/0`) | `0/0/0/0` |
-| `l3s621` | `621` | `0.9016` (`0.8866`, `0.702/0.951/0.000`, `e=0`) | **`0.9170`** (`0.9045`, `0.775/0.958/0.000`, `e=0`) | `+1.54pt` (`184/53/384`) | `0.9032 → 0.9182` | `0/0` (md `0/0`) | `0/0/0/0` |
-| `cetd700` | `700` | `0.9115` (`0.9009`, `0.723/0.945/0.302`, `e=0`) | **`0.9175`** (`0.9056`, `0.725/0.955/0.063`, `e=0`) | `+0.60pt` (`126/61/513`) | `0.9131 → 0.9187` | `0/0` (md `0/0`) | `0/0/0/0` |
-| `dragnet` | `1,379` | `0.8582` (`0.8274`, `0.479/0.932/0.000`, `e=1`) | **`0.8404`** (`0.7981`, `0.336/0.932/0.000`, `e=2`) | `-1.78pt` (`163/158/1058`) | `0.8610 → 0.8433` | `0/0` (md `0/0`) | `0/0/0/0` |
-| **`dragnet_content`** | `1,379` | `0.8760` (`0.8487`, `0.490/0.957/0.000`, `e=1`) | **`0.8973`** (`0.8807`, `0.667/0.963/0.000`, `e=2`) | **`+2.13pt`** (`222/96/1061`) | `0.8786 → 0.9000` | `0/0` | `0/0/0/0` |
-| **`cetd700_na50c`** | `132` | `0.8919` (`0.8837`) | **`0.9165`** (`0.9089`) | **`+2.46pt`** | — | `0/0` | `0/0/0/0` |
-
-### B. Opt-In `include_comments=true` Across All 9 Corpora + `dragnet_content`
-
-| Corpus | Role | `v0.5.0` `+cmt sp` (`macro`, `p10/p50/min`, `emp`) | `v0.5.0` `+cmt md` | Delta vs default `sp` | `raw_d / noncode` (`+cmt`) | `nbsp` |
-|---|---|---|---:|---:|---:|---:|
-| `sh_hold91` | `neg-ctrl` | `0.9584` (`0.9496`, `0.907/0.983/0.098`, `e=0`) | `0.9466` | `-1.18pt` | `0/0` (md `0/0`) | `0` |
-| `sh_obf91` | `neg-ctrl` | `0.9499` (`0.9410`, `0.876/0.976/0.106`, `e=0`) | `0.9356` | `+0.00pt` | `0/0` (md `0/0`) | `0` |
-| `cpe71` | `neg-ctrl` | `0.9122` (`0.8902`, `0.788/0.944/0.000`, `e=0`) | `0.9156` | `-3.25pt` | `0/0` (md `0/0`) | `0` |
-| `read115` | `neg-ctrl` | `0.9475` (`0.9388`, `0.873/0.988/0.232`, `e=0`) | `0.9545` | `-0.75pt` | `1/0` (md `1/0`) | `0` |
-| `cleaneval` | `mixed-blog-cmt` | `0.9076` (`0.8930`, `0.698/0.963/0.000`, `e=0`) | `0.9086` | `+0.39pt` | `0/0` (md `0/0`) | `0` |
-| `gt2017` | `neg-ctrl` | `0.8569` (`0.8338`, `0.577/0.928/0.000`, `e=0`) | `0.8486` | `-1.16pt` | `0/0` (md `0/0`) | `0` |
-| `l3s621` | `neg-ctrl` | `0.9082` (`0.8916`, `0.735/0.956/0.000`, `e=0`) | `0.9092` | `-0.88pt` | `0/0` (md `0/0`) | `0` |
-| `cetd700` | `cmt-in-GT` | `0.9368` (`0.9330`, `0.843/0.957/0.489`, `e=0`) | `0.9382` | `+1.93pt` | `0/0` (md `0/0`) | `0` |
-| `dragnet` | `cmt-in-GT` | `0.8997` (`0.8864`, `0.725/0.954/0.000`, `e=1`) | `0.9018` | `+5.93pt` | `0/0` (md `0/0`) | `0` |
-| `dragnet_content` | `content-only-GT` | `0.8327` (`0.7884`, `0.315/0.925/0.000`, `e=1`) | `0.8353` | `-6.46pt` | `0/0` (md `0/0`) | `0` |
-
-### C. Symmetric Error Audits
-
-- **`cpe71 +comments` top-10 drops (`-3.25 pt` overall):** **7 real reader comment threads** plus **3 Washington Post comment-widget chrome shells** (`+697 B` `"Loading... Comments Add your comment About Badges"` leaked inside `#comments` under `include_comments=true` — disclosed caveat).
-- **`cleaneval` default mode top-10 drops (`#1`–`#10`, explaining `-0.07 pt` despite `237W / 117L`):**
-  1. `fb522922ae56` (`-94.28pt`, `26 KB` comments, recovered by `+cmt`)
-  2. `edffb85cd17c` (`-92.26pt`, `37 KB` comments, recovered by `+cmt`)
-  3. `3a09bed48696` (`-76.09pt`, HTTP 404 page)
-  4. `499db66d8e7c` (`-75.91pt`, MENC resource directory)
-  5. `09b108a19c8c` (`-64.23pt`, `8 KB` comments, recovered by `+cmt`)
-  6. `0e87732a2105` (`-37.40pt`, shopping/activity listing)
-  7. `0d6719f5f680` (`-36.15pt`, astrology link portal)
-  8. `b5727ce0d4d8` (`-31.68pt`, FAQ + 3 comments, recovered by `+cmt`)
-  9. `4bfd3df17846` (`-17.83pt`, layout-table cell diff)
-  10. `3903b53df6f5` (`-6.24pt`, blog index card listing)
-- **`dragnet` `emp = 2` (vs `v0.4.0` `emp = 1`):** `c01b7fb0` is empty in both `v0.4.0` and `v0.5.0`; the second empty page is a `15 B` photo post whose entire text sits in comments (recovered by `include_comments=true`, bringing `emp` back to `1`). Default-mode `dragnet` drops `-1.78 pt` while `dragnet_content` rises `+2.13 pt` because `v0.5.0` prunes comments more cleanly by default and restores them under opt-in `include_comments=true` (`0.8997` plain / `0.9018` Markdown).
-- **`cetd700` default `min` & `sh_obf91` `+cmt`:** `cetd700` default `min` shifts `0.302 → 0.063` and recovers to `0.489` under `include_comments=true`; `sh_obf91` shows `+0.00 pt` change under `include_comments=true`, demonstrating that opt-in comment recovery relies primarily on unobfuscated DOM comment class/id tokens.
+The `.data.rel.ro` drop (`-8,496 B`) reflects migrating pointer-array tables into flat read-only byte pools (`PAT_POOL`, `FLAT_CMT_POOL`) and compact static lookup tables (`ENT_PHF`, `WIN1252_LUT`, `HOT_ATTR_DAAC`, `BP_ATTR_DAAC`, extended PHF `187 → 240` keys) in `.rodata` (`+19,400 B`).
 
 ---
 
-## 3. Frozen Modern-Web Holdout (`68` Pages, `20.40 MiB` — Evaluated Post-Hoc, Silver Reference)
+## 2. Academic Corpora Across All 4 Unconfounded Modes (`v0.5.0` vs `v0.6.0`)
 
-> **Provenance & role disclosure:** The holdout manifest (`manifest.json`, SHA-256 `0ac5bf67e5546da399f4ca9c43ac2dfc7d3a5ccf53f834e783791b7e69cff872`) was frozen at `2027-01-02T02:29:41Z`, ~12 hours before library source commit `a0afaa6` (`2027-01-02T14:39:36Z`). Because 12 disagreements were inspected during verification, this dataset is transparently classified as a **frozen modern-web holdout evaluated post-hoc**, NOT an untouched double-blind test. Outputs are scored against **`trafilatura==2.4.0` (`include_comments=False, include_tables=True, fast=False`)** as a **silver reference** (not human-annotated ground truth).
+- **Apples-to-apples re-scoring:** Both `v0.5.0` (`c6be38ac...`) and `v0.6.0` (`b9037fa7...`) were compiled with the identical `blood 0.0.30` toolchain and re-scored identically using the same ScrapingHub 4-shingle evaluator: micro-averaged **`f1`**, per-document **`macro`**, quantiles **`p10/p50/min`**, empty-output count **`emp`**, and per-page **`W/L/T`** (`v0.5.0 → v0.6.0`). Earlier `v0.5.0` report numbers computed with a prior evaluator revision are superseded by the re-scored `v0.5.0` baseline below.
+- **Unconfounded 4-mode protocol:** `plain` and `plain_comments` (`include_comments: true`) share identical formatting options; `markdown` (with `include_h1: true, include_figures: true`) and `markdown_comments` (`include_comments: true`) isolate `include_comments` alone.
+- **2-run bit-exact determinism:** All **`40/40`** `(corpus, mode)` checks (`16,936` file-runs / `16,216` GT-evals per pass × 2) passed with **`100%` SHA-256 match** (zero diffs across all 9 academic corpora + `blind68`).
 
-- **2-run determinism across all 4 modes:** `plain: 0/68`, `md: 0/68`, `plain_comments: 0/68`, `md_comments: 0/68` (**`0 / 272` diffs**); **`0 / 272` diffs** between `blood 0.0.30` and `blood 0.0.28`.
-- **Raw vs non-code danger:** Both default and `+comments` yield `plain_raw = 4`, `plain_outside_md_code = 0`, `md_raw = 4`, `md_noncode = 0` (all `4` raw hits are HTML/JS documentation examples inside fenced Markdown code blocks).
+### A. Default `plain` & `markdown` (`v0.5.0 → v0.6.0`, Same `blood 0.0.30` Evaluator)
 
-| Mode | `sh_f1` | `macro_f1` | `p10` | `p25` | `p50` | `min` | `emp` | `nbsp` |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `v0.4.0` `plain` | `0.8895` | `0.8690` | `0.3992` | `0.9115` | `0.9729` | `0.0000` | `0` | `0` |
-| `v0.4.0` `md` | `0.8835` | `0.8619` | `0.5004` | `0.8769` | `0.9702` | `0.0000` | `0` | `0` |
-| **`v0.5.0` `plain`** | **`0.8992`** | **`0.8807`** | `0.4923` | `0.9115` | `0.9708` | `0.0000` | `0` | `0` |
-| **`v0.5.0` `md`** | **`0.8926`** | **`0.8732`** | `0.5022` | `0.8900` | `0.9610` | `0.0251` | `0` | `0` |
-| `v0.5.0` `+cmt plain` | `0.8933` | `0.8748` | `0.4923` | `0.8998` | `0.9676` | `0.0000` | `0` | `0` |
-| `v0.5.0` `+cmt md` | `0.8867` | `0.8673` | `0.5022` | `0.8827` | `0.9596` | `0.0000` | `0` | `0` |
-
-- **Paired bootstrap 95% CI (`10,000` resamples) for `v0.5.0 - v0.4.0` plain `macro_f1`:** mean `+0.0117`, 95% CI **`[-0.0039, +0.0336]`** (spans `0`; no statistical superiority claimed on the silver reference).
-- **Markdown median shift diagnosis (`p50: 0.9702 → 0.9610`, `-0.92 pt`, while Markdown `macro_f1` rose `+1.13 pt` from `0.8619 → 0.8732`):** Only `2` editorial pages dropped `>5 pt` (`kalzumeus.com`: `1.0000 → 0.8972`; `nature.com`: `0.9919 → 0.8928`), while `3` large Markdown wins lifted the mean (`bbc.com/news/technology +53.44 pt`, `aphyr.com +32.05 pt`, `ja.wikipedia.org +8.64 pt`).
-
-### Exact Per-Mode Breakdown of the 3 Lowest-F1 Pages
-
-| URL | `plain` F1 (bytes) | `md` F1 (bytes) | `plain+cmt` F1 (bytes) | `md+cmt` F1 (bytes) | Exact Root Cause |
-|---|---:|---:|---:|---:|---|
-| `https://lwn.net/Articles/950000/` | `0.0000` (`138 B`) | `0.0580` (`152 B`) | `0.0000` (`138 B`) | `0.0580` (`152 B`) | **Genuine miss** (inherited from `v0.4.0` `F1 = 0.0`): selects LWN sidebar in all 4 modes; `p == pc` and `m == mc` identically. |
-| `https://www.rfc-editor.org/rfc/rfc9110.html` | `0.0252` (`424 KB`) | `0.0251` (`428 KB`) | `0.0251` (`425 KB`) | `0.0251` (`428 KB`) | **Trafilatura truncation** (`5.2 KB` vs full `425 KB` RFC, `R = 1.000`). Worst page in `v0.5.0` `md` (`0.0251`). |
-| `https://news.ycombinator.com/item?id=38600000` | `0.0826` (`1,854 B`) | `0.0826` (`1,854 B`) | `0.0000` (`1,620 B`) | `0.0000` (`1,621 B`) | **Expected `+cmt` shift:** default keeps parent header; `+cmt` selects `<table class="comment-tree">` replies (`0` overlap with Trafilatura's `include_comments=False` `428 B` header; identical `0.0000` F1 across `pc` `1,620 B` and `mc` `1,621 B`). |
-
----
-
-## 4. Throughput & Peak RSS (`blood 0.0.30` x86_64 & ARM64 Userspace Linux)
-
-### A. Strictly Interleaved (`N = 7` Paired Trials) x86_64 Single-Core (`taskset -c 0`, `blood 0.0.30`)
-
-Summary ranges computed directly from the paired per-trial ratios below (`v0.5.0` commit `97f8dad` vs `v0.4.0`, both compiled with `blood 0.0.30 #b47e811c`):
-- **`plain_discard`:** **`+24.9%` to `+52.3%`** faster than `v0.4.0` (median paired per-trial ratio).
-- **Materialized `markdown`:** **`+44.4%` to `+61.6%`** faster than `v0.4.0` (median paired per-trial ratio).
-- **Materialized `md+cmt` trade-off vs default `markdown`:** throughput overhead **`-13.4%` to `-33.9%`** (`-33.9%` to `-13.4%` delta); Peak RSS delta **`-1.6%` to `+36.8%`** (max `+36.8%` on `dragnet`).
-
-| Corpus | `MiB` | `plain_discard` `v0.4.0 → v0.5.0` `MiB/s` (`IQR`, `RSS`, paired `Δ%`) | Materialized `markdown` `v0.4.0 → v0.5.0` `MiB/s` (`IQR`, `RSS`, paired `Δ%`) | Materialized `md+cmt` `v0.5.0` `MiB/s` (`IQR`, `RSS`, paired vs `md`) |
-|---|---:|---|---|---|
-| `sh_hold91` | `30.0` | `78.52 (13.8, 5.5 MB) → 105.91 (12.61, 5.2 MB)` (**`+40.9%`**) | `63.16 (6.72, 6.5 MB) → 100.15 (26.2, 6.1 MB)` (**`+61.6%`**) | `75.99 (9.69, 6.0 MB, -1.6% RSS)` (**`-33.9%`**) |
-| `dragnet` | `98.38` | `37.73 (8.05, 7.8 MB) → 55.86 (9.71, 4.5 MB)` (**`+52.3%`**) | `33.62 (3.6, 19.1 MB) → 52.44 (6.71, 9.5 MB)` (**`+58.5%`**) | `44.37 (6.8, 13.0 MB, +36.8% RSS)` (**`-23.1%`**) |
-| `cetd700` | `57.62` | `48.29 (5.98, 5.7 MB) → 60.78 (4.35, 3.6 MB)` (**`+24.9%`**) | `41.56 (2.91, 17.2 MB) → 60.3 (7.14, 11.1 MB)` (**`+44.9%`**) | `49.47 (3.99, 11.6 MB, +4.5% RSS)` (**`-18.6%`**) |
-| `blind68` | `20.4` | `42.7 (9.09, 32.5 MB) → 56.73 (7.76, 10.7 MB)` (**`+39.7%`**) | `35.65 (4.7, 32.1 MB) → 56.26 (10.28, 15.2 MB)` (**`+44.4%`**) | `46.37 (5.12, 15.0 MB, -1.3% RSS)` (**`-13.4%`**) |
-
-### B. ARM64 `PRoot-Distro` Userspace Linux (`live_20`, `5.806 MiB`, `N = 5` Interleaved)
-
-- **Environment disclosure:** `Linux localhost 6.17.0-PRoot-Distro #1 SMP PREEMPT_DYNAMIC Fri, 10 Oct 2025 00:00:00 +0000 aarch64 GNU/Linux` (`PRoot-Distro` userspace Linux, NOT bare-metal kernel), CPU `ARM64 Oryon 8-core (aarch64)`, compiler `blood 0.0.28 (#cfa97bf2, store vintage #b6a0044a)`, library commit `a0afaa6` (byte-identical `.blood` library files to `97f8dad`).
-- **Quality & determinism (`live_20`):** `v0.4.0` empty `0/20`, `v0.5.0` empty `0/20`, `v0.5.0` determinism diffs `0/20`, total output bytes `v0.4.0 = 302,185 B` vs `v0.5.0 = 300,152 B`.
-
-| Mode | `v0.4.0` Median (`IQR`, Peak RSS) | `v0.5.0` Median (`IQR`, Peak RSS) | Throughput Delta | Peak RSS Delta |
-|---|---:|---:|---:|---:|
-| `plain_discard` | `59.64 MiB/s` (`6.04`, `8.0 MB`) | **`90.96 MiB/s`** (`3.94`, **`5.5 MB`**) | **`+52.5%`** | **`-31.3%`** |
-| `markdown` | `52.0 MiB/s` (`0.3`, `8.4 MB`) | **`79.08 MiB/s`** (`3.28`, **`5.9 MB`**) | **`+52.1%`** | **`-29.8%`** |
-
----
-
-## 5. Adversarial Scaling (`1..32 MiB` Plain & `1..16 MiB` Materialized Markdown / `markdown_comments`, `blood 0.0.30`, `taskset -c 0`)
-
-All scaling curves below were measured on the `blood 0.0.30` release binary pinned to core 0 (`taskset -c 0`), verifying near-linear scaling (`α ≈ 0.83–1.06`) and ruling out quadratic `O(N²)` blowup across both plain and materialized Markdown/comment modes.
-
-### A. Plain-Mode Tail Scaling (`1..32 MiB`, `N = 5` Median)
-
-| Hostile Shape | Mode | Global `α` | Stepwise Ratios (`1→2→4→8→16→32M`) | `32 MiB` Median (`IQR`) | `32 MiB` Peak RSS | vs `v0.4.0` `16 MiB` Plain RSS |
-|---|---|---:|---|---:|---:|---:|
-| `colspan_bomb` (`colspan="9999999"`) | `plain_discard` | `0.938` | `[2.62, 2.12, 1.23, 2.35, 1.91]` (`16M→32M = 1.91×`) | `1,478.5 ms` (`148.8 ms`) | `132.1 MB` | `117.95 MB` *(at half input size)* |
-| `misnested_fmt` (`<b><i><div></b>`) | `plain_discard` | `0.906` | `16M→32M = 1.47×` | `924.0 ms` | **`66.3 MB`** | `313.94 MB` *(`4.73×` less RSS at `2×` size)* |
-| `comments_storm` (`#comments` storm) | `plain_comments_discard` | `1.057` | — | `1,767.5 ms` | **`88.1 MB`** | *(new mode in `v0.5.0`)* |
-
-### B. Materialized Markdown & `markdown_comments` Scaling (`1..16 MiB`, `N = 3` Median)
-
-| Shape + Mode (`1..16 MiB`) | Global `α` | Stepwise Ratios (`1→2→4→8→16M`) | `1 MiB` `ms / RSS` | `4 MiB` `ms / RSS` | `16 MiB` `ms / RSS` |
+| Corpus | `N` | `v0.5.0 → v0.6.0` `plain` `f1` (`macro`, `p10/p50/min`, `emp`) | `plain` Δ (`W/L/T`) | `v0.5.0 → v0.6.0` `markdown` `f1` (`macro`, `p10/p50/min`, `emp`) | `markdown` Δ (`W/L/T`) |
 |---|---:|---|---|---|---|
-| `colspan_bomb_markdown` | `1.048` | `[2.33, 2.41, 1.58, 2.19]` | `51.6 ms / 7.7 MB` | `289.9 ms / 19.5 MB` | `1,000.2 ms /` **`68.5 MB`** |
-| `misnested_fmt_markdown` | `0.857` | `[0.96, 3.14, 1.31, 2.43]` | `68.8 ms / 4.2 MB` | `207.6 ms / 10.2 MB` | `660.7 ms /` **`34.2 MB`** |
-| `comments_storm_markdown_comments` | `0.830` | `[1.66, 1.33, 2.62, 1.63]` | `85.3 ms / 5.6 MB` | `188.8 ms / 13.1 MB` | `809.4 ms /` **`45.2 MB`** |
+| `sh_hold91` | `91` | `0.9702 → 0.9702` (`0.9685`, `0.920/0.989/0.771`, `e=0`) | `+0.00 pt` (`0/0/91`) | `0.9587 → 0.9587` (`0.9559`, `0.888/0.976/0.759`, `e=0`) | `+0.00 pt` (`0/0/91`) |
+| `sh_obf91` *(mirror)* | `91` | `0.9500 → 0.9500` (`0.9410`, `0.877/0.976/0.106`, `e=0`) | `+0.00 pt` (`0/0/91`) | `0.9358 → 0.9358` (`0.9260`, `0.835/0.959/0.105`, `e=0`) | `+0.00 pt` (`0/0/91`) |
+| `cpe71` | `71` | `0.9435 → 0.9435` (`0.9290`, `0.857/0.973/0.000`, `e=0`) | `+0.00 pt` (`0/0/71`) | `0.9471 → 0.9471` (`0.9327`, `0.859/0.976/0.000`, `e=0`) | `+0.00 pt` (`0/0/71`) |
+| `read115` | `115` | `0.9590 → 0.9590` (`0.9496`, `0.893/0.989/0.292`, `e=0`) | `+0.00 pt` (`0/0/115`) | `0.9660 → 0.9660` (`0.9577 → 0.9578`, `0.915/0.992/0.297`, `e=0`) | `+0.00 pt` (`1/0/114`) |
+| `cleaneval` | `738` | `0.9095 → 0.9081` (`0.8866 → 0.8843`, `0.680→0.672/0.963/0.000`, `e=0`) | `-0.14 pt` (`4/5/729`) | `0.9104 → 0.9090` (`0.8876 → 0.8853`, `0.683→0.674/0.963/0.000`, `e=0`) | `-0.14 pt` (`4/5/729`) |
+| `gt2017` | `180` | `0.8745 → 0.8753` (`0.8444 → 0.8453`, `0.577/0.933/0.000`, `e=0`) | **`+0.08 pt`** (`6/1/173`) | `0.8674 → 0.8681` (`0.8331 → 0.8341`, `0.521/0.933/0.000`, `e=0`) | **`+0.07 pt`** (`6/1/173`) |
+| `l3s621` | `621` | `0.9194 → 0.9271` (`0.9045 → 0.9155`, `0.775→0.805/0.958→0.959/0.000`, `e=0`) | **`+0.77 pt`** (`33/13/575`) | `0.9205 → 0.9282` (`0.9056 → 0.9166`, `0.775→0.807/0.958→0.960/0.000`, `e=0`) | **`+0.77 pt`** (`36/12/573`) |
+| `cetd700` | `700` | `0.9172 → 0.9172` (`0.9056`, `0.725/0.955/0.063`, `e=0`) | `+0.00 pt` (`3/0/697`) | `0.9183 → 0.9184` (`0.9067 → 0.9068`, `0.726/0.957/0.063`, `e=0`) | `+0.01 pt` (`3/0/697`) |
+| `dragnet` | `1,379` | `0.8438 → 0.8438` (`0.7981 → 0.7984`, `0.336→0.334/0.932/0.000`, `e=2→1`) | `+0.00 pt` (`94/34/1251`) | `0.8461 → 0.8459` (`0.8007 → 0.8008`, `0.337/0.932/0.000`, `e=2→1`) | `-0.02 pt` (`99/38/1242`) |
+| **`dragnet_content`** | `1,379` | `0.9092 → 0.9213` (`0.8807 → 0.9005`, `0.667→0.776/0.963→0.964/0.000`, `e=2→1`) | **`+1.21 pt`** (`114/15/1250`) | `0.9113 → 0.9235` (`0.8834 → 0.9034`, `0.681→0.787/0.964→0.965/0.000`, `e=2→1`) | **`+1.22 pt`** (`118/20/1241`) |
 
-*(Scope note: The `blood 0.0.30` scaling suite focuses on the three primary pathological stress shapes above across `1..32 MiB` plain and `1..16 MiB` materialized Markdown/comments modes; the earlier `v0.4.0` `4 MiB` 8-shape matrix was not re-run under `blood 0.0.30`.)*
+### B. Opt-In `include_comments=true` (`plain_comments` & `markdown_comments`, `v0.5.0 → v0.6.0`)
+
+| Corpus | `N` | `v0.5.0 → v0.6.0` `plain_comments` `f1` (`macro`, `p10/p50/min`, `emp`) | `pc` Δ (`W/L/T`) | `v0.5.0 → v0.6.0` `markdown_comments` `f1` (`macro`, `p10/p50/min`, `emp`) | `mc` Δ (`W/L/T`) |
+|---|---:|---|---|---|---|
+| `sh_hold91` | `91` | `0.9583 → 0.9584` (`0.9496 → 0.9497`, `0.907/0.983/0.098`, `e=0`) | `+0.01 pt` (`4/0/87`) | `0.9467 → 0.9469` (`0.9371 → 0.9373`, `0.861/0.973/0.097`, `e=0`) | `+0.02 pt` (`4/0/87`) |
+| `sh_obf91` | `91` | `0.9500 → 0.9500` (`0.9410`, `0.877/0.976/0.106`, `e=0`) | `+0.00 pt` (`0/0/91`) | `0.9358 → 0.9358` (`0.9260`, `0.835/0.959/0.105`, `e=0`) | `+0.00 pt` (`0/0/91`) |
+| `cpe71` | `71` | `0.9088 → 0.9139` (`0.8902 → 0.8957`, `0.788/0.944→0.949/0.000`, `e=0`) | **`+0.51 pt`** (`6/0/65`) | `0.9127 → 0.9178` (`0.8939 → 0.8995`, `0.788/0.950→0.960/0.000`, `e=0`) | **`+0.51 pt`** (`6/0/65`) |
+| `read115` | `115` | `0.9515 → 0.9517` (`0.9388 → 0.9389`, `0.873/0.988/0.232`, `e=0`) | `+0.02 pt` (`2/1/112`) | `0.9569 → 0.9571` (`0.9452 → 0.9454`, `0.873/0.989/0.297`, `e=0`) | `+0.02 pt` (`4/2/109`) |
+| `cleaneval` | `738` | `0.9140 → 0.9143` (`0.8930 → 0.8934`, `0.698/0.963→0.964/0.000`, `e=0`) | `+0.03 pt` (`8/3/727`) | `0.9148 → 0.9152` (`0.8939 → 0.8943`, `0.700/0.964→0.965/0.000`, `e=0`) | `+0.04 pt` (`8/3/727`) |
+| `gt2017` | `180` | `0.8652 → 0.8675` (`0.8338 → 0.8364`, `0.577/0.928/0.000`, `e=0`) | **`+0.23 pt`** (`17/0/163`) | `0.8581 → 0.8601` (`0.8229 → 0.8252`, `0.521/0.928→0.929/0.000`, `e=0`) | **`+0.20 pt`** (`17/0/163`) |
+| `l3s621` | `621` | `0.9102 → 0.9162` (`0.8916 → 0.9001`, `0.735→0.766/0.956→0.957/0.000`, `e=0`) | **`+0.60 pt`** (`34/10/577`) | `0.9112 → 0.9173` (`0.8926 → 0.9011`, `0.732→0.766/0.956→0.958/0.000`, `e=0`) | **`+0.61 pt`** (`37/9/575`) |
+| `cetd700` | `700` | `0.9375 → 0.9388` (`0.9330 → 0.9344`, `0.843→0.846/0.957→0.959/0.489→0.494`, `e=0`) | **`+0.13 pt`** (`114/7/579`) | `0.9389 → 0.9402` (`0.9344 → 0.9358`, `0.844→0.846/0.959→0.960/0.489→0.494`, `e=0`) | **`+0.13 pt`** (`113/8/579`) |
+| `dragnet` | `1,379` | `0.9074 → 0.9131` (`0.8864 → 0.8945`, `0.725→0.746/0.953→0.956/0.000`, `e=1`) | **`+0.57 pt`** (`184/22/1173`) | `0.9093 → 0.9148` (`0.8887 → 0.8966`, `0.734→0.757/0.955→0.957/0.000`, `e=1`) | **`+0.55 pt`** (`185/27/1167`) |
+| `dragnet_content` | `1,379` | `0.8361 → 0.8435` (`0.7884 → 0.7979`, `0.315→0.329/0.925→0.932/0.000`, `e=1`) | **`+0.74 pt`** (`180/18/1181`) | `0.8385 → 0.8457` (`0.7911 → 0.8004`, `0.315→0.330/0.926→0.932/0.000`, `e=1`) | **`+0.72 pt`** (`182/22/1175`) |
+
+### C. `40/40` 2-Run Bit-Exact SHA-256 Determinism (`v0.6.0`)
+
+All **`40/40`** `(corpus, mode)` pairs passed two independent runs with identical SHA-256 output digests (`all_ok: true`, **`16,936` file-runs** / **`16,216` GT-evals** per pass × 2, `100%` match; 16-hex prefixes shown):
+
+| Corpus (`files_in_dir` / `gt_pages`) | `plain` | `markdown` | `plain_comments` | `markdown_comments` |
+|---|---|---|---|---|
+| `sh_hold91` (`181` / `91`) | `18fe47731032e558` | `272333971bb89f2f` | `829eca550d3e3b5c` | `520bdd2239954502` |
+| `sh_obf91` (`181` / `91`) | `29398120844ce59b` | `6c3eee1970e2937d` | `421a216145866481` | `6c3eee1970e2937d` |
+| `cpe71` (`71` / `71`) | `e54e40eb7f23a416` | `6ae3a2f8c05afeb8` | `faae9f6c175abe43` | `b4d7f71c5ce096da` |
+| `read115` (`115` / `115`) | `272395de294d6b3e` | `26d396ca656434b1` | `de97d5b4b59ed6a0` | `b3a4640bf30d37a2` |
+| `cleaneval` (`738` / `738`) | `c935998fc58b1f39` | `bad2495b09a40ef8` | `c0a7841a66ba94f5` | `8f476cd7c837214c` |
+| `gt2017` (`180` / `180`) | `b7d2789024dafc93` | `a9bdda8c99127979` | `72b430bdb004830a` | `e4cf0abba2bb88ed` |
+| `l3s621` (`621` / `621`) | `830148c913f76116` | `553b10be15967228` | `2e7beebae87031ca` | `c0ccd618101612de` |
+| `cetd700` (`700` / `700`) | `f5099f4222ec89f5` | `0f0ea7336ae20b22` | `046672fbdec0d488` | `275614572723fb81` |
+| `dragnet` (`1,379` / `1,379`) | `3d3a6e5d58c0818b` | `4b94f99eaa1bdb71` | `bcece6717b3c1fc0` | `0f2e590bfaf62c77` |
+| `blind68` (`68` / `68`) | `aec4e7f377a23a78` | `ad05c1c4aa655b88` | `5f459a1ace5497ef` | `b6469a670511dc9b` |
+
+### D. Transparent Error & Regression Notes
+
+- **`cleaneval` default (`0.9095 → 0.9081`, `-0.14 pt`, `4/5/729`; `markdown` `0.9104 → 0.9090`, `-0.14 pt`, `4/5/729`):** Driven by 4 verified user-comment threads that `v0.6.0` prunes in default mode plus 1 minor `-0.3 pt` sidebar diff. Under opt-in `include_comments=true`, `cleaneval` rises slightly (`plain_comments`: `0.9140 → 0.9143`, `8/3/727`; `markdown_comments`: `0.9148 → 0.9152`, `8/3/727`).
+- **`read115`:** Disclosed verbatim across all 4 modes: `plain` `0/0/115` (`0.9590 → 0.9590`, `+0.00 pt`), `markdown` `1/0/114` (`0.9660 → 0.9660`, `macro` `0.9577 → 0.9578`, `+0.00 pt`), `plain_comments` `2/1/112` (`0.9515 → 0.9517`, `+0.02 pt`), and `markdown_comments` `4/2/109` (`0.9569 → 0.9571`, `+0.02 pt`).
+- **`dragnet` default & empty-output count (`emp: 2 → 1`):** `plain` holds flat at `0.8438 → 0.8438` (`+0.00 pt`, `94/34/1251`, `macro` `0.7981 → 0.7984`), while `markdown` edges from `0.8461 → 0.8459` (`-0.02 pt`, `99/38/1242`, `macro` `0.8007 → 0.8008`). Short `hentry` photo-post protection rescues the photo-post page that went empty in `v0.5.0`, bringing `emp` from `2 → 1` across both `dragnet` and `dragnet_content` while lifting `dragnet_content` by **`+1.21 pt`** (`plain`, `p10` `0.667 → 0.776`) and **`+1.22 pt`** (`markdown`, `p10` `0.681 → 0.787`).
+- **`l3s621` (`+0.77 pt`, `33/13/575`; `markdown` `+0.77 pt`, `36/12/573`):** Driven primarily by HTML5 table-scope implicit close for `<td>`/`<th>`/`<tr>` rescuing unclosed-tag collapses, lifting `p10` from `0.775 → 0.805` (`plain`) and `0.775 → 0.807` (`markdown`).
+- **`cpe71 +comments` (`+0.51 pt`, `6/0/65` in both `pc` and `mc`):** Driven by JS comment-widget chrome stripping inside `F_COMMENT_BOX` (zero losses on `cpe71`).
+- **`sh_obf91` (`+0.00 pt`, `0/0/91` across all 4 modes):** Zero regressions and unchanged behavior under obfuscated class/id tokens.
 
 ---
 
-## 6. Multi-Size 4-Mode Fuzzing & Release-Gate Hygiene (`blood 0.0.30`)
+## 3. Frozen Modern-Web Holdout (`blind68`, `68` Pages, `20.40 MiB` — Evaluated Post-Hoc, Silver Reference)
 
-### A. Disjoint 4-Mode Multi-Size Fuzzing (`20,000` Cases, `300.93 MB`, `blood 0.0.30`)
+> **Provenance & role disclosure:** `blind68` (`68` pages, `20.40 MiB`) is a frozen modern-web holdout evaluated post-hoc against **`trafilatura 2.4.0`** as a **silver reference** (not human-annotated ground truth). As disclosed in `v0.5.0`, 12 disagreements were inspected during prior verification; it is therefore classified as a post-hoc frozen holdout rather than an untouched double-blind test.
 
-- **Corpus & volume:** Structured 26-fragment grammar across `20,000` disjoint `1–256 KiB` cases (`5,000` per mode: `plain`, `markdown`, `plain_comments`, `markdown_comments`), totaling **`300,934,942 B` (`300.93 MB` / `286.99 MiB`)**, mean document size `15,046 B`, wall time `11.152 s` (`taskset -c 0`).
-- **Safety & determinism results:**
-  - Crashes: **`0 / 20,000`**
-  - 2-run determinism diffs: **`0 / 4,000`** (`plain: 0`, `markdown: 0`, `plain_comments: 0`, `markdown_comments: 0`)
-  - Danger-tag leaks: **`0`** across all 4 modes (`plain: 0`, `markdown: 0`, `plain_comments: 0`, `markdown_comments: 0`)
-  - Raw NBSP leaks: **`0`** across all 4 modes (`plain: 0`, `markdown: 0`, `plain_comments: 0`, `markdown_comments: 0`)
-- **Transparent grammar caveats:** The fuzzer is template-combinatorial over valid UTF-8 (not coverage-guided byte-level or invalid-UTF-8 mutation), omits the `4–8 KiB` size band, and runs 2-run determinism verification on `4,000 / 20,000` (`20%`) of cases.
-- **Top-5 slowest seeds ranked by normalized scan `ns/B` with `9×` warm replay (`median` & `p95`):**
+| Mode | `v0.5.0` `f1` (`macro`, `p10/p50/min`, `emp`) | `v0.6.0` `f1` (`macro`, `p10/p50/min`, `emp`) | Δ (`W/L/T`) | 2-Run SHA-256 |
+|---|---|---|---:|---|
+| **`plain`** | `0.9125` (`0.8807`, `0.492/0.971/0.000`, `e=0`) | **`0.9159`** (`0.8884`, `0.604/0.971/0.000`, `e=0`) | **`+0.34 pt`** (`1/0/67`) | `aec4e7f377a23a78` (`ok`) |
+| **`markdown`** | `0.9049` (`0.8732`, `0.502/0.961/0.025`, `e=0`) | **`0.9088`** (`0.8817`, `0.660/0.961/0.025`, `e=0`) | **`+0.39 pt`** (`1/0/67`) | `ad05c1c4aa655b88` (`ok`) |
+| `plain_comments` | `0.9079` (`0.8748`, `0.492/0.968/0.000`, `e=0`) | `0.9079` (`0.8748`, `0.492/0.968/0.000`, `e=0`) | `+0.00 pt` (`0/0/68`) | `5f459a1ace5497ef` (`ok`) |
+| `markdown_comments` | `0.9002` (`0.8673`, `0.502/0.960/0.000`, `e=0`) | `0.9002` (`0.8673`, `0.502/0.960/0.000`, `e=0`) | `+0.00 pt` (`0/0/68`) | `b6469a670511dc9b` (`ok`) |
 
-| Seed | Mode | Input Bytes | Scan `ns/B` | Warm Median `µs` (`MiB/s`) | Warm `p95` `µs` (`MiB/s`) |
-|---:|---|---:|---:|---:|---:|
-| `9238092803952507347` | `markdown` | `1,528` | `162` | `49` (**`29.7`**) | `67` (**`21.7`**) |
-| `8795369812281365034` | `markdown_comments` | `2,891` | `148` | `115` (**`23.9`**) | `234` (**`11.7`**) |
-| `16677497606372466199` | `plain_comments` | `171,661` | `137` | `2,495` (**`65.6`**) | `2,676` (**`61.1`**) |
-| `7475035665175503797` | `plain_comments` | `58,606` | `123` | `726` (**`76.9`**) | `948` (**`58.9`**) |
-| `13005638916058177669` | `markdown_comments` | `1,309` | `112` | `46` (**`27.1`**) | `103` (**`12.1`**) |
+On `blind68`, `v0.6.0` lifts `p10` from `0.492 → 0.604` (`plain`) and `0.502 → 0.660` (`markdown`) with zero losses (`1/0/67`) and `100%` 2-run bit-exact determinism across all 4 modes.
 
-### B. Release-Gate Verification, Security Scan & Dictionary Transparency (`97f8dad`)
+---
 
-- **Toolchain & release gate (`blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)`, clean checkout `97f8dad681696f77f6113b1c3fdcb2933ce6ef8a`, `0` dirty files):**
-  - `package.blood`: `name: "setaccio_html"`, `version: "0.5.0"`, `toolchain: "0.0.30"`, `caps: []`
-  - `blood load .`: `ok: load`
-  - `blood check --all-errors`: `ok: check`
-  - `blood lint`: `ok: 0 lint findings`
-  - `blood test --release`: `ok listed=0 picked=104 executed=104 passed=104 failed=0 skipped=0 refused=0` (**`104 / 104` passed**)
-- **Security scan (`\b(unsafe|extern)\b|@(ptr|ffi)\b`):** **`0` matches** across all 4 library files (`types.blood`, `html_dom.blood`, `html_clean.blood`, `html_extract.blood`). The sole match across all `*.blood` files is the English string literal `"zero unsafe code"` inside a synthetic HTML test fixture (`setaccio_html_tests.blood:1156`). Compile-time `caps: []` enforces zero FFI, bridge, or host capabilities.
-- **Exhaustive dictionary & inline-literal disclosure (`97f8dad`):**
-  - Decoded directly from `html_clean.blood`: **`187`** PHF tokens (2B), **`158`** text DAAC terminal strings plus `5` inline `<6 B` tokens (`©`, `gdpr`, `p.iva`, `login`, `trial`) (2A), and **`145`** `cmp_heavy` DAAC terminal strings (2C) — **`0` URL or domain-name rules in all 3 tables**.
-  - Inline domain-like string literals across all 4 library files outside tables 2A/2B/2C: `0` in `types.blood`, `0` in `html_dom.blood`, `0` in `html_extract.blood`, and `13` generic social/author-profile URL patterns in `html_clean.blood` (`bsky.app/profile/`, `disqus.com`, `facebook.com/sharer`, `github.com`, `linkedin.com/in/`, `linkedin.com/share`, `reddit.com/submit`, `substack.com`, `threads.net/@`, `twitter.com/`, `twitter.com/intent`, `x.com/`, `x.com/intent`) — zero publisher or benchmark domain rules.
-  - **Complete disclosure of legacy CMS, platform, and third-party ad/CMP/comment-widget CSS tokens in tables 2A/2B/2C:**
-    - **MediaWiki** (since `v0.4.0`): `ambox`, `cmbox`, `mbox`, `ombox`, `tmbox`, `navbox`, `editsection`, `mw-editsection`
-    - **GitHub** (since `v0.4.0`): `gh-header-actions`, `timeline-comment-actions`, `edit on github`
-    - **WordPress:** `screen-reader-text` (since `v0.4.0`), `textwidget` (added in `v0.5.0`)
-    - **Blogger** (added in `v0.5.0`): `blogger`, `blogcomments`
-    - **MailOnline** (single-publisher CMP/ad CSS class token): `mol ads cmp` (`mol-ads-cmp` since `v0.4.0`), `mol ads` prefix (added in `v0.5.0`)
-    - **Third-party CMP / ad / comment widgets:** `onetrust`, `cookiebot`, `didomi`, `trustarc`, `qc cmp`, `adsense`, `disqus`, `livefyre`, `spotim`, `viafoura`, `coral` (added in `v0.5.0`), `coral talk`, `outbrain`, `taboola`, `mgid`, `revcontent`, `zergnet`
+## 4. Interleaved Single-Core Throughput & Peak RSS (`N = 9`, `taskset -c 0`, `blood 0.0.30`)
+
+Both `v0.5.0` and `v0.6.0` were compiled with `blood 0.0.30` and benchmarked in strictly interleaved `N = 9` trials pinned to core `0` (`taskset -c 0`, host loadavg before speed run: `31.87 27.60 24.72 23/2470 1121131`). Both median wall time and **interquartile range (`IQR [p25, p75]`)** are reported across all 12 `(corpus, mode)` rows:
+
+| Corpus : Mode | `MiB` | `v0.5.0` Median (`IQR [p25, p75]`, `MiB/s`, `RSS`) | `v0.6.0` Median (`IQR [p25, p75]`, `MiB/s`, `RSS`) | Speed Δ | RSS Δ |
+|---|---:|---|---|---:|---:|
+| `sh_181:plain` | `30.00` | `307.9 ms` (`[274.9, 372.2]`, `97.45 MiB/s`, `6.05 MB`) | **`279.1 ms`** (`[273.6, 283.2]`, **`107.51 MiB/s`**, `5.96 MB`) | **`+10.3%`** | `-0.09 MB` |
+| `sh_181:markdown` | `30.00` | `300.0 ms` (`[282.8, 326.8]`, `100.00 MiB/s`, `6.14 MB`) | **`295.5 ms`** (`[267.2, 329.9]`, **`101.52 MiB/s`**, `6.22 MB`) | **`+1.5%`** | `+0.08 MB` |
+| `sh_181:plain_comments` | `30.00` | `498.1 ms` (`[465.1, 519.0]`, `60.23 MiB/s`, `6.14 MB`) | **`402.5 ms`** (`[399.8, 426.7]`, **`74.55 MiB/s`**, `6.13 MB`) | **`+23.8%`** | `-0.01 MB` |
+| `cetd700:plain` | `57.62` | `1,126.1 ms` (`[1,082.4, 1,209.2]`, `51.17 MiB/s`, `10.87 MB`) | **`1,125.7 ms`** (`[1,065.6, 1,216.0]`, **`51.19 MiB/s`**, `10.76 MB`) | `0.0%` | `-0.11 MB` |
+| `cetd700:markdown` | `57.62` | `1,310.1 ms` (`[1,170.4, 1,315.2]`, `43.98 MiB/s`, `11.09 MB`) | `1,406.2 ms` (`[1,225.9, 1,426.3]`, `40.98 MiB/s`, `11.05 MB`) | **`-6.8%`** | `-0.04 MB` |
+| `cetd700:plain_comments` | `57.62` | `1,499.1 ms` (`[1,415.3, 1,706.7]`, `38.44 MiB/s`, `11.37 MB`) | `1,503.4 ms` (`[1,415.2, 1,536.7]`, `38.33 MiB/s`, `11.33 MB`) | `-0.3%` | `-0.04 MB` |
+| `dragnet:plain` | `98.38` | `1,595.3 ms` (`[1,426.6, 1,837.2]`, `61.67 MiB/s`, `9.48 MB`) | `1,667.7 ms` (`[1,546.9, 1,803.5]`, `58.99 MiB/s`, `9.51 MB`) | **`-4.3%`** | `+0.03 MB` |
+| `dragnet:markdown` | `98.38` | `1,802.5 ms` (`[1,779.2, 1,830.2]`, `54.58 MiB/s`, `9.42 MB`) | **`1,698.5 ms`** (`[1,637.8, 1,740.4]`, **`57.92 MiB/s`**, `9.55 MB`) | **`+6.1%`** | `+0.13 MB` |
+| `dragnet:plain_comments` | `98.38` | `2,276.0 ms` (`[2,262.1, 2,694.7]`, `43.22 MiB/s`, `12.99 MB`) | `2,621.2 ms` (`[2,502.2, 2,708.0]`, `37.53 MiB/s`, `12.84 MB`) | **`-13.2%`** | `-0.15 MB` |
+| `blind68:plain` | `20.40` | `410.2 ms` (`[394.0, 451.8]`, `49.72 MiB/s`, `15.11 MB`) | **`401.7 ms`** (`[388.1, 490.8]`, **`50.77 MiB/s`**, `15.13 MB`) | **`+2.1%`** | `+0.02 MB` |
+| `blind68:markdown` | `20.40` | `454.9 ms` (`[425.4, 462.2]`, `44.84 MiB/s`, `15.21 MB`) | **`379.4 ms`** (`[368.1, 458.3]`, **`53.76 MiB/s`**, `15.02 MB`) | **`+19.9%`** | `-0.19 MB` |
+| `blind68:plain_comments` | `20.40` | `576.2 ms` (`[519.9, 602.2]`, `35.40 MiB/s`, `15.12 MB`) | **`465.1 ms`** (`[416.6, 478.0]`, **`43.85 MiB/s`**, `14.64 MB`) | **`+23.9%`** | `-0.48 MB` |
+
+**Transparent trade-off summary:** Throughput improves on `sh_181` (`+10.3%` plain / `+1.5%` markdown / `+23.8%` plain_comments), `blind68` (`+2.1%` plain / `+19.9%` markdown / `+23.9%` plain_comments), and `dragnet:markdown` (`+6.1%`), with `cetd700:plain` flat (`0.0%`). Regressions occur in `cetd700:markdown` (`-6.8%`), `cetd700:plain_comments` (`-0.3%`), `dragnet:plain` (`-4.3%`), and `dragnet:plain_comments` (`-13.2%`), partly reflecting host contention (`loadavg 31.87`) and the added comment-pruning and HTML5 table-scope safety work in `v0.6.0`. Peak RSS stays essentially flat or lower (`-0.48 MB` to `+0.13 MB` across all 12 rows).
+
+---
+
+## 5. Adversarial `16 MiB` Stress, Linear Prose Scaling & Deep-Nesting / NUL Safety
+
+### A. Adversarial `16 MiB` Peak RSS & Speed (`v0.5.0 → v0.6.0`, `mode=plain`, `N = 3` Interleaved, `taskset -c 0`)
+
+Packed `colspan`/`rowspan` storage in `SpanNode.other_tag_slot`, `SLOT_INLINE_BIT` for simple `<tr>`, single-text-leaf element fusion (`SPAN_INLINE_TEXT_BIT`), SIMD `std.simd.u8x32` `count_non_ws_and_punct`, lazy 64-slot `AttrMemoCache`, and slab-hoisted sweeps yield the following results across all 7 adversarial patterns:
+
+| Hostile Pattern | Exact Bytes | `v0.5.0` `ms` | `v0.6.0` `ms` | Speed Δ | `v0.5.0` RSS | `v0.6.0` RSS | RSS Δ |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `colspan_rows_16m` | `16,777,247` | `1,018.2 ms` | **`791.4 ms`** | **`+28.6%`** | `66.10 MB` | **`42.02 MB`** | **`-24.07 MB` (`-36.4%`)** |
+| `colspan_cells_16m` | `16,777,250` | `1,395.5 ms` | **`1,175.9 ms`** | **`+18.7%`** | `93.28 MB` | **`62.92 MB`** | **`-30.36 MB` (`-32.5%`)** |
+| `card_attr_16m` | `16,283,724` | `896.5 ms` | `1,026.1 ms` | **`-12.6%`** | `42.44 MB` | **`38.01 MB`** | **`-4.43 MB` (`-10.4%`)** |
+| `deep_nest_16m` | `5,500,046` | `89.5 ms` | `91.1 ms` | `-1.8%` | `12.80 MB` | **`12.75 MB`** | `-0.04 MB` (`-0.3%`) |
+| `attr_storm_16m` | `17,112,770` | `767.5 ms` | **`634.3 ms`** | **`+21.0%`** | `40.60 MB` | **`36.79 MB`** | **`-3.80 MB` (`-9.4%`)** |
+| `misnested_fmt_16m` | `16,777,233` | `478.0 ms` | **`467.8 ms`** | **`+2.2%`** | `41.92 MB` | `41.96 MB` | `+0.04 MB` (`+0.1%`) |
+| `misnested_txt_16m` | `16,777,214` | `331.3 ms` | **`270.1 ms`** | **`+22.7%`** | `34.28 MB` | `34.28 MB` | `0.00 MB` (`0.0%`) |
+
+*(Differences of `0.01 MB` in `v060 - v050` reflect rounding to 2 decimals of the underlying byte measurements.)*
+
+### B. Linear Prose Scaling (`1 → 4 → 16 → 32 MiB`, `v0.6.0`, `mode=plain`, `taskset -c 0`)
+
+| Input Target | Exact Bytes | Wall Time (`ms`) | Throughput (`MiB/s`) | Peak RSS (`MB`) | Stepwise Time / RSS Ratio |
+|---|---:|---:|---:|---:|---:|
+| `1 MiB` | `1,048,588` | `102.7` | `9.7` | `6.16` | — |
+| `4 MiB` | `4,194,314` | `297.1` | `13.5` | `14.05` | `2.89×` / `2.28×` *(vs `1 MiB`)* |
+| `16 MiB` | `16,777,218` | `871.7` | `18.4` | `50.42` | `2.93×` / `3.59×` *(vs `4 MiB`)* |
+| `32 MiB` | `33,554,376` | `1,482.1` | `21.6` | `97.02` | `1.70×` / `1.92×` *(vs `16 MiB`)* |
+
+Both runtime and Peak RSS scale linearly `O(N)` through `32 MiB` (`102.7 → 297.1 → 871.7 → 1,482.1 ms`, `6.16 → 14.05 → 50.42 → 97.02 MB`) with no super-linear blowup.
+
+### C. Deep Nesting & Embedded `\x00` NUL Safety
+
+Converting `emit_plain_text_node` and `emit_markdown_node` to bounded `O(1)`-stack iterative traversals and adding SIMD `next_nul` NUL-byte stripping with C0/DEL SNEU handling were verified on **`8,192`-level deep nesting with embedded `\x00` bytes**:
+
+| Mode | Crashes | NUL Leaks | Output Length |
+|---|---:|---:|---:|
+| `plain` | `0` | `0` | `15` |
+| `markdown` | `0` | `0` | `15` |
+
+---
+
+## 6. Fuzzing, Release-Gate Verification & Static Matcher Hygiene
+
+### A. 4-Mode Fuzzing (`20,000` Total Executions, `seed=20270102`, `blood 0.0.30`)
+
+- **Coverage:** `5,000` unique synthetic documents (`3,109,808 B` / `2.97 MiB` input per mode) × **4 modes** = **`20,000` total executions**, incorporating embedded NULs (`\x00`), malformed UTF-8, unclosed tables, and deep nesting.
+
+| Mode | Docs | Time (`sec`) | Crashes | `nul_leaks` | `nbsp_leaks` | `danger_leaks` | `bit_exact` | SHA-256 Prefix |
+|---|---:|---:|---:|---:|---:|---:|---|---|
+| `plain` | `5,000` | `0.27` | `0` | `0` | `0` | `0` | `true` | `8f4f4ba791833ea7` |
+| `plain_comments` | `5,000` | `0.29` | `0` | `0` | `0` | `0` | `true` | `bb21a10c84e5c05f` |
+| `markdown` | `5,000` | `0.31` | `0` | `0` | `0` | `0` | `true` | `44cace3560e8c2b6` |
+| `markdown_comments` | `5,000` | `0.32` | `0` | `0` | `0` | `0` | `true` | `e200990145bbd82a` |
+
+### B. Machine-Verified Release Gate & Security Posture
+
+- **Toolchain:** `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)`
+- **Tests:** **`135/135`** passed under `blood test --release` (`ok listed=0 picked=135 executed=135 passed=135 failed=0 skipped=0 refused=0`).
+- **Lint:** `ok: 0 lint findings`
+- **Static audit:** `caps: []` (`caps_empty: true`), `unsafe_hits: 0`, `extern_hits: 0`, `ffi_hits: 0`, zero external dependencies.
+- **CLI fail-closed exit code:** `2`
+- **Static matcher hygiene:** `v0.6.0` extends the pilot PHF table from `187 → 240` keys and introduces `ENT_PHF`, `WIN1252_LUT`, flat `PAT_POOL`/`FLAT_CMT_POOL`, and single-pass `HOT_ATTR_DAAC`/`BP_ATTR_DAAC`. As in `v0.5.0`, static matcher tables contain **zero publisher or benchmark domain URL rules**; they retain legacy CMS, platform, and third-party CMP/ad/comment-widget CSS class/id tokens disclosed in `v0.5.0` (e.g., MediaWiki, GitHub, WordPress, Blogger, MailOnline CMP/ad class token, OneTrust/Cookiebot/Didomi/Disqus/Coral/Outbrain/Taboola).
+
+### C. Disclosed Caveats & Scope Limitations
+
+- **Evaluator baseline shift:** To preserve strict apples-to-apples comparisons, `v0.5.0` and `v0.6.0` were both re-scored identically under `blood 0.0.30` and the same 4-shingle evaluator; absolute scores should not be mixed with numbers from earlier report revisions.
+- **Holdout status:** `blind68` was evaluated post-hoc against a `trafilatura 2.4.0` silver reference rather than human-annotated ground truth.
+- **Comment-pruning & accuracy trade-offs:** Default-mode `cleaneval` dips `-0.14 pt` (`0.9095 → 0.9081`, `4/5/729`; `markdown` `0.9104 → 0.9090`, `-0.14 pt`) due to 4 verified user-comment threads pruned by default plus 1 minor `-0.3 pt` sidebar diff (preserved in `+comments`, `0.9143` / `0.9152`); `dragnet` default `markdown` dips `-0.02 pt` (`0.8461 → 0.8459`, `99/38/1242`).
+- **Host load & timing trade-offs:** Interleaved `N = 9` single-core speed runs were collected under host loadavg `31.87`, contributing to IQR spread; regressions appear on `cetd700:markdown` (`-6.8%`), `cetd700:plain_comments` (`-0.3%`), `dragnet:plain` (`-4.3%`), `dragnet:plain_comments` (`-13.2%`), `card_attr_16m` (`-12.6%`), and `deep_nest_16m` (`-1.8%`).
+- **Carried-forward rival references:** Cross-language rival binary sizes (`dom_smoothie 0.14.0`, `rs-trafilatura 0.2.2`, `go-trafilatura v1.12.3`) are carried forward from `v0.3.0` and were not re-measured in `v0.6.0`.
+- **ARM64 not re-measured:** Unlike `v0.5.0`, `v0.6.0` numbers in this report cover x86_64 (`blood 0.0.30`) only.

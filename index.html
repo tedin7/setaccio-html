@@ -4,15 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>setaccio-html — Deterministic HTML Distillation in Pure Blood</title>
-  <meta name="description" content="setaccio-html v0.5.0 is a 664.6 KiB pure-Blood (caps: []) deterministic HTML-to-Markdown, plain-text, table, and metadata extractor with SpanDom arena, React Fizz SSR rescue, opt-in comments, and up to 105.9 MiB/s throughput.">
+  <meta name="description" content="setaccio-html v0.6.0 is a 687.2 KiB pure-Blood (caps: []) deterministic HTML-to-Markdown, plain-text, table, and metadata extractor with SIMD NUL safety, O(1)-stack emitters, HTML5 table-scope implicit close, single-text-leaf fusion, and 107.5 MiB/s plain / 101.5 MiB/s md on sh_181.">
   <meta property="og:type" content="website">
   <meta property="og:title" content="setaccio-html — Signal Sieve HTML Distillation">
-  <meta property="og:description" content="664.6 KiB native binary, up to 105.9 MiB/s, 0 crashes across 20k multi-size fuzz cases (300.9 MB), SpanDom fixed-slab arena, caps: [].">
+  <meta property="og:description" content="687.2 KiB native binary, 107.5 MiB/s plain / 101.5 MiB/s md on sh_181, 0 crashes, NUL, NBSP &amp; danger leaks across 20k 4-mode fuzz executions, caps: [].">
   <meta property="og:url" content="https://tedin7.github.io/setaccio-html/">
   <meta property="og:image" content="https://tedin7.github.io/setaccio-html/site/share.png">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="setaccio-html — Pure-Blood HTML-to-Markdown">
-  <meta name="twitter:description" content="664.6 KiB x86_64 · 105.9 MiB/s · caps: [] · 0 unsafe · SpanDom arena &amp; opt-in comments.">
+  <meta name="twitter:description" content="687.2 KiB x86_64 · 107.5 MiB/s plain / 101.5 MiB/s md · caps: [] · 0 unsafe · O(1)-stack &amp; NUL-safe.">
   <meta name="twitter:image" content="https://tedin7.github.io/setaccio-html/site/share.png">
   <link rel="canonical" href="https://tedin7.github.io/setaccio-html/">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23f8f7f4' stroke='%23b45309' stroke-width='2'/%3E%3Cpath d='M7 9h18l-6.5 8.5V23l-5-2.5v-3z' fill='%230f766e'/%3E%3C/svg%3E">
@@ -162,11 +162,11 @@
 <main id="top" class="wrap">
   <section class="hero">
     <div>
-      <div class="eyebrow">Pure Blood · v0.5.0 · blood 0.0.30 · caps: []</div>
+      <div class="eyebrow">Pure Blood · v0.6.0 · blood 0.0.30 · caps: []</div>
       <h1>Distill noisy HTML into crisp signal.</h1>
-      <p class="lead">100% deterministic HTML-to-Markdown, plain-text, table, and metadata extractor in a <strong>664.6 KiB</strong> binary. SpanDom fixed-slab arena, compact DAAC + 8-bit pilot PHF matchers, React 18/19 Fizz SSR rescue, opt-in comment threads — zero ML, zero unsafe, zero I/O.</p>
+      <p class="lead">100% deterministic HTML-to-Markdown, plain-text, table, and metadata extractor in a <strong>687.2 KiB</strong> binary. SIMD NUL safety, O(1)-stack emitters, HTML5 table-scope implicit close, single-text-leaf fusion, React 18/19 Fizz SSR rescue, and opt-in comment threads — zero ML, zero unsafe, zero I/O.</p>
       <div class="copy-bar">
-        <code id="install-cmd">blood pkg add github:tedin7/setaccio-html@v0.5.0 --name setaccio_html</code>
+        <code id="install-cmd">blood pkg add github:tedin7/setaccio-html@v0.6.0 --name setaccio_html</code>
         <button class="btn copper" data-copy="install-cmd">Copy</button>
       </div>
     </div>
@@ -182,10 +182,10 @@
   </section>
 
   <div class="kpis num">
-    <div class="kpi"><div class="v c">664.6 KiB</div><div class="l">Stripped x86_64 binary (662.5 KiB aarch64)</div></div>
-    <div class="kpi"><div class="v">105.9 MiB/s</div><div class="l"><code>sh_hold91</code> plain (+24.9%..+52.3% vs v0.4.0)</div></div>
-    <div class="kpi"><div class="v c">0 / 20k</div><div class="l">Crashes &amp; leaks across 300.9 MB 4-mode fuzzing</div></div>
-    <div class="kpi"><div class="v">0.9702</div><div class="l"><code>sh_hold91</code> F1 (<code>dragnet_content</code> 0.8973)</div></div>
+    <div class="kpi"><div class="v c">687.2 KiB</div><div class="l">Stripped x86_64 binary (703,688 B, blood 0.0.30)</div></div>
+    <div class="kpi"><div class="v">107.5 MiB/s</div><div class="l"><code>sh_181</code> plain (101.5 MiB/s md, +10.3% / +1.5% vs v0.5.0)</div></div>
+    <div class="kpi"><div class="v c">0 / 20k</div><div class="l">Crashes, NUL, NBSP &amp; danger leaks across 4-mode fuzzing</div></div>
+    <div class="kpi"><div class="v">0.9702</div><div class="l"><code>sh_hold91</code> F1 (<code>dragnet_content</code> 0.9213)</div></div>
   </div>
 
   <section id="previewer">
@@ -269,8 +269,8 @@
 
   const SAMPLES = {
     fizz: `<!doctype html><html><head><title>Streaming SSR Note</title><meta name="author" content="Ada Lovelace"><meta name="description" content="React 18/19 Fizz Suspense rescue demo"><script>window.__gtag=1;<\/script></head><body><nav>Home | Pricing | Login | Cookie banner</nav><template id="B:0"></template><div hidden id="S:0"><article><h1>React Fizz Suspense Rescue</h1><p>Modern streaming SSR hides body prose inside Suspense slots until hydration finishes.</p><p>setaccio-html rescues <strong>{p}S:{k}</strong> payloads deterministically while discarding orphaned templates.</p></article></div><iframe src="https://ads.example.net"></iframe><footer>Allowed HTML: &lt;b&gt; &lt;i&gt; · Copyright 2026</footer></body></html>`,
-    article: `<!doctype html><html><head><title>Alabaster Chronicle</title><meta name="author" content="Editorial Desk"><style>.ad{display:block}</style></head><body><header><nav>Politics · Tech · Sports · Subscribe</nav></header><main><article><h1>Zero-ML Extraction at 105.9 MiB/s</h1><p>SpanDom fixed-slab arenas eliminate neural weights, GC pauses, and quadratic backtracking on hostile markup while cutting 16 MiB Peak RSS up to 89%.</p><h2>Why Purity Matters</h2><p>With caps: [] declared in package.blood, callers never grant filesystem or network capabilities.</p><p>Read more in <a href="https://github.com/tedin7/setaccio-html">the repository</a>.</p></article></main><aside>Related posts: 10 ways to bake sourdough</aside><footer>Manage cookies · Privacy · Terms</footer></body></html>`,
-    table: `<!doctype html><html><head><title>Corpus Matrix</title></head><body><nav>Skip to content</nav><article><h1>Academic Corpus Summary (v0.5.0)</h1><p>Verified blood 0.0.30 F1 scores across static academic corpora (0 / 16,216 determinism diffs).</p><table><thead><tr><th>Corpus</th><th>Pages</th><th>v0.5.0 F1</th></tr></thead><tbody><tr><td>sh_hold91</td><td>91</td><td>0.9702</td></tr><tr><td>read115</td><td>115</td><td>0.9550</td></tr><tr><td>cleanportaleval</td><td>71</td><td>0.9447</td></tr><tr><td>cetd700</td><td>700</td><td>0.9175</td></tr><tr><td>dragnet_content</td><td>1379</td><td>0.8973</td></tr></tbody></table></article><script>console.log("tracker")<\/script></body></html>`
+    article: `<!doctype html><html><head><title>Alabaster Chronicle</title><meta name="author" content="Editorial Desk"><style>.ad{display:block}</style></head><body><header><nav>Politics · Tech · Sports · Subscribe</nav></header><main><article><h1>Zero-ML Extraction at 107.5 MiB/s</h1><p>Single-text-leaf fusion, packed table spans, and SIMD SNEU eliminate neural weights and GC pauses while cutting 16 MiB adversarial Peak RSS by up to 30.36 MB (colspan_cells) and 24.07 MB (colspan_rows) vs v0.5.0.</p><h2>Why Purity Matters</h2><p>With caps: [] declared in package.blood, callers never grant filesystem or network capabilities.</p><p>Read more in <a href="https://github.com/tedin7/setaccio-html">the repository</a>.</p></article></main><aside>Related posts: 10 ways to bake sourdough</aside><footer>Manage cookies · Privacy · Terms</footer></body></html>`,
+    table: `<!doctype html><html><head><title>Corpus Matrix</title></head><body><nav>Skip to content</nav><article><h1>Academic Corpus Summary (v0.6.0)</h1><p>Verified blood 0.0.30 micro-F1 scores across static corpora (40/40 corpus × mode pairs, 100% SHA-256 bit-exact determinism).</p><table><thead><tr><th>Corpus</th><th>Pages</th><th>v0.6.0 F1</th></tr></thead><tbody><tr><td>sh_hold91</td><td>91</td><td>0.9702</td></tr><tr><td>read115</td><td>115</td><td>0.9590</td></tr><tr><td>cpe71</td><td>71</td><td>0.9435</td></tr><tr><td>l3s621</td><td>621</td><td>0.9271</td></tr><tr><td>dragnet_content</td><td>1379</td><td>0.9213</td></tr><tr><td>cetd700</td><td>700</td><td>0.9172</td></tr></tbody></table></article><script>console.log("tracker")<\/script></body></html>`
   };
 
   const htmlIn = document.getElementById('html-in');

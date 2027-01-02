@@ -5,17 +5,17 @@
 ## Package
 
 - Repo: https://github.com/tedin7/setaccio-html
-- Package name: `setaccio_html` (`v0.5.0`)
+- Package name: `setaccio_html` (`v0.6.0`)
 - Capabilities: `caps: []` (zero filesystem, network, process, FFI, or `unsafe`)
 - Dependencies: none (Blood stdlib only, zero ML)
 - License: MIT
-- Toolchain: Blood `0.0.30` (`104/104` `--release` tests, `0` lint findings)
-- Stripped benchmark binary (`sh_runner.main`): `664.6 KiB` (`680,504 B`, x86_64 on `blood 0.0.30`) / `662.5 KiB` (`678,408 B`, aarch64 on `blood 0.0.28`)
+- Toolchain: Blood `0.0.30` (`135/135` `--release` tests, `0` lint findings)
+- Stripped benchmark binary (`sh_runner.main`): `687.2 KiB` (`703,688 B`, x86_64 on `blood 0.0.30`)
 
 ## Install
 
 ```sh
-blood pkg add github:tedin7/setaccio-html@v0.5.0 --name setaccio_html
+blood pkg add github:tedin7/setaccio-html@v0.6.0 --name setaccio_html
 ```
 
 ## Key API
@@ -25,13 +25,14 @@ blood pkg add github:tedin7/setaccio-html@v0.5.0 --name setaccio_html
 - `html_clean.blood`: `is_pruned_element(dom, node_idx)`, `select_main_content(dom)`
 - `html_extract.blood`: `extract_plain_text(raw_html)`, `extract_plain_text_with(raw_html, opts)`, `extract_plain_text_detailed(raw_html, opts)`, `extract_html(raw_html)`, `extract_html_with(raw_html, opts)`
 
-## Architecture & Verified `v0.5.0` Characteristics
+## Architecture & Verified `v0.6.0` Characteristics
 
-- SpanDom fixed-slab arena & 20B `SpanNode` (`-58.7%` to `-89.1%` 16 MiB Peak RSS vs `v0.4.0`; linear `O(N)` scaling verified to `32 MiB`).
-- Compact DAAC + 8-bit pilot PHF static matchers, Merkle card-schema recirculation sieve, 5-signal trailing author-bio discriminator, Q3 UTF-8 SNEU & media-discounted `T_eff` scoring, and opt-in `include_comments` mode.
-- Single-core x86_64 (`blood 0.0.30`, `taskset -c 0`, `N=7` interleaved): `+24.9%` to `+52.3%` faster plain (`sh_hold91 105.91 MiB/s`, `dragnet 55.86 MiB/s`, `cetd700 60.78 MiB/s`, `blind68 56.73 MiB/s`), `+44.4%` to `+61.6%` faster materialized Markdown (`sh_hold91 100.15 MiB/s`, `dragnet 52.44 MiB/s`). ARM64 userspace Linux (`live_20`, `blood 0.0.28`): `90.96 MiB/s` plain (`5.5 MB` RSS) / `79.08 MiB/s` Markdown (`5.9 MB` RSS).
-- Determinism & fuzzing: `0 / 16,216` diffs across 9 academic corpora + `blind68` × 4 modes; `20,000` disjoint multi-size (`1–256 KiB`, `300.93 MB`) template-combinatorial 4-mode fuzz cases (`0` crashes, `0` danger leaks, `0` NBSP leaks, `0 / 4,000` determinism diffs).
-- Known caveats: `md+cmt` (`include_comments: true` with Markdown) incurs `-13.4%` to `-33.9%` speed and up to `+36.8%` Peak RSS vs default Markdown; static tables include legacy CMS/ad-widget/platform CSS tokens (zero publisher/benchmark domain URL rules); `blind_modern_holdout` (`68` pages) is a post-hoc silver-reference evaluation (`trafilatura 2.4.0`), not human ground truth.
+- SpanDom fixed-slab arena with unattributed & attributed single-text-leaf fusion, packed `colspan`/`rowspan`, `O(1)` stack-iterative plain/Markdown emitters (verified to `8,192`-level nesting), SIMD NUL-byte stripping, HTML5 table-scope implicit close, bit-exact `std.simd.u8x32` SNEU, and lazy 64-slot L1d `AttrMemoCache`.
+- `16 MiB` adversarial Peak RSS vs `v0.5.0` (`N=3` interleaved, `~16 MiB` range `34.28–62.92 MB`): `colspan_cells_16m 93.28 → 62.92 MB` (`-32.5%`, `+18.7%` faster), `colspan_rows_16m 66.10 → 42.02 MB` (`-36.4%`, `+28.6%` faster), `card_attr_16m 42.44 → 38.01 MB` (`-10.4%`, `-12.6%` speed), `attr_storm_16m 40.60 → 36.79 MB` (`-9.4%`, `+21.0%` faster), `misnested_txt_16m 34.28 MB` (`+22.7%` faster), `misnested_fmt_16m 41.96 MB` (`+2.2%` faster), plus `5.25 MiB` `deep_nest_16m` (`12.75 MB`, `-0.04 MB` RSS, `-1.8%` speed); linear `O(N)` `plain` prose scaling verified `1 → 32 MiB`.
+- Accuracy (`v0.5.0 → v0.6.0`, same `blood 0.0.30` apples-to-apples micro-F1): `sh_hold91 0.9702`, `sh_obf91 0.9500`, `read115 0.9590` (`markdown 1/0/114`, `+cmt plain 2/1/112`, `+cmt md 4/2/109`), `cpe71 0.9435` (`+cmt 0.9139`, `+0.51 pt`), `l3s621 0.9271` (`+0.77 pt`), `dragnet_content 0.9213` (`+1.21 pt`), `dragnet +cmt 0.9131` (`+0.57 pt`; default `0.8438` plain / `0.8459` md), `cetd700 0.9172` (`+cmt 0.9388`, md `+cmt 0.9402`), `cleaneval +cmt 0.9143` (default `0.9081`, `4/5/729`), `gt2017 0.8753` (`+0.08 pt`), `blind68 0.9159` (`+0.34 pt`, `1/0/67`, `trafilatura 2.4.0` silver ref).
+- Single-core x86_64 (`blood 0.0.30`, `taskset -c 0`, `N=9` interleaved, host loadavg `31.87`): `sh_181 107.51 MiB/s` plain (`+10.3%`, overlapping IQRs) / `101.52 MiB/s` md (`+1.5%`) / `74.55 MiB/s` `+cmt` (`+23.8%`), `blind68 50.77 MiB/s` plain (`+2.1%`) / `53.76 MiB/s` md (`+19.9%`) / `43.85 MiB/s` `+cmt` (`+23.9%`), `cetd700 51.19 MiB/s` plain (`+0.0%`) / `40.98 MiB/s` md (`-6.8%`) / `38.33 MiB/s` `+cmt` (`-0.3%`), `dragnet 58.99 MiB/s` plain (`-4.3%`) / `57.92 MiB/s` md (`+6.1%`) / `37.53 MiB/s` `+cmt` (`-13.2%`).
+- Determinism & fuzzing: `40/40` corpus × mode 2-run bit-exact (`16,936` file-runs / `16,216` GT-evals per pass × 2); `20,000` 4-mode fuzz executions (`5,000` docs × `3.11 MB`/mode, seed `20270102`: `0` crashes, `0` NUL leaks, `0` NBSP leaks, `0` danger leaks, `100%` bit-exact).
+- Known caveats: Static tables include legacy CMS/CMP/ad-widget/platform CSS tokens (zero publisher/benchmark domain URL rules); `blind68` is evaluated post-hoc against a `trafilatura 2.4.0` silver reference; `dragnet` `plain_comments` (`-13.2%`) reflects comment-widget chrome stripping inside `F_COMMENT_BOX`, and `card_attr_16m` trades `-12.6%` speed for `-4.43 MB` RSS.
 
 ## Development
 

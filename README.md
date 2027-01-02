@@ -32,14 +32,14 @@
 
 **Fast, 100% deterministic HTML-to-Markdown, plain-text, table, and metadata extractor written in pure [Blood](https://github.com/anomalyco/blood).**
 
-Zero neural networks, zero ML weights, zero external dependencies, zero `unsafe`, zero FFI, and **`caps: []`**. Compiles to a **`664.6 KiB` (x86_64, `blood 0.0.30`)** / **`662.5 KiB` (aarch64, `blood 0.0.28`)** stripped native benchmark binary designed for AI agents, crawlers, search indexing, and RAG pipelines.
+Zero neural networks, zero ML weights, zero external dependencies, zero `unsafe`, zero FFI, and **`caps: []`**. Compiles to a **`687.2 KiB` (`703,688 B`, x86_64, `blood 0.0.30`)** stripped native benchmark binary designed for AI agents, crawlers, search indexing, and RAG pipelines.
 
 > **Independent project notice:** Not part of Blood (`anomalyco/blood`). Built and benchmarked with AI assistance.
 
 ## Install
 
 ```sh
-blood pkg add github:tedin7/setaccio-html@v0.5.0 --name setaccio_html
+blood pkg add github:tedin7/setaccio-html@v0.6.0 --name setaccio_html
 ```
 
 ## You need &nbsp;|&nbsp; You write
@@ -66,35 +66,46 @@ npx skills add tedin7/setaccio-html
 
 ---
 
-## Highlights (`v0.5.0`)
+## Highlights (`v0.6.0`)
 
-- **SpanDom Fixed-Slab Arena & 20B `SpanNode`:** Replaces heap-heavy per-node allocations with zero-copy slice spans, delivering **`+24.9%` to `+52.3%`** faster plain extraction and **`+44.4%` to `+61.6%`** faster materialized Markdown (`blood 0.0.30`, `taskset -c 0`, `N=7` interleaved), while slashing `16 MiB` adversarial Peak RSS by **`-58.7%` to `-89.1%`** (`34.2–67.1 MB`) with verified linear `O(N)` scaling to `32 MiB`.
-- **Compact DAAC + 8-Bit Pilot PHF & Structural Precision:** Static Double-Array Aho-Corasick + 8-bit pilot PHF matchers pair with a Merkle card-schema recirculation sieve, a 5-signal trailing author-bio discriminator, and Q3 UTF-8 SNEU + media-discounted `T_eff` scoring (`dragnet_content` `+2.13 pt` / macro `+3.20 pt`, `cetd700_na50c` `+2.46 pt`, `gt2017` `+1.80 pt`, `l3s621` `+1.54 pt`, `sh_obf91` `+0.89 pt`, `sh_hold91` `+0.75 pt`).
-- **Opt-In Comment Threads (`include_comments`):** New `ExtractOptions.include_comments`, `extract_options_with_comments()`, and `extract_options_for_markdown()` keep default article extraction clean while lifting comment-inclusive corpora (`dragnet` `0.8997` plain / `0.9018` md, `cetd700` `0.9368` / `0.9382`, `cleaneval` `0.9076` / `0.9086`).
-- **Bit-Exact Determinism & 4-Mode Fuzzing:** **`0 / 16,216`** determinism diffs across all 9 academic corpora + `blind68` × 4 modes on `blood 0.0.30` (`104/104` `--release` tests, `0` lint), plus **`20,000`** disjoint multi-size (`1–256 KiB`, `300.93 MB`) 4-mode fuzz cases with `0` crashes, `0` danger leaks, `0` NBSP leaks, and `0 / 4,000` determinism diffs.
+- **NUL Safety, `O(1)`-Stack Emitters & HTML5 Table-Scope Implicit Close:** Added SIMD `next_nul` NUL-byte stripping and C0/DEL SNEU handling, converted `emit_plain_text_node` and `emit_markdown_node` to bounded `O(1)`-stack iterative traversals (verified on `8,192`-level deep nesting with embedded `\x00` in both `plain` and `markdown`: `0` crashes, `0` NUL leaks, `15`-byte clean output), and implemented HTML5 table-scope implicit close for `<td>`/`<th>`/`<tr>`.
+- **Single-Text-Leaf Fusion, Packed Spans & SIMD SNEU:** Packed `colspan`/`rowspan` into `SpanNode.other_tag_slot`, added `SLOT_INLINE_BIT` for simple `<tr>`, fused single-text-leaf elements (`SPAN_INLINE_TEXT_BIT`), vectorized `count_non_ws_and_punct` with bit-exact `std.simd.u8x32`, and added a lazy 64-slot L1d `AttrMemoCache` plus slab-hoisted sweeps — cutting `16 MiB` adversarial Peak RSS by up to **`-30.36 MB`** (`colspan_cells_16m`) / **`-24.07 MB`** (`colspan_rows_16m`) and speeding up `colspan_rows_16m` **`+28.6%`**, `misnested_txt_16m` **`+22.7%`**, `attr_storm_16m` **`+21.0%`**, and `colspan_cells_16m` **`+18.7%`** vs `v0.5.0`, with linear `O(N)` prose scaling to `32 MiB`.
+- **Higher Extraction Accuracy (Apples-to-Apples vs `v0.5.0`):** JS comment-widget chrome stripping inside `F_COMMENT_BOX`, short-article vs sidebar/profile/author-bio dominance, atomic post-Pass-2b comment-section pruning with forum-safety proof, `<h1 class="comments">` pruning, short `hentry` photo-post protection, and corroborated flat-sibling comment-divider truncation lift `dragnet_content` **`+1.21 pt`** (`0.9092 → 0.9213`, macro `0.9005`), `l3s621` **`+0.77 pt`** (`0.9194 → 0.9271`), `dragnet +comments` **`+0.57 pt`** (`0.9074 → 0.9131`), `cpe71 +comments` **`+0.51 pt`** (`0.9088 → 0.9139`), `blind68` **`+0.34 pt`** (`0.9125 → 0.9159`), `cetd700 +comments` **`+0.13 pt`** (`0.9375 → 0.9388`), and `gt2017` **`+0.08 pt`** (`0.8745 → 0.8753`), with default **`plain`** `0/0` parity on `sh_hold91` (`plain_comments 4/0/87`), `sh_obf91`, `read115` (`markdown 1/0/114`, `plain_comments 2/1/112`, `markdown_comments 4/2/109`), and `cpe71`.
+- **Compact Static Tables, Determinism & 4-Mode Fuzzing:** Extended PHF `187 → 240` keys and added `ENT_PHF`, `WIN1252_LUT`, flat `PAT_POOL`/`FLAT_CMT_POOL`, and single-pass `HOT_ATTR_DAAC`/`BP_ATTR_DAAC`. Verified on `blood 0.0.30` (`#b47e811c`, store vintage `#0a10e4f8`) with **`135/135` `--release` tests**, **`0` lint findings**, **`40/40`** corpus × mode 2-run bit-exact determinism (`16,936` file-runs / `16,216` GT-evals per pass × 2, `100%` SHA-256 bit-exact), and **`20,000` 4-mode fuzz executions** (`5,000` docs × `3.11 MB` per mode, seed `20270102`, `0` crashes, `0` NUL leaks, `0` NBSP leaks, `0` danger leaks, `100%` bit-exact).
 
-## Benchmarks (`v0.4.0 → v0.5.0`)
+## Benchmarks (`v0.5.0 → v0.6.0`)
 
-Full methodology, paired `P`/`R`/`F1`/`p10`/`W/L/T` tables, and cross-language baselines live in [`bench/BENCHMARK.md`](bench/BENCHMARK.md). All `v0.5.0` accuracy and determinism numbers are verified on `blood 0.0.30` (`0 / 16,216` diffs across all 9 academic corpora + `blind68` × 4 modes).
+Full methodology, paired `P`/`R`/`F1`/`p10`/`W/L/T` tables, and cross-language baselines live in [`bench/BENCHMARK.md`](bench/BENCHMARK.md). All `v0.5.0 → v0.6.0` comparisons below use apples-to-apples micro-F1 on `blood 0.0.30` (`40/40` corpus × mode pairs; `16,936` file-runs / `16,216` GT-evals per pass × 2, `100%` SHA-256 bit-exact).
 
-| Corpus (`N`) | Plain `v0.4.0 → v0.5.0` F1 | Plain `Δ` (`W/L/T`) | Markdown `v0.5.0` F1 | `+comments` (`plain / md`) |
+| Corpus (`N`) | Plain `v0.5.0 → v0.6.0` F1 | Plain `Δ` (`W/L/T`) | Markdown `v0.6.0` F1 | `+comments` (`plain / md`) |
 |---|---:|---:|---:|---:|
-| `sh_hold91` (`91`) | `0.9627 → 0.9702` | **`+0.75 pt`** (`12/1/78`) | `0.9585` | `0.9584 / 0.9466` |
-| `sh_obf91` (`91`) | `0.9410 → 0.9499` | **`+0.89 pt`** (`24/3/64`) | `0.9356` | `0.9499 / 0.9356` |
-| `gt2017` (`180`) | `0.8505 → 0.8685` | **`+1.80 pt`** (`21/13/146`) | `0.8600` | `0.8569 / 0.8486` |
-| `l3s621` (`621`) | `0.9016 → 0.9170` | **`+1.54 pt`** (`184/53/384`) | `0.9182` | `0.9082 / 0.9092` |
-| `cetd700` (`700`) | `0.9115 → 0.9175` | **`+0.60 pt`** (`126/61/513`) | `0.9187` | **`0.9368 / 0.9382`** |
-| `cetd700_na50c` (`132`, non-ASCII) | `0.8919 → 0.9165` | **`+2.46 pt`** | — | — |
-| `read115` (`115`) | `0.9528 → 0.9550` | **`+0.22 pt`** (`7/7/101`) | `0.9634` | `0.9475 / 0.9545` |
-| `cleanportaleval` (`71`) | `0.9474 → 0.9447` | `-0.27 pt` (`4/5/62`) | `0.9481` | `0.9122 / 0.9156` |
-| `cleaneval` (`738`) | `0.9044 → 0.9037` | `-0.07 pt` (`237/117/384`) | `0.9047` | **`0.9076 / 0.9086`** |
-| `dragnet_content` (`1,379`, content-only GT) | `0.8760 → 0.8973` | **`+2.13 pt`** (`222/96/1061`, macro `+3.20 pt`) | `0.9000` | `0.8327 / 0.8353` |
-| `dragnet` (`1,379`, content+comments GT) | `0.8582 → 0.8404` | `-1.78 pt` (comments pruned by default) | `0.8433` | **`0.8997 / 0.9018`** |
+| `sh_hold91` (`91`) | `0.9702 → 0.9702` | `0.00 pt` (`0/0/91`) | `0.9587` | `0.9584 / 0.9469` |
+| `sh_obf91` (`91`) | `0.9500 → 0.9500` | `0.00 pt` (`0/0/91`) | `0.9358` | `0.9500 / 0.9358` |
+| `cpe71` (`71`) | `0.9435 → 0.9435` | `0.00 pt` (`0/0/71`) | `0.9471` | **`0.9139 / 0.9178`** (`+0.51 pt`) |
+| `read115` (`115`) | `0.9590 → 0.9590` | `0.00 pt` (`0/0/115`) | `0.9660` (`1/0/114`) | `0.9517 / 0.9571` (`2/1/112` / `4/2/109`) |
+| `cleaneval` (`738`) | `0.9095 → 0.9081` | `-0.14 pt` (`4/5/729`) | `0.9090` | **`0.9143 / 0.9152`** (`+0.03 / +0.04 pt`) |
+| `gt2017` (`180`) | `0.8745 → 0.8753` | **`+0.08 pt`** (`6/1/173`) | `0.8681` | `0.8675 / 0.8601` (`+0.23 / +0.20 pt`) |
+| `l3s621` (`621`) | `0.9194 → 0.9271` | **`+0.77 pt`** (`33/13/575`) | **`0.9282`** | `0.9162 / 0.9173` (`+0.60 / +0.61 pt`) |
+| `cetd700` (`700`) | `0.9172 → 0.9172` | `0.00 pt` (`3/0/697`) | `0.9184` | **`0.9388 / 0.9402`** (`+0.13 pt`) |
+| `dragnet_content` (`1,379`, content-only GT) | `0.9092 → 0.9213` | **`+1.21 pt`** (`114/15/1250`, macro `0.9005`, `emp 2 → 1`) | **`0.9235`** | `0.8435 / 0.8457` (`+0.74 / +0.72 pt`) |
+| `dragnet` (`1,379`, content+comments GT) | `0.8438 → 0.8438` | `0.00 pt` (`94/34/1251`, `emp 2 → 1`) | `0.8459` (`-0.02 pt`, `99/38/1242`) | **`0.9131 / 0.9148`** (`+0.57 / +0.55 pt`) |
+| `blind68` (`68`, silver ref) | `0.9125 → 0.9159` | **`+0.34 pt`** (`1/0/67`) | **`0.9088`** | `0.9079 / 0.9002` |
 
-- **Single-core x86_64 throughput (`blood 0.0.30`, `taskset -c 0`, `N=7` interleaved):** **`+24.9%` to `+52.3%`** faster plain (`sh_hold91` **`105.91 MiB/s`**, `cetd700` **`60.78 MiB/s`**, `blind68` **`56.73 MiB/s`**, `dragnet` **`55.86 MiB/s`**) and **`+44.4%` to `+61.6%`** faster materialized Markdown (`sh_hold91` **`100.15 MiB/s`**, `cetd700` **`60.30 MiB/s`**, `blind68` **`56.26 MiB/s`**, `dragnet` **`52.44 MiB/s`**).
-- **ARM64 userspace Linux (`live_20`, `N=5` interleaved, `blood 0.0.28`):** **`90.96 MiB/s`** plain (`+52.5%`, `5.5 MB` Peak RSS) / **`79.08 MiB/s`** Markdown (`+52.1%`, `5.9 MB` Peak RSS).
-- **16–32 MiB Peak RSS & linear `O(N)` scaling (`blood 0.0.30`):** 16 MiB Peak RSS slashed `-58.7%` to `-89.1%` (`deep_nest 34.5 MB`, `attr_storm 34.2 MB`, `misnested_fmt 34.2 MB`, `card_grid 43.0 MB`, `misnested_txt 47.8 MB`, `colspan_bomb 67.1 MB`); 32 MiB scaling verified linear (`colspan_bomb 16→32M = 1.91×`, `misnested_fmt 16→32M = 1.47×`).
-- **Stripped binary size (`sh_runner.main`):** **`664.6 KiB`** (`680,504 B`, x86_64 on `blood 0.0.30`) / **`662.5 KiB`** (`678,408 B`, aarch64 on `blood 0.0.28`).
+- **Single-core x86_64 throughput (`blood 0.0.30`, `taskset -c 0`, `N=9` interleaved, host loadavg `31.87`, IQR in `bench/BENCHMARK.md`):**
+  - `sh_181`: plain **`97.45 → 107.51 MiB/s`** (`+10.3%`, overlapping IQRs under host loadavg `31.87`; RSS `6.05 → 5.96 MB`), markdown **`100.00 → 101.52 MiB/s`** (`+1.5%`, RSS `6.14 → 6.22 MB`), `plain_comments` **`60.23 → 74.55 MiB/s`** (**`+23.8%`**, disjoint IQRs, RSS `6.14 → 6.13 MB`).
+  - `blind68`: plain **`49.72 → 50.77 MiB/s`** (**`+2.1%`**, RSS `15.11 → 15.13 MB`), markdown **`44.84 → 53.76 MiB/s`** (**`+19.9%`**, RSS `15.21 → 15.02 MB`), `plain_comments` **`35.40 → 43.85 MiB/s`** (**`+23.9%`**, RSS `15.12 → 14.64 MB`).
+  - `cetd700`: plain **`51.17 → 51.19 MiB/s`** (`+0.0%`, RSS `10.87 → 10.76 MB`), markdown **`43.98 → 40.98 MiB/s`** (`-6.8%`, RSS `11.09 → 11.05 MB`), `plain_comments` **`38.44 → 38.33 MiB/s`** (`-0.3%`, RSS `11.37 → 11.33 MB`).
+  - `dragnet`: plain **`61.67 → 58.99 MiB/s`** (`-4.3%`, RSS `9.48 → 9.51 MB`), markdown **`54.58 → 57.92 MiB/s`** (**`+6.1%`**, RSS `9.42 → 9.55 MB`), `plain_comments` **`43.22 → 37.53 MiB/s`** (`-13.2%`, RSS `12.99 → 12.84 MB`).
+- **All 7 `16 MiB` adversarial Peak RSS & speed (`blood 0.0.30`, `taskset -c 0`, `N=3` interleaved, `plain`, vs `v0.5.0`):**
+  - `colspan_cells_16m`: RSS `93.28 → 62.92 MB` (**`-30.36 MB / -32.5%`**), speed **`+18.7%`** (`1,395.5 → 1,175.9 ms`).
+  - `colspan_rows_16m`: RSS `66.10 → 42.02 MB` (**`-24.07 MB / -36.4%`**), speed **`+28.6%`** (`1,018.2 → 791.4 ms`).
+  - `card_attr_16m`: RSS `42.44 → 38.01 MB` (**`-4.43 MB / -10.4%`**), speed `-12.6%` (`896.5 → 1,026.1 ms`).
+  - `attr_storm_16m`: RSS `40.60 → 36.79 MB` (**`-3.80 MB / -9.4%`**), speed **`+21.0%`** (`767.5 → 634.3 ms`).
+  - `misnested_txt_16m`: RSS `34.28 → 34.28 MB` (`+0.00 MB`), speed **`+22.7%`** (`331.3 → 270.1 ms`).
+  - `misnested_fmt_16m`: RSS `41.92 → 41.96 MB` (`+0.04 MB`), speed **`+2.2%`** (`478.0 → 467.8 ms`).
+  - `deep_nest_16m` (`5.25 MiB` / `5,500,046 B`, 500k nested `<div>` pairs): RSS `12.80 → 12.75 MB` (`-0.04 MB`), speed `-1.8%` (`89.5 → 91.1 ms`).
+- **Linear `O(N)` prose scaling (`1 MiB` → `32 MiB`, `blood 0.0.30`, `taskset -c 0`, `plain`):** `102.7 → 297.1 → 871.7 → 1,482.1 ms` (`9.7 → 13.5 → 18.4 → 21.6 MiB/s`), Peak RSS `6.16 → 14.05 → 50.42 → 97.02 MB`.
+- **Stripped binary size (`sh_runner.main`, x86_64 on `blood 0.0.30`):** **`687.2 KiB`** (`703,688 B`, `+22.6 KiB` / `+23,184 B` vs `v0.5.0`'s `680,504 B`).
 
 ## Public API Reference
 
@@ -107,17 +118,20 @@ Full methodology, paired `P`/`R`/`F1`/`p10`/`W/L/T` tables, and cross-language b
 ## Capabilities, Memory & Operational Guardrails
 
 - **`caps: []`**, zero `unsafe`, zero FFI, zero third-party packages.
-- SpanDom keeps 16 MiB adversarial inputs to `34.2–67.1 MB` Peak RSS (`-58.7%` to `-89.1%` vs `v0.4.0`), but multi-tenant services should still set explicit `ExtractOptions { max_input_bytes, max_nodes, .. }`.
+- SpanDom keeps tested `~16 MiB` adversarial inputs to `34.28–62.92 MB` Peak RSS (`misnested_txt_16m`, `attr_storm_16m`, `card_attr_16m`, `misnested_fmt_16m`, `colspan_rows_16m`, `colspan_cells_16m`; plus `12.75 MB` on `5.25 MiB` `deep_nest_16m`), but multi-tenant services should still set explicit `ExtractOptions { max_input_bytes, max_nodes, .. }`.
 - `elapsed_us` stays `0` inside `extract_html` so callers never have to grant `.Clock`.
 
-## Known Limitations (`v0.5.0`)
+## Known Limitations (`v0.6.0`)
 
 - Static/SSR HTML input only (no JS execution); UTF-8 input expected.
-- Opt-in `md+cmt` (`include_comments: true` with Markdown) incurs **`-13.4%` to `-33.9%`** throughput overhead and up to **`+36.8%`** Peak RSS vs default Markdown; comment recovery relies primarily on unobfuscated DOM comment class/id tokens and can retain small comment-widget chrome shells on some publisher templates.
-- Static boilerplate/comment matcher tables contain legacy CMS, third-party CMP/ad/comment widget, and platform CSS tokens (e.g., MediaWiki, GitHub, WordPress, Blogger, MailOnline CMP/ad classes, OneTrust, Cookiebot, Disqus, Coral, Outbrain, Taboola); there are zero publisher/benchmark domain URL rules (only generic social/author-profile URL patterns).
-- Multi-size 4-mode fuzzing (`20,000` cases, `300.93 MB`) uses a structured template-combinatorial grammar over valid UTF-8 (omits the `4–8 KiB` band and checks 2-run determinism on `4,000/20,000` cases), rather than coverage-guided mutation over arbitrary raw bytes.
-- `blind_modern_holdout` (`68` pages, `20.40 MiB`) was frozen prior to `v0.5.0` extraction changes but evaluated post-hoc against a `trafilatura 2.4.0` silver reference (not human ground truth; plain macro-F1 `0.8690 → 0.8807`, 95% bootstrap CI `[-0.0039, +0.0336]`, spans zero).
-- Built and verified with Blood `0.0.30` (`104/104` `--release` tests passing, `0` lint findings).
+- **Binary size & single-core speed trade-offs vs `v0.5.0`:** Stripped x86_64 `sh_runner.main` grows by `+23,184 B` (`+22.6 KiB`) to **`687.2 KiB`** (`703,688 B`). In `N=9` interleaved single-core timing (`blood 0.0.30`, `taskset -c 0`, measured under host loadavg `31.87`), `sh_181` (`plain +10.3%`, `markdown +1.5%`, `plain_comments +23.8%`), `blind68` (`plain +2.1%`, `markdown +19.9%`, `plain_comments +23.9%`), and `dragnet` `markdown` (`+6.1%`) improve, `cetd700` `plain` holds flat (`+0.0%`), while `cetd700` `markdown` (`-6.8%`), `dragnet` `plain` (`-4.3%`), `cetd700` `plain_comments` (`-0.3%`), `dragnet` `plain_comments` (`-13.2%`, from per-node comment-widget chrome stripping inside `F_COMMENT_BOX`), `card_attr_16m` (`-12.6%` speed for `-4.43 MB` RSS), and `deep_nest_16m` (`-1.8%` speed, `-0.04 MB` RSS) show regressions.
+- **`cleaneval` default mode (`-0.14 pt`):** Default `plain` moves `0.9095 → 0.9081` (`4/5/729`; md `0.9104 → 0.9090`) because 4 verified user-comment threads are pruned in default mode (preserved when opting into `+comments`: `0.9143` plain / `0.9152` md) plus 1 minor `-0.3 pt` sidebar diff on a `30 KB` page.
+- **`dragnet` default `markdown` (`-0.02 pt`):** Default `plain` holds `0.8438 → 0.8438` (`94/34/1251`, `emp 2 → 1`), while `markdown` moves `0.8461 → 0.8459` (`-0.02 pt`, `99/38/1242`).
+- **`blind68` silver reference:** `blind68` (`68` pages, `20.40 MiB`) is a frozen modern-web holdout evaluated post-hoc against a `trafilatura 2.4.0` silver reference (not human ground truth).
+- **Static matcher tokens:** Boilerplate and comment matcher tables include static legacy CMS, third-party CMP/ad/comment widget, and platform CSS tokens (zero publisher or benchmark domain URL rules; only generic social/author-profile URL patterns).
+- Opt-in `include_comments` relies primarily on unobfuscated DOM comment class/id tokens.
+- Verified with **`20,000` 4-mode fuzz executions** (`5,000` docs × `3.11 MB` per mode, seed `20270102`, `plain`, `plain_comments`, `markdown`, `markdown_comments` with embedded NULs, malformed UTF-8, unclosed tables, and deep nesting: `0` crashes, `0` NUL leaks, `0` NBSP leaks, `0` danger leaks, `100%` bit-exact).
+- Built and verified with Blood `0.0.30` (`135/135` `--release` tests passing, `0` lint findings).
 
 ## Reproducing Verification & Benchmarks
 

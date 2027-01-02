@@ -576,8 +576,35 @@ priv const POOL_CREDIT_AGENCY_ST: u64 = 2537 // 7 patterns (70 B)
 priv const POOL_CREDIT_AGENCY_EN: u64 = 2607
 priv const POOL_GALLERY_FIG_ST: u64 = 2500 // 11 patterns (107 B)
 priv const POOL_GALLERY_FIG_EN: u64 = 2607
+// Wave 34A appended cold-matcher groups (existing 0..3783 offsets untouched)
+priv const POOL_AUTHOR_T2_ST: u64 = 3783 // 23 patterns (306 B)
+priv const POOL_AUTHOR_T2_EN: u64 = 4089
+priv const POOL_AUTHOR_T2_BIO_ST: u64 = 4089 // 4 patterns (54 B)
+priv const POOL_AUTHOR_T2_BIO_EN: u64 = 4143
+priv const POOL_PASS3_AUTHOR_WS_ST: u64 = 4143 // 4 patterns (52 B)
+priv const POOL_PASS3_AUTHOR_WS_EN: u64 = 4195
+priv const POOL_AUTHOR_T1_WS_ST: u64 = 4143 // 10 patterns (130 B, shares first 4)
+priv const POOL_AUTHOR_T1_WS_EN: u64 = 4273
+priv const POOL_PROFILE_HEADING_ST: u64 = 4273 // 16 patterns (235 B)
+priv const POOL_PROFILE_HEADING_EN: u64 = 4508
+priv const POOL_ALLOWED_HTML_OR_ST: u64 = 4508 // 4 patterns (65 B)
+priv const POOL_ALLOWED_HTML_OR_EN: u64 = 4573
+priv const POOL_ALLOWED_HTML_YMU_ST: u64 = 4573 // 1 pattern (18 B)
+priv const POOL_ALLOWED_HTML_YMU_EN: u64 = 4591
+priv const POOL_ALLOWED_HTML_HT_ST: u64 = 4591 // 2 patterns (10 B)
+priv const POOL_ALLOWED_HTML_HT_EN: u64 = 4601
+priv const POOL_ALLOWED_HTML_BQ_ST: u64 = 4601 // 1 pattern (12 B)
+priv const POOL_ALLOWED_HTML_BQ_EN: u64 = 4613
+priv const POOL_ALLOWED_HTML_CITE_ST: u64 = 4613 // 1 pattern (7 B)
+priv const POOL_ALLOWED_HTML_CITE_EN: u64 = 4620
+priv const POOL_ALLOWED_HTML_CODE_ST: u64 = 4620 // 1 pattern (7 B)
+priv const POOL_ALLOWED_HTML_CODE_EN: u64 = 4627
+priv const POOL_ART_BODY_CAMEL_ST: u64 = 4627 // 6 patterns (75 B)
+priv const POOL_ART_BODY_CAMEL_EN: u64 = 4702
+priv const POOL_CMT_FAST_PRE_ST: u64 = 4702 // 5 patterns (38 B)
+priv const POOL_CMT_FAST_PRE_EN: u64 = 4740
 
-priv const PAT_POOL: [u8; 3783] = [
+priv const PAT_POOL: [u8; 4740] = [
     8, 98, 108, 111, 103, 112, 111, 115, 116, 9, 98, 108, 111, 103, 32, 112,
     111, 115, 116, 11, 98, 108, 111, 103, 99, 111, 110, 116, 101, 110, 116, 12,
     98, 108, 111, 103, 32, 99, 111, 110, 116, 101, 110, 116, 12, 97, 114, 116,
@@ -814,7 +841,68 @@ priv const PAT_POOL: [u8; 3783] = [
     17, 98, 115, 107, 121, 46, 97, 112, 112, 47, 112, 114, 111, 102, 105, 108,
     101, 47, 13, 116, 104, 114, 101, 97, 100, 115, 46, 110, 101, 116, 47, 64,
     9, 109, 97, 115, 116, 111, 100, 111, 110, 46, 12, 115, 117, 98, 115, 116,
-    97, 99, 107, 46, 99, 111, 109
+    97, 99, 107, 46, 99, 111, 109,
+    // Wave 34A appended cold-matcher patterns (3783..4740)
+    10, 97, 117, 116, 104, 111, 114, 45, 98, 105, 111, 10, 97, 117, 116, 104,
+    111, 114, 95, 98, 105, 111, 9, 97, 117, 116, 104, 111, 114, 98, 105, 111,
+    10, 97, 117, 116, 104, 111, 114, 45, 98, 111, 120, 10, 97, 117, 116, 104,
+    111, 114, 95, 98, 111, 120, 9, 97, 117, 116, 104, 111, 114, 98, 111, 120,
+    11, 97, 117, 116, 104, 111, 114, 45, 99, 97, 114, 100, 11, 97, 117, 116,
+    104, 111, 114, 95, 99, 97, 114, 100, 10, 97, 117, 116, 104, 111, 114, 99,
+    97, 114, 100, 11, 97, 117, 116, 104, 111, 114, 45, 105, 110, 102, 111, 11,
+    97, 117, 116, 104, 111, 114, 95, 105, 110, 102, 111, 10, 97, 117, 116, 104,
+    111, 114, 105, 110, 102, 111, 14, 97, 117, 116, 104, 111, 114, 45, 112, 114,
+    111, 102, 105, 108, 101, 14, 97, 117, 116, 104, 111, 114, 95, 112, 114, 111,
+    102, 105, 108, 101, 13, 97, 117, 116, 104, 111, 114, 112, 114, 111, 102, 105,
+    108, 101, 18, 97, 117, 116, 104, 111, 114, 45, 100, 101, 115, 99, 114, 105,
+    112, 116, 105, 111, 110, 18, 97, 117, 116, 104, 111, 114, 95, 100, 101, 115,
+    99, 114, 105, 112, 116, 105, 111, 110, 14, 97, 117, 116, 104, 111, 114, 45,
+    100, 101, 116, 97, 105, 108, 115, 14, 97, 117, 116, 104, 111, 114, 95, 100,
+    101, 116, 97, 105, 108, 115, 12, 97, 98, 111, 117, 116, 45, 97, 117, 116,
+    104, 111, 114, 12, 97, 98, 111, 117, 116, 95, 97, 117, 116, 104, 111, 114,
+    16, 97, 98, 111, 117, 116, 45, 116, 104, 101, 45, 97, 117, 116, 104, 111,
+    114, 16, 97, 98, 111, 117, 116, 95, 116, 104, 101, 95, 97, 117, 116, 104,
+    111, 114, 10, 119, 114, 105, 116, 101, 114, 45, 98, 105, 111, 10, 119, 114,
+    105, 116, 101, 114, 95, 98, 105, 111, 15, 99, 111, 110, 116, 114, 105, 98,
+    117, 116, 111, 114, 45, 98, 105, 111, 15, 99, 111, 110, 116, 114, 105, 98,
+    117, 116, 111, 114, 95, 98, 105, 111, 11, 112, 111, 115, 116, 45, 97, 117,
+    116, 104, 111, 114, 11, 112, 111, 115, 116, 95, 97, 117, 116, 104, 111, 114,
+    14, 97, 114, 116, 105, 99, 108, 101, 45, 97, 117, 116, 104, 111, 114, 12,
+    101, 110, 116, 114, 121, 45, 97, 117, 116, 104, 111, 114, 14, 97, 114, 116,
+    105, 99, 108, 101, 95, 97, 117, 116, 104, 111, 114, 12, 101, 110, 116, 114,
+    121, 95, 97, 117, 116, 104, 111, 114, 11, 97, 117, 116, 104, 111, 114, 45,
+    109, 101, 116, 97, 11, 97, 117, 116, 104, 111, 114, 95, 109, 101, 116, 97,
+    13, 115, 105, 110, 103, 108, 101, 45, 97, 117, 116, 104, 111, 114, 11, 98,
+    108, 111, 103, 45, 97, 117, 116, 104, 111, 114, 16, 97, 98, 111, 117, 116,
+    32, 116, 104, 101, 32, 97, 117, 116, 104, 111, 114, 12, 97, 98, 111, 117,
+    116, 32, 97, 117, 116, 104, 111, 114, 10, 97, 117, 116, 104, 111, 114, 32,
+    98, 105, 111, 14, 97, 117, 116, 104, 111, 114, 32, 112, 114, 111, 102, 105,
+    108, 101, 16, 97, 98, 111, 117, 116, 32, 116, 104, 101, 32, 119, 114, 105,
+    116, 101, 114, 21, 97, 98, 111, 117, 116, 32, 116, 104, 101, 32, 99, 111,
+    110, 116, 114, 105, 98, 117, 116, 111, 114, 10, 109, 121, 32, 112, 114, 111,
+    102, 105, 108, 101, 10, 119, 114, 105, 116, 116, 101, 110, 32, 98, 121, 14,
+    115, 111, 98, 114, 101, 32, 101, 108, 32, 97, 117, 116, 111, 114, 15, 115,
+    111, 98, 114, 101, 32, 108, 97, 32, 97, 117, 116, 111, 114, 97, 9, 115,
+    111, 98, 114, 101, 32, 109, 195, 173, 11, 115, 117, 108, 108, 39, 97, 117,
+    116, 111, 114, 101, 15, 99, 104, 105, 32, 195, 168, 32, 108, 39, 97, 117,
+    116, 111, 114, 101, 15, 195, 188, 98, 101, 114, 32, 100, 101, 110, 32, 97,
+    117, 116, 111, 114, 10, 195, 188, 98, 101, 114, 32, 109, 105, 99, 104, 21,
+    195, 160, 32, 112, 114, 111, 112, 111, 115, 32, 100, 101, 32, 108, 39, 97,
+    117, 116, 101, 117, 114, 13, 97, 108, 108, 111, 119, 101, 100, 32, 104, 116,
+    109, 108, 58, 17, 97, 108, 108, 111, 119, 101, 100, 32, 104, 116, 109, 108,
+    32, 116, 97, 103, 115, 17, 104, 116, 109, 108, 32, 116, 97, 103, 115, 32,
+    97, 108, 108, 111, 119, 101, 100, 14, 60, 117, 108, 62, 32, 60, 111, 108,
+    62, 32, 60, 108, 105, 62, 17, 121, 111, 117, 32, 109, 97, 121, 32, 117,
+    115, 101, 32, 116, 104, 101, 115, 101, 4, 104, 116, 109, 108, 4, 116, 97,
+    103, 115, 11, 60, 98, 108, 111, 99, 107, 113, 117, 111, 116, 101, 6, 60,
+    99, 105, 116, 101, 62, 6, 60, 99, 111, 100, 101, 62, 9, 115, 116, 111,
+    114, 121, 98, 111, 100, 121, 11, 97, 114, 116, 105, 99, 108, 101, 116, 101,
+    120, 116, 11, 112, 111, 115, 116, 99, 111, 110, 116, 101, 110, 116, 12, 101,
+    110, 116, 114, 121, 99, 111, 110, 116, 101, 110, 116, 12, 115, 116, 111, 114,
+    121, 99, 111, 110, 116, 101, 110, 116, 14, 97, 114, 116, 105, 99, 108, 101,
+    99, 111, 110, 116, 101, 110, 116, 7, 99, 111, 109, 109, 101, 110, 116, 7,
+    67, 111, 109, 109, 101, 110, 116, 7, 67, 79, 77, 77, 69, 78, 84, 6,
+    100, 105, 115, 113, 117, 115, 6, 68, 105, 115, 113, 117, 115
 ]
 
 /// Zero-alloc normalized-attr CI substring scan across a packed `PAT_POOL[st..en]` slice.
@@ -1024,6 +1112,40 @@ priv fn bytes_pool_contains_domain_ci(bs: [u8], n: u64, st: u64, en: u64) -> boo
             }
         }
         p = base + m
+    }
+    false
+}
+
+/// Zero-alloc whitespace-delimited ASCII CI token scan across a packed `PAT_POOL[st..en]` slice.
+priv fn bytes_pool_has_ws_token_ci(bs: [u8], n: u64, st: u64, en: u64) -> bool {
+    let i: u64 = 0
+    while i < n {
+        while i < n && is_ascii_ws(bs[i]) {
+            i += 1
+        }
+        let ts: u64 = i
+        while i < n && !is_ascii_ws(bs[i]) {
+            i += 1
+        }
+        let tl: u64 = i - ts
+        if tl > 0 {
+            let b0: u8 = to_lower_ascii(bs[ts])
+            let p: u64 = st
+            while p < en {
+                let m: u64 = PAT_POOL[p].to_u64()
+                let base: u64 = p + 1
+                if tl == m && b0 == PAT_POOL[base] {
+                    let j: u64 = 1
+                    while j < m && to_lower_ascii(bs[ts + j]) == PAT_POOL[base + j] {
+                        j += 1
+                    }
+                    if j == m {
+                        return true
+                    }
+                }
+                p = base + m
+            }
+        }
     }
     false
 }
@@ -1338,9 +1460,9 @@ priv fn is_layout_block_tag(tid: u8, tf: u16) -> bool {
 }
 
 /// Class-agnostic detector for legacy HTML4/CSS-less layout `<table>` wrappers.
-/// Protects data tables with `role="table"|"grid"|"treegrid"`, `<thead>`, `<caption>`, or `>= 2` `<th>`.
-/// Returns `(is_layout, has_nested_table)`.
-priv fn is_structural_layout_table(
+/// Protects data tables with `role="table"|"grid"|"treegrid"`, `<thead>`, `<caption>` (when
+/// `check_prose_skew == true`), or `>= 2` `<th>`. Returns `(is_layout, has_nested_table)`.
+priv fn is_structural_layout_table_impl(
     raw: str,
     sdom: SpanDom,
     slot: [u32],
@@ -1348,6 +1470,7 @@ priv fn is_structural_layout_table(
     tbl_idx: u64,
     tbl_chars: u64,
     tbl_non_link: u32,
+    check_prose_skew: bool,
 ) -> (bool, bool) {
     let n: u64 = span_node_count(sdom)
     if tbl_idx >= n {
@@ -1428,7 +1551,7 @@ priv fn is_structural_layout_table(
         if ctid == TAG_THEAD {
             has_thead = true
         } else if ctid == TAG_CAPTION {
-            if cnd.parent.to_u64() == tbl_idx {
+            if check_prose_skew && cnd.parent.to_u64() == tbl_idx {
                 has_caption = true
             }
         } else if ctid == TAG_TH {
@@ -1444,7 +1567,7 @@ priv fn is_structural_layout_table(
                 if span_node_is_elem(rnd) && (span_node_tag_flags(rnd) & TF_RAW_SKIP) == 0u16 {
                     if span_node_tag_id(rnd) == TAG_TD || span_node_tag_id(rnd) == TAG_TH {
                         cols += 1
-                        if span_node_tag_id(rnd) == TAG_TD && rch < slot.len() {
+                        if check_prose_skew && span_node_tag_id(rnd) == TAG_TD && rch < slot.len() {
                             let td_st: NodeStats = elem_stat(sdom, slot, elem_stats, rch)
                             let td_nl: u32 = if td_st.total_chars > td_st.link_chars {
                                 td_st.total_chars - td_st.link_chars
@@ -1589,7 +1712,7 @@ priv fn is_structural_layout_table(
         }
     }
 
-    let prose_skew: bool = !has_thead && th_count < 2 && !has_caption
+    let prose_skew: bool = check_prose_skew && !has_thead && th_count < 2 && !has_caption
         && max_row_cols <= 4
         && max_td_nl >= 300u32
         && max_td_punct >= 3u32
@@ -1627,6 +1750,31 @@ priv fn is_structural_layout_table(
     }
     // 10. Default: preserve as DATA table
     (false, false)
+}
+
+priv fn is_structural_layout_table(
+    raw: str,
+    sdom: SpanDom,
+    slot: [u32],
+    elem_stats: [NodeStats],
+    tbl_idx: u64,
+    tbl_chars: u64,
+    tbl_non_link: u32,
+) -> (bool, bool) {
+    is_structural_layout_table_impl(raw, sdom, slot, elem_stats, tbl_idx, tbl_chars, tbl_non_link, true)
+}
+
+/// Shared basic layout-table detector for `html_extract.blood` (no prose-skew or caption check).
+priv fn is_structural_layout_table_basic(
+    raw: str,
+    sdom: SpanDom,
+    keep: [bool],
+    tbl_idx: u64,
+) -> bool {
+    let tbl_chars: u64 = count_node_non_ws_bounded(raw, sdom, keep, tbl_idx, 400, 0, false)
+    let empty_slot: Vec<u32> = []
+    let empty_stats: Vec<NodeStats> = []
+    is_structural_layout_table_impl(raw, sdom, empty_slot, empty_stats, tbl_idx, tbl_chars, 0u32, false).0
 }
 
 /// Allow Pass 3 descent into main candidates and through layout tables (`table`/`tbody`/`tr`/`td`).
@@ -2695,13 +2843,11 @@ priv fn node_has_explicit_comment_attr_fast(raw: str, sdom: SpanDom, nd: SpanNod
         if aid == ATTR_CLASS || aid == ATTR_ID || aid == ATTR_DATA_TESTID {
             let val: view str = span_attr_val_view(raw, sdom, a)
             let vn: u64 = val.len()
-            if vn >= 6
-                && (val.contains("comment") || val.contains("Comment")
-                    || val.contains("COMMENT") || val.contains("disqus")
-                    || val.contains("Disqus"))
-            {
+            if vn >= 6 {
                 let bs: [u8] = val
-                if bytes_explicit_comment_match(bs, vn, allow_singular) {
+                if bytes_pool_contains_exact(bs, vn, POOL_CMT_FAST_PRE_ST, POOL_CMT_FAST_PRE_EN)
+                    && bytes_explicit_comment_match(bs, vn, allow_singular)
+                {
                     return true
                 }
             }
@@ -2755,14 +2901,67 @@ priv fn node_sidebar_or_widget_kind(raw: str, sdom: SpanDom, nd: SpanNode) -> u8
     if !span_node_is_elem(nd) || nd.attr_len == 0u8 {
         return 0u8
     }
+    let na: u64 = span_attr_count(sdom)
+    let a_st: u64 = nd.attr_or_tmeta.to_u64()
+    if nd.attr_len == 1u8 {
+        if a_st >= na {
+            return 0u8
+        }
+        let a: SpanAttr = span_attr(sdom, a_st)
+        let aid: u8 = span_attr_id(a)
+        if aid != ATTR_CLASS && aid != ATTR_ID && aid != ATTR_ARIA_LABEL && aid != ATTR_DATA_TESTID {
+            return 0u8
+        }
+        let val: view str = span_attr_val_view(raw, sdom, a)
+        let vn: u64 = val.len()
+        if vn < 6 {
+            return 0u8
+        }
+        let bs: [u8] = val
+        if vn >= 11 && bytes_contains_ci_raw(bs, vn, "widget") {
+            let has_widget: bool = false
+            let has_profile: bool = false
+            let has_text: bool = false
+            let li: u64 = 0
+            while li < vn {
+                while li < vn && is_attr_delim(bs[li]) {
+                    li += 1
+                }
+                let st: u64 = li
+                while li < vn && !is_attr_delim(bs[li]) {
+                    li += 1
+                }
+                let tl: u64 = li - st
+                if tl >= 4 && tl <= 10 {
+                    let fl: u32 = phf_lookup_ci(bs, st, li)
+                    if (fl & PHF_TOK_WIDGET) != 0u32 {
+                        has_widget = true
+                    } else if (fl & PHF_TOK_PROFILE) != 0u32 {
+                        has_profile = true
+                    } else if (fl & PHF_TOK_TEXT_WIDGET) != 0u32 {
+                        has_text = true
+                    }
+                }
+            }
+            if has_widget && has_profile {
+                return 2u8
+            }
+            if has_widget && has_text {
+                return 1u8
+            }
+        }
+        if vn >= 7 && bytes_has_sidebar_token(bs, vn) {
+            return 1u8
+        }
+        return 0u8
+    }
     let has_sidebar: bool = false
     let has_widget: bool = false
     let has_profile: bool = false
     let has_text: bool = false
-    let a_st: u64 = nd.attr_or_tmeta.to_u64()
     let a_en: u64 = a_st + nd.attr_len.to_u64()
     let ai: u64 = a_st
-    while ai < a_en && ai < span_attr_count(sdom) {
+    while ai < a_en && ai < na {
         let a: SpanAttr = span_attr(sdom, ai)
         let aid: u8 = span_attr_id(a)
         if aid == ATTR_CLASS || aid == ATTR_ID || aid == ATTR_ARIA_LABEL || aid == ATTR_DATA_TESTID {
@@ -2770,31 +2969,36 @@ priv fn node_sidebar_or_widget_kind(raw: str, sdom: SpanDom, nd: SpanNode) -> u8
             let vn: u64 = val.len()
             if vn >= 6 {
                 let bs: [u8] = val
-                if bytes_has_sidebar_token(bs, vn) {
+                if !has_sidebar && vn >= 7 && bytes_has_sidebar_token(bs, vn) {
                     has_sidebar = true
                 }
-                let li: u64 = 0
-                while li < vn {
-                    while li < vn && is_attr_delim(bs[li]) {
-                        li += 1
-                    }
-                    let st: u64 = li
-                    while li < vn && !is_attr_delim(bs[li]) {
-                        li += 1
-                    }
-                    let tl: u64 = li - st
-                    if tl >= 4 && tl <= 10 {
-                        let fl: u32 = phf_lookup_ci(bs, st, li)
-                        if (fl & PHF_TOK_WIDGET) != 0u32 {
-                            has_widget = true
-                        } else if (fl & PHF_TOK_PROFILE) != 0u32 {
-                            has_profile = true
-                        } else if (fl & PHF_TOK_TEXT_WIDGET) != 0u32 {
-                            has_text = true
+                if (!has_widget && bytes_contains_ci_raw(bs, vn, "widget"))
+                    || (!has_profile && vn >= 7 && bytes_contains_ci_raw(bs, vn, "profile"))
+                    || (!has_text && bytes_contains_ci_raw(bs, vn, "text"))
+                {
+                    let li: u64 = 0
+                    while li < vn {
+                        while li < vn && is_attr_delim(bs[li]) {
+                            li += 1
+                        }
+                        let st: u64 = li
+                        while li < vn && !is_attr_delim(bs[li]) {
+                            li += 1
+                        }
+                        let tl: u64 = li - st
+                        if tl >= 4 && tl <= 10 {
+                            let fl: u32 = phf_lookup_ci(bs, st, li)
+                            if (fl & PHF_TOK_WIDGET) != 0u32 {
+                                has_widget = true
+                            } else if (fl & PHF_TOK_PROFILE) != 0u32 {
+                                has_profile = true
+                            } else if (fl & PHF_TOK_TEXT_WIDGET) != 0u32 {
+                                has_text = true
+                            }
                         }
                     }
                 }
-            } else if vn >= 4 && short_attr_has_tok4_ci(val, "text") {
+            } else if vn >= 4 && !has_text && short_attr_has_tok4_ci(val, "text") {
                 has_text = true
             }
         }
@@ -2894,58 +3098,13 @@ priv fn bytes_is_profile_or_bio_heading(bs: [u8]) -> bool {
     if blen < 8 {
         return false
     }
-    let b0: u8 = bs[0]
-    if b0 == 'a' {
-        if (bytes_starts_with_exact(bs, blen, "about me") && (blen == 8 || !is_ascii_alpha(bs[8])))
-            || bytes_starts_with_exact(bs, blen, "about the author")
-            || bytes_starts_with_exact(bs, blen, "about author")
-            || bytes_starts_with_exact(bs, blen, "author bio")
-            || bytes_starts_with_exact(bs, blen, "author profile")
-            || bytes_starts_with_exact(bs, blen, "about the writer")
-            || bytes_starts_with_exact(bs, blen, "about the contributor")
-        {
-            return true
-        }
-    } else if b0 == 'm' {
-        if bytes_starts_with_exact(bs, blen, "my profile") {
-            return true
-        }
-    } else if b0 == 'w' {
-        if bytes_starts_with_exact(bs, blen, "written by") {
-            return true
-        }
-    } else if b0 == 's' {
-        if bytes_starts_with_exact(bs, blen, "sobre el autor")
-            || bytes_starts_with_exact(bs, blen, "sobre la autora")
-            || (blen >= 9 && bytes_starts_with_exact(bs, blen, "sobre m") && bs[7] == 0xC3u8 && bs[8] == 0xADu8)
-            || bytes_starts_with_exact(bs, blen, "sull'autore")
-        {
-            return true
-        }
-    } else if b0 == 'c' {
-        if blen >= 15
-            && bytes_starts_with_exact(bs, blen, "chi ")
-            && bs[4] == 0xC3u8
-            && bs[5] == 0xA8u8
-            && bytes_starts_with_ci_range(bs, 6, blen, " l'autore")
-        {
-            return true
-        }
-    } else if b0 == 0xC3u8 && blen >= 10 {
-        let b1: u8 = bs[1]
-        if b1 == 0xBCu8 {
-            if (blen >= 15 && bytes_starts_with_ci_range(bs, 2, blen, "ber den autor"))
-                || bytes_starts_with_ci_range(bs, 2, blen, "ber mich")
-            {
-                return true
-            }
-        } else if b1 == 0xA0u8 && blen >= 21 {
-            if bytes_starts_with_ci_range(bs, 2, blen, " propos de l'auteur") {
-                return true
-            }
-        }
+    if bs[0] == 'a'
+        && bytes_starts_with_exact(bs, blen, "about me")
+        && (blen == 8 || !is_ascii_alpha(bs[8]))
+    {
+        return true
     }
-    false
+    bytes_pool_starts_with_exact(bs, blen, POOL_PROFILE_HEADING_ST, POOL_PROFILE_HEADING_EN)
 }
 
 /// Returns `2u8` for unambiguous author-bio containers, `1u8` for soft author/profile
@@ -2970,58 +3129,19 @@ priv fn node_author_or_profile_attr_tier(raw: str, sdom: SpanDom, nd: SpanNode) 
                 let has_profile: bool = bytes_contains_ci_raw(bs, vn, "profile")
                 let has_bio: bool = (has_author || vn >= 10) && bytes_contains_ci_raw(bs, vn, "bio")
                 if has_author || has_profile || has_bio {
-                    if has_author && vn >= 9 {
-                        if (has_bio && (bytes_contains_ci_raw(bs, vn, "author-bio")
-                                || bytes_contains_ci_raw(bs, vn, "author_bio")
-                                || bytes_contains_ci_raw(bs, vn, "authorbio")))
-                            || bytes_contains_ci_raw(bs, vn, "author-box")
-                            || bytes_contains_ci_raw(bs, vn, "author_box")
-                            || bytes_contains_ci_raw(bs, vn, "authorbox")
-                            || bytes_contains_ci_raw(bs, vn, "author-card")
-                            || bytes_contains_ci_raw(bs, vn, "author_card")
-                            || bytes_contains_ci_raw(bs, vn, "authorcard")
-                            || bytes_contains_ci_raw(bs, vn, "author-info")
-                            || bytes_contains_ci_raw(bs, vn, "author_info")
-                            || bytes_contains_ci_raw(bs, vn, "authorinfo")
-                            || (has_profile && (bytes_contains_ci_raw(bs, vn, "author-profile")
-                                || bytes_contains_ci_raw(bs, vn, "author_profile")
-                                || bytes_contains_ci_raw(bs, vn, "authorprofile")))
-                            || bytes_contains_ci_raw(bs, vn, "author-description")
-                            || bytes_contains_ci_raw(bs, vn, "author_description")
-                            || bytes_contains_ci_raw(bs, vn, "author-details")
-                            || bytes_contains_ci_raw(bs, vn, "author_details")
-                            || bytes_contains_ci_raw(bs, vn, "about-author")
-                            || bytes_contains_ci_raw(bs, vn, "about_author")
-                            || bytes_contains_ci_raw(bs, vn, "about-the-author")
-                            || bytes_contains_ci_raw(bs, vn, "about_the_author")
-                        {
-                            return 2u8
-                        }
+                    if has_author && bytes_pool_contains_ci_raw(bs, vn, POOL_AUTHOR_T2_ST, POOL_AUTHOR_T2_EN) {
+                        return 2u8
                     }
-                    if has_bio && vn >= 10 {
-                        if bytes_contains_ci_raw(bs, vn, "writer-bio")
-                            || bytes_contains_ci_raw(bs, vn, "writer_bio")
-                            || bytes_contains_ci_raw(bs, vn, "contributor-bio")
-                            || bytes_contains_ci_raw(bs, vn, "contributor_bio")
-                        {
-                            return 2u8
-                        }
+                    if has_bio && vn >= 10
+                        && bytes_pool_contains_ci_raw(bs, vn, POOL_AUTHOR_T2_BIO_ST, POOL_AUTHOR_T2_BIO_EN)
+                    {
+                        return 2u8
                     }
                     if best < 1u8 {
-                        if has_author && vn >= 11 {
-                            if attr_has_ws_token_ci(val, "post-author")
-                                || attr_has_ws_token_ci(val, "post_author")
-                                || attr_has_ws_token_ci(val, "article-author")
-                                || attr_has_ws_token_ci(val, "article_author")
-                                || attr_has_ws_token_ci(val, "entry-author")
-                                || attr_has_ws_token_ci(val, "entry_author")
-                                || attr_has_ws_token_ci(val, "author-meta")
-                                || attr_has_ws_token_ci(val, "author_meta")
-                                || attr_has_ws_token_ci(val, "single-author")
-                                || attr_has_ws_token_ci(val, "blog-author")
-                            {
-                                best = 1u8
-                            }
+                        if has_author && vn >= 11
+                            && bytes_pool_has_ws_token_ci(bs, vn, POOL_AUTHOR_T1_WS_ST, POOL_AUTHOR_T1_WS_EN)
+                        {
+                            best = 1u8
                         }
                         if best < 1u8 && has_profile {
                             let has_prof_tok: bool = false
@@ -3425,14 +3545,10 @@ priv fn is_pass3_chrome_container(raw: str, sdom: SpanDom, nd: SpanNode, f: u16)
                 if vn >= 8 && bytes_pool_contains_norm_ci(bs, vn, POOL_PASS3_CHROME_ST, POOL_PASS3_CHROME_EN) {
                     is_chrome = true
                 }
-                if !is_chrome && vn >= 11 && bytes_contains_ci_raw(bs, vn, "author") {
-                    if attr_has_ws_token_ci(val, "post-author")
-                        || attr_has_ws_token_ci(val, "post_author")
-                        || attr_has_ws_token_ci(val, "article-author")
-                        || attr_has_ws_token_ci(val, "entry-author")
-                    {
-                        is_chrome = true
-                    }
+                if !is_chrome && vn >= 11 && bytes_contains_ci_raw(bs, vn, "author")
+                    && bytes_pool_has_ws_token_ci(bs, vn, POOL_PASS3_AUTHOR_WS_ST, POOL_PASS3_AUTHOR_WS_EN)
+                {
+                    is_chrome = true
                 }
                 if !is_chrome && vn >= 17 && bytes_contains_ci_raw(bs, vn, "profile-datablock") {
                     is_chrome = true
@@ -4195,20 +4311,115 @@ priv fn node_is_comment_body_attr(raw: str, sdom: SpanDom, nd: SpanNode) -> bool
     false
 }
 
-/// Zero-alloc word-bounded exact lowercase match at `bs[pos..]` assuming `bs[pos] == pat.byte(0)`.
-priv fn bytes_match_word_at(bs: [u8], pos: u64, n: u64, pat: str) -> bool {
-    let plen: u64 = pat.len()
-    if pos + plen > n {
-        return false
-    }
-    if pos > 0 && is_ascii_alpha(bs[pos - 1]) {
-        return false
-    }
-    if pos + plen < n && is_ascii_alpha(bs[pos + plen]) {
-        return false
-    }
-    bytes_match_at(bs, pos, n, pat)
-}
+// Wave 34A: Bucketed packed cue table for `classify_comment_widget_chrome_norm`
+// Record layout: [flags: u8, cue_bit: u8 (255 = none), len: u8, ascii_lower_bytes...]
+priv const CW_F_T1_ACTION: u8 = 1u8
+priv const CW_F_T2: u8 = 2u8
+priv const CW_F_LEGEND: u8 = 4u8
+priv const CW_F_LOAD_I0: u8 = 8u8
+priv const CW_F_T1_NO_CMT: u8 = 16u8
+priv const CW_F_SORT_BY: u8 = 32u8
+priv const CW_F_SORT_KEY: u8 = 64u8
+priv const CW_F_WORD: u8 = 128u8
+
+priv const CMT_WIDGET_OFF: [u16; 27] = [
+    0, 79, 180, 547, 575, 616, 685, 685, 685, 685, 731, 731, 871, 989,
+    1016, 1025, 1271, 1271, 1323, 1431, 1437, 1437, 1437, 1455, 1455, 1455, 1455
+]
+
+priv const CMT_WIDGET_POOL: [u8; 1455] = [
+    4, 7, 12, 97, 98, 111, 117, 116, 32, 98, 97, 100, 103, 101, 115, 1,
+    1, 16, 97, 100, 100, 32, 121, 111, 117, 114, 32, 99, 111, 109, 109, 101,
+    110, 116, 1, 1, 13, 97, 100, 100, 32, 97, 32, 99, 111, 109, 109, 101,
+    110, 116, 2, 15, 26, 97, 108, 108, 32, 99, 111, 109, 109, 101, 110, 116,
+    115, 32, 97, 114, 101, 32, 109, 111, 100, 101, 114, 97, 116, 101, 100, 1,
+    1, 31, 98, 101, 32, 116, 104, 101, 32, 102, 105, 114, 115, 116, 32, 116,
+    111, 32, 108, 101, 97, 118, 101, 32, 97, 32, 99, 111, 109, 109, 101, 110,
+    116, 1, 1, 23, 98, 101, 32, 116, 104, 101, 32, 102, 105, 114, 115, 116,
+    32, 116, 111, 32, 99, 111, 109, 109, 101, 110, 116, 2, 14, 31, 98, 121,
+    32, 112, 111, 115, 116, 105, 110, 103, 32, 97, 32, 99, 111, 109, 109, 101,
+    110, 116, 44, 32, 121, 111, 117, 32, 97, 103, 114, 101, 101, 192, 255, 4,
+    98, 101, 115, 116, 4, 7, 14, 99, 111, 109, 109, 101, 110, 116, 32, 98,
+    97, 100, 103, 101, 115, 4, 8, 17, 99, 111, 109, 109, 101, 110, 116, 105,
+    110, 103, 32, 112, 111, 108, 105, 99, 121, 4, 8, 18, 99, 111, 109, 109,
+    101, 110, 116, 32, 103, 117, 105, 100, 101, 108, 105, 110, 101, 115, 4, 8,
+    20, 99, 111, 109, 109, 117, 110, 105, 116, 121, 32, 103, 117, 105, 100, 101,
+    108, 105, 110, 101, 115, 3, 4, 28, 99, 111, 109, 109, 101, 110, 116, 115,
+    32, 97, 114, 101, 32, 99, 108, 111, 115, 101, 100, 32, 102, 111, 114, 32,
+    116, 104, 105, 115, 1, 4, 19, 99, 111, 109, 109, 101, 110, 116, 115, 32,
+    97, 114, 101, 32, 99, 108, 111, 115, 101, 100, 1, 4, 20, 99, 111, 109,
+    109, 101, 110, 116, 105, 110, 103, 32, 105, 115, 32, 99, 108, 111, 115, 101,
+    100, 1, 4, 28, 99, 111, 109, 109, 101, 110, 116, 105, 110, 103, 32, 104,
+    97, 115, 32, 98, 101, 101, 110, 32, 100, 105, 115, 97, 98, 108, 101, 100,
+    2, 4, 25, 99, 111, 109, 109, 101, 110, 116, 115, 32, 104, 97, 118, 101,
+    32, 98, 101, 101, 110, 32, 99, 108, 111, 115, 101, 100, 2, 9, 25, 99,
+    111, 109, 109, 101, 110, 116, 115, 32, 111, 117, 114, 32, 101, 100, 105, 116,
+    111, 114, 115, 32, 102, 105, 110, 100, 2, 11, 35, 99, 111, 109, 109, 101,
+    110, 116, 115, 32, 98, 121, 32, 117, 115, 101, 114, 115, 32, 119, 105, 116,
+    104, 32, 116, 104, 101, 115, 101, 32, 98, 97, 100, 103, 101, 115, 2, 13,
+    26, 99, 111, 109, 109, 101, 110, 116, 115, 32, 112, 111, 119, 101, 114, 101,
+    100, 32, 98, 121, 32, 100, 105, 115, 113, 117, 115, 2, 15, 22, 99, 111,
+    109, 109, 101, 110, 116, 115, 32, 97, 114, 101, 32, 109, 111, 100, 101, 114,
+    97, 116, 101, 100, 2, 3, 28, 99, 114, 101, 97, 116, 101, 32, 97, 110,
+    32, 97, 99, 99, 111, 117, 110, 116, 32, 116, 111, 32, 99, 111, 109, 109,
+    101, 110, 116, 2, 10, 25, 100, 105, 115, 112, 108, 97, 121, 101, 100, 32,
+    105, 110, 32, 116, 111, 112, 32, 99, 111, 109, 109, 101, 110, 116, 115, 2,
+    12, 38, 101, 110, 97, 98, 108, 101, 32, 106, 97, 118, 97, 115, 99, 114,
+    105, 112, 116, 32, 116, 111, 32, 118, 105, 101, 119, 32, 116, 104, 101, 32,
+    99, 111, 109, 109, 101, 110, 116, 115, 2, 8, 32, 102, 111, 108, 108, 111,
+    119, 32, 111, 117, 114, 32, 99, 111, 109, 109, 101, 110, 116, 105, 110, 103,
+    32, 103, 117, 105, 100, 101, 108, 105, 110, 101, 115, 2, 8, 31, 102, 111,
+    108, 108, 111, 119, 32, 111, 117, 114, 32, 99, 111, 109, 109, 117, 110, 105,
+    116, 121, 32, 103, 117, 105, 100, 101, 108, 105, 110, 101, 115, 1, 2, 21,
+    106, 111, 105, 110, 32, 116, 104, 101, 32, 99, 111, 110, 118, 101, 114, 115,
+    97, 116, 105, 111, 110, 1, 2, 19, 106, 111, 105, 110, 32, 116, 104, 101,
+    32, 100, 105, 115, 99, 117, 115, 115, 105, 111, 110, 1, 1, 15, 108, 101,
+    97, 118, 101, 32, 97, 32, 99, 111, 109, 109, 101, 110, 116, 1, 3, 17,
+    108, 111, 103, 32, 105, 110, 32, 116, 111, 32, 99, 111, 109, 109, 101, 110,
+    116, 1, 3, 16, 108, 111, 103, 105, 110, 32, 116, 111, 32, 99, 111, 109,
+    109, 101, 110, 116, 1, 3, 14, 108, 111, 103, 32, 105, 110, 32, 116, 111,
+    32, 112, 111, 115, 116, 1, 3, 15, 108, 111, 103, 32, 105, 110, 32, 116,
+    111, 32, 114, 101, 112, 108, 121, 8, 0, 16, 108, 111, 97, 100, 105, 110,
+    103, 32, 99, 111, 109, 109, 101, 110, 116, 115, 8, 0, 18, 108, 111, 97,
+    100, 105, 110, 103, 32, 100, 105, 115, 99, 117, 115, 115, 105, 111, 110, 192,
+    255, 5, 108, 105, 107, 101, 100, 2, 3, 25, 109, 117, 115, 116, 32, 98,
+    101, 32, 108, 111, 103, 103, 101, 100, 32, 105, 110, 32, 116, 111, 32, 112,
+    111, 115, 116, 2, 3, 28, 109, 117, 115, 116, 32, 98, 101, 32, 108, 111,
+    103, 103, 101, 100, 32, 105, 110, 32, 116, 111, 32, 99, 111, 109, 109, 101,
+    110, 116, 2, 3, 28, 109, 117, 115, 116, 32, 98, 101, 32, 115, 105, 103,
+    110, 101, 100, 32, 105, 110, 32, 116, 111, 32, 99, 111, 109, 109, 101, 110,
+    116, 2, 3, 25, 109, 117, 115, 116, 32, 98, 101, 32, 115, 105, 103, 110,
+    101, 100, 32, 105, 110, 32, 116, 111, 32, 112, 111, 115, 116, 16, 5, 15,
+    110, 111, 32, 99, 111, 109, 109, 101, 110, 116, 115, 32, 121, 101, 116, 192,
+    255, 6, 110, 101, 119, 101, 115, 116, 192, 255, 6, 111, 108, 100, 101, 115,
+    116, 1, 1, 14, 112, 111, 115, 116, 32, 97, 32, 99, 111, 109, 109, 101,
+    110, 116, 8, 0, 14, 112, 108, 101, 97, 115, 101, 32, 119, 97, 105, 116,
+    46, 46, 46, 2, 12, 32, 112, 108, 101, 97, 115, 101, 32, 101, 110, 97,
+    98, 108, 101, 32, 106, 97, 118, 97, 115, 99, 114, 105, 112, 116, 32, 116,
+    111, 32, 118, 105, 101, 119, 2, 3, 25, 112, 108, 101, 97, 115, 101, 32,
+    115, 105, 103, 110, 32, 105, 110, 32, 116, 111, 32, 99, 111, 109, 109, 101,
+    110, 116, 2, 3, 24, 112, 108, 101, 97, 115, 101, 32, 108, 111, 103, 32,
+    105, 110, 32, 116, 111, 32, 99, 111, 109, 109, 101, 110, 116, 2, 13, 17,
+    112, 111, 119, 101, 114, 101, 100, 32, 98, 121, 32, 100, 105, 115, 113, 117,
+    115, 2, 13, 19, 112, 111, 119, 101, 114, 101, 100, 32, 98, 121, 32, 108,
+    105, 118, 101, 102, 121, 114, 101, 2, 13, 19, 112, 111, 119, 101, 114, 101,
+    100, 32, 98, 121, 32, 118, 105, 97, 102, 111, 117, 114, 97, 2, 13, 18,
+    112, 111, 119, 101, 114, 101, 100, 32, 98, 121, 32, 115, 112, 111, 116, 46,
+    105, 109, 2, 13, 16, 112, 111, 119, 101, 114, 101, 100, 32, 98, 121, 32,
+    99, 111, 114, 97, 108, 2, 13, 15, 112, 111, 119, 101, 114, 101, 100, 32,
+    98, 121, 32, 101, 99, 104, 111, 1, 2, 27, 114, 101, 97, 100, 32, 119,
+    104, 97, 116, 32, 111, 116, 104, 101, 114, 115, 32, 97, 114, 101, 32, 115,
+    97, 121, 105, 110, 103, 1, 3, 19, 114, 101, 103, 105, 115, 116, 101, 114,
+    32, 116, 111, 32, 99, 111, 109, 109, 101, 110, 116, 1, 1, 16, 115, 117,
+    98, 109, 105, 116, 32, 97, 32, 99, 111, 109, 109, 101, 110, 116, 1, 3,
+    18, 115, 105, 103, 110, 32, 105, 110, 32, 116, 111, 32, 99, 111, 109, 109,
+    101, 110, 116, 1, 3, 15, 115, 105, 103, 110, 32, 105, 110, 32, 116, 111,
+    32, 112, 111, 115, 116, 1, 3, 16, 115, 105, 103, 110, 32, 105, 110, 32,
+    116, 111, 32, 114, 101, 112, 108, 121, 1, 3, 18, 115, 105, 103, 110, 32,
+    117, 112, 32, 116, 111, 32, 99, 111, 109, 109, 101, 110, 116, 32, 255, 7,
+    115, 111, 114, 116, 32, 98, 121, 192, 255, 3, 116, 111, 112, 1, 1, 15,
+    119, 114, 105, 116, 101, 32, 97, 32, 99, 111, 109, 109, 101, 110, 116
+]
 
 /// Single-pass cue classifier over normalized lowercase ASCII bytes for `classify_comment_widget_chrome`.
 priv fn classify_comment_widget_chrome_norm(
@@ -4225,13 +4436,8 @@ priv fn classify_comment_widget_chrome_norm(
     }
 
     let cue_mask: u32 = 0u32
+    let cw_flags: u8 = 0u8
     let has_loading_prefix: bool = false
-    let has_t1_action: bool = false
-    let has_t1_no_cmt: bool = false
-    let has_sort_by: bool = false
-    let has_sort_key: bool = false
-    let has_legend: bool = false
-    let has_t2: bool = false
 
     if nb[0] == 'l'
         && ((nlen == 7 && bytes_match_at(nb, 0, nlen, "loading"))
@@ -4244,237 +4450,61 @@ priv fn classify_comment_widget_chrome_norm(
     let i: u64 = 0
     while i < nlen {
         let b: u8 = nb[i]
-        match b {
-            'a' => {
-                if bytes_match_at(nb, i, nlen, "about badges") {
-                    has_legend = true
-                    cue_mask = cue_mask | (1u32 << 7u32)
-                } else if bytes_match_at(nb, i, nlen, "add your comment")
-                    || bytes_match_at(nb, i, nlen, "add a comment")
-                {
-                    has_t1_action = true
-                    cue_mask = cue_mask | (1u32 << 1u32)
-                } else if bytes_match_at(nb, i, nlen, "all comments are moderated") {
-                    has_t2 = true
-                    cue_mask = cue_mask | (1u32 << 15u32)
-                }
-            },
-            'b' => {
-                if bytes_match_at(nb, i, nlen, "be the first to leave a comment")
-                    || bytes_match_at(nb, i, nlen, "be the first to comment")
-                {
-                    has_t1_action = true
-                    cue_mask = cue_mask | (1u32 << 1u32)
-                } else if bytes_match_at(nb, i, nlen, "by posting a comment, you agree") {
-                    has_t2 = true
-                    cue_mask = cue_mask | (1u32 << 14u32)
-                } else if bytes_match_word_at(nb, i, nlen, "best") {
-                    has_sort_key = true
-                }
-            },
-            'c' => {
-                if bytes_match_at(nb, i, nlen, "comment badges") {
-                    has_legend = true
-                    cue_mask = cue_mask | (1u32 << 7u32)
-                } else if bytes_match_at(nb, i, nlen, "commenting policy")
-                    || bytes_match_at(nb, i, nlen, "comment guidelines")
-                    || bytes_match_at(nb, i, nlen, "community guidelines")
-                {
-                    has_legend = true
-                    cue_mask = cue_mask | (1u32 << 8u32)
-                } else if bytes_match_at(nb, i, nlen, "comments are closed for this") {
-                    has_t2 = true
-                    has_t1_action = true
-                    cue_mask = cue_mask | (1u32 << 4u32)
-                } else if bytes_match_at(nb, i, nlen, "comments are closed")
-                    || bytes_match_at(nb, i, nlen, "commenting is closed")
-                    || bytes_match_at(nb, i, nlen, "commenting has been disabled")
-                {
-                    has_t1_action = true
-                    cue_mask = cue_mask | (1u32 << 4u32)
-                } else if bytes_match_at(nb, i, nlen, "comments have been closed") {
-                    has_t2 = true
-                    cue_mask = cue_mask | (1u32 << 4u32)
-                } else if bytes_match_at(nb, i, nlen, "comments our editors find") {
-                    has_t2 = true
-                    cue_mask = cue_mask | (1u32 << 9u32)
-                } else if bytes_match_at(nb, i, nlen, "comments by users with these badges") {
-                    has_t2 = true
-                    cue_mask = cue_mask | (1u32 << 11u32)
-                } else if bytes_match_at(nb, i, nlen, "comments powered by disqus") {
-                    has_t2 = true
-                    cue_mask = cue_mask | (1u32 << 13u32)
-                } else if bytes_match_at(nb, i, nlen, "comments are moderated") {
-                    has_t2 = true
-                    cue_mask = cue_mask | (1u32 << 15u32)
-                } else if bytes_match_at(nb, i, nlen, "create an account to comment") {
-                    has_t2 = true
-                    cue_mask = cue_mask | (1u32 << 3u32)
-                }
-            },
-            'd' => {
-                if bytes_match_at(nb, i, nlen, "displayed in top comments") {
-                    has_t2 = true
-                    cue_mask = cue_mask | (1u32 << 10u32)
-                }
-            },
-            'e' => {
-                if bytes_match_at(nb, i, nlen, "enable javascript to view the comments") {
-                    has_t2 = true
-                    cue_mask = cue_mask | (1u32 << 12u32)
-                }
-            },
-            'f' => {
-                if bytes_match_at(nb, i, nlen, "follow our commenting guidelines")
-                    || bytes_match_at(nb, i, nlen, "follow our community guidelines")
-                {
-                    has_t2 = true
-                    cue_mask = cue_mask | (1u32 << 8u32)
-                }
-            },
-            'j' => {
-                if bytes_match_at(nb, i, nlen, "join the conversation")
-                    || bytes_match_at(nb, i, nlen, "join the discussion")
-                {
-                    has_t1_action = true
-                    cue_mask = cue_mask | (1u32 << 2u32)
-                }
-            },
-            'l' => {
-                if bytes_match_at(nb, i, nlen, "leave a comment") {
-                    has_t1_action = true
-                    cue_mask = cue_mask | (1u32 << 1u32)
-                } else if bytes_match_at(nb, i, nlen, "log in to comment")
-                    || bytes_match_at(nb, i, nlen, "login to comment")
-                    || bytes_match_at(nb, i, nlen, "log in to post")
-                    || bytes_match_at(nb, i, nlen, "log in to reply")
-                {
-                    has_t1_action = true
-                    cue_mask = cue_mask | (1u32 << 3u32)
-                } else if bytes_match_at(nb, i, nlen, "loading comments")
-                    || bytes_match_at(nb, i, nlen, "loading discussion")
-                {
-                    if i == 0 {
-                        has_loading_prefix = true
-                    }
-                    cue_mask = cue_mask | (1u32 << 0u32)
-                } else if bytes_match_word_at(nb, i, nlen, "liked") {
-                    has_sort_key = true
-                }
-            },
-            'm' => {
-                if bytes_match_at(nb, i, nlen, "must be logged in to post")
-                    || bytes_match_at(nb, i, nlen, "must be logged in to comment")
-                    || bytes_match_at(nb, i, nlen, "must be signed in to comment")
-                    || bytes_match_at(nb, i, nlen, "must be signed in to post")
-                {
-                    has_t2 = true
-                    cue_mask = cue_mask | (1u32 << 3u32)
-                }
-            },
-            'n' => {
-                if bytes_match_at(nb, i, nlen, "no comments yet") {
-                    has_t1_no_cmt = true
-                    cue_mask = cue_mask | (1u32 << 5u32)
-                } else if bytes_match_word_at(nb, i, nlen, "newest") {
-                    has_sort_key = true
-                }
-            },
-            'o' => {
-                if bytes_match_word_at(nb, i, nlen, "oldest") {
-                    has_sort_key = true
-                }
-            },
-            'p' => {
-                if bytes_match_at(nb, i, nlen, "post a comment") {
-                    has_t1_action = true
-                    cue_mask = cue_mask | (1u32 << 1u32)
-                } else if bytes_match_at(nb, i, nlen, "please wait...") {
-                    if i == 0 {
-                        has_loading_prefix = true
-                    }
-                    cue_mask = cue_mask | (1u32 << 0u32)
-                } else if bytes_match_at(nb, i, nlen, "please enable javascript to view") {
-                    has_t2 = true
-                    cue_mask = cue_mask | (1u32 << 12u32)
-                } else if bytes_match_at(nb, i, nlen, "please sign in to comment")
-                    || bytes_match_at(nb, i, nlen, "please log in to comment")
-                {
-                    has_t2 = true
-                    cue_mask = cue_mask | (1u32 << 3u32)
-                } else if bytes_match_at(nb, i, nlen, "powered by ") {
-                    let p2: u64 = i + 11
-                    if p2 < nlen {
-                        let b2: u8 = nb[p2]
-                        if (b2 == 'd' && bytes_match_at(nb, p2, nlen, "disqus"))
-                            || (b2 == 'l' && bytes_match_at(nb, p2, nlen, "livefyre"))
-                            || (b2 == 'v' && bytes_match_at(nb, p2, nlen, "viafoura"))
-                            || (b2 == 's' && bytes_match_at(nb, p2, nlen, "spot.im"))
-                            || (b2 == 'c' && bytes_match_at(nb, p2, nlen, "coral"))
-                            || (b2 == 'e' && bytes_match_at(nb, p2, nlen, "echo"))
-                        {
-                            has_t2 = true
-                            cue_mask = cue_mask | (1u32 << 13u32)
+        if b >= 'a' && b <= 'z' {
+            let bi: u64 = (b - 'a').to_u64()
+            let p: u64 = CMT_WIDGET_OFF[bi].to_u64()
+            let en: u64 = CMT_WIDGET_OFF[bi + 1].to_u64()
+            let rem: u64 = nlen - i
+            while p < en {
+                let fl: u8 = CMT_WIDGET_POOL[p]
+                let cbit: u8 = CMT_WIDGET_POOL[p + 1]
+                let m: u64 = CMT_WIDGET_POOL[p + 2].to_u64()
+                let base: u64 = p + 3
+                if rem >= m {
+                    let word_ok: bool = (fl & CW_F_WORD) == 0u8
+                        || ((i == 0 || !is_ascii_alpha(nb[i - 1]))
+                            && (i + m == nlen || !is_ascii_alpha(nb[i + m])))
+                    if word_ok {
+                        let j: u64 = 1
+                        while j < m && nb[i + j] == CMT_WIDGET_POOL[base + j] {
+                            j += 1
+                        }
+                        if j == m {
+                            cw_flags = cw_flags | (fl & 0x77u8)
+                            if (fl & CW_F_LOAD_I0) != 0u8 && i == 0 {
+                                has_loading_prefix = true
+                            }
+                            if cbit < 32u8 {
+                                cue_mask = cue_mask | (1u32 << cbit.to_u32())
+                            }
+                            break
                         }
                     }
                 }
-            },
-            'r' => {
-                if bytes_match_at(nb, i, nlen, "read what others are saying") {
-                    has_t1_action = true
-                    cue_mask = cue_mask | (1u32 << 2u32)
-                } else if bytes_match_at(nb, i, nlen, "register to comment") {
-                    has_t1_action = true
-                    cue_mask = cue_mask | (1u32 << 3u32)
-                }
-            },
-            's' => {
-                if bytes_match_at(nb, i, nlen, "submit a comment") {
-                    has_t1_action = true
-                    cue_mask = cue_mask | (1u32 << 1u32)
-                } else if bytes_match_at(nb, i, nlen, "sign in to comment")
-                    || bytes_match_at(nb, i, nlen, "sign in to post")
-                    || bytes_match_at(nb, i, nlen, "sign in to reply")
-                    || bytes_match_at(nb, i, nlen, "sign up to comment")
-                {
-                    has_t1_action = true
-                    cue_mask = cue_mask | (1u32 << 3u32)
-                } else if bytes_match_at(nb, i, nlen, "sort by") {
-                    has_sort_by = true
-                }
-            },
-            't' => {
-                if bytes_match_word_at(nb, i, nlen, "top") {
-                    has_sort_key = true
-                }
-            },
-            'w' => {
-                if bytes_match_at(nb, i, nlen, "write a comment") {
-                    has_t1_action = true
-                    cue_mask = cue_mask | (1u32 << 1u32)
-                }
-            },
-            _ => {},
+                p = base + m
+            }
         }
         i += 1
     }
 
+    let has_sort_by: bool = (cw_flags & CW_F_SORT_BY) != 0u8
+    let has_sort_key: bool = (cw_flags & CW_F_SORT_KEY) != 0u8
     if has_sort_by && has_sort_key {
         cue_mask = cue_mask | (1u32 << 6u32)
     }
 
     // Tier 1: short widget status / action / legend / UI labels
     if tc < 120u32 && pc <= 1u16 && punc <= 4u32 {
-        if has_legend && (tc <= 64u32 || lcnt >= 1u16 || direct_btnc >= 1u16) {
+        if (cw_flags & CW_F_LEGEND) != 0u8 && (tc <= 64u32 || lcnt >= 1u16 || direct_btnc >= 1u16) {
             return 2u8
         }
         if has_loading_prefix && tc <= 40u32 {
             return 1u8
         }
-        if has_t1_action && (nlen <= 56 || lcnt >= 1u16 || direct_btnc >= 1u16) {
+        if (cw_flags & CW_F_T1_ACTION) != 0u8 && (nlen <= 56 || lcnt >= 1u16 || direct_btnc >= 1u16) {
             return 1u8
         }
-        if has_t1_no_cmt && tc <= 48u32 {
+        if (cw_flags & CW_F_T1_NO_CMT) != 0u8 && tc <= 48u32 {
             return 1u8
         }
         if has_sort_by && has_sort_key && tc <= 80u32 && pc == 0u16 {
@@ -4486,7 +4516,7 @@ priv fn classify_comment_widget_chrome_norm(
     }
 
     // Tier 2: medium widget explainer / JS-required / auth / moderation notices
-    if tc < 520u32 && pc <= 2u16 && has_t2 {
+    if tc < 520u32 && pc <= 2u16 && (cw_flags & CW_F_T2) != 0u8 {
         return 1u8
     }
 
@@ -4613,7 +4643,7 @@ priv fn elem_self_teff10(raw: str, sdom: SpanDom, nd: SpanNode) -> u32 {
         return 1u32
     }
     if tid == TAG_OTHER {
-        let tv: view str = span_node_tag_view(raw, sdom, nd)
+        let tv: str = span_node_tag_view(raw, sdom, nd)
         let tn: u64 = tv.len()
         if tn == 7 {
             let bs: [u8] = tv
@@ -4640,7 +4670,7 @@ priv fn elem_stat_inline_slow(sdom: SpanDom, v: u32, idx: u64) -> NodeStats {
     let tc: u32 = v & SLOT_INLINE_TC_MASK
     let punc: u32 = (v >> SLOT_INLINE_PUNC_SHIFT) & SLOT_INLINE_PUNC_MASK
     let tcode: u32 = (v >> SLOT_INLINE_TEFF_SHIFT) & 3u32
-    let tid: u8 = span_node_tag_id(span_node(sdom, idx))
+    let tid: u8 = span_node_tag_id(span_node_hot(sdom, idx))
     let teff10: u32 = if tid == TAG_TR {
         (tcode + 1u32) * 10u32
     } else if tcode == 2u32 {
@@ -4699,7 +4729,6 @@ priv fn elem_stat_inline_slow(sdom: SpanDom, v: u32, idx: u64) -> NodeStats {
     }
 }
 
-@inline
 priv fn elem_stat(sdom: SpanDom, slot: [u32], elem_stats: [NodeStats], idx: u64) -> NodeStats {
     let v: u32 = slot[idx]
     if (v & SLOT_INLINE_BIT) == 0u32 {
@@ -4719,7 +4748,6 @@ priv fn text_char_punct(slot: [u32], text_ovf: [TextOvf], idx: u64) -> (u32, u32
     }
 }
 
-@inline
 priv fn node_total_chars(
     sdom: SpanDom,
     slot: [u32],
@@ -5705,11 +5733,14 @@ priv fn node_may_be_comment_notify(raw: str, sdom: SpanDom, keep: [bool], idx: u
 
 /// True when lowercased `<p>` text matches a comment-form allowed-HTML hint line.
 priv fn is_allowed_html_comment_p(low: str) -> bool {
-    low.contains("allowed html:") || low.contains("allowed html tags")
-        || (low.contains("you may use these") && (low.contains("html") || low.contains("tags")))
-        || low.contains("html tags allowed")
-        || low.contains("<ul> <ol> <li>")
-        || (low.contains("<blockquote") && low.contains("<cite>") && low.contains("<code>"))
+    let n: u64 = low.len()
+    let bs: [u8] = low
+    bytes_pool_contains_exact(bs, n, POOL_ALLOWED_HTML_OR_ST, POOL_ALLOWED_HTML_OR_EN)
+        || (bytes_pool_contains_exact(bs, n, POOL_ALLOWED_HTML_YMU_ST, POOL_ALLOWED_HTML_YMU_EN)
+            && bytes_pool_contains_exact(bs, n, POOL_ALLOWED_HTML_HT_ST, POOL_ALLOWED_HTML_HT_EN))
+        || (bytes_pool_contains_exact(bs, n, POOL_ALLOWED_HTML_BQ_ST, POOL_ALLOWED_HTML_BQ_EN)
+            && bytes_pool_contains_exact(bs, n, POOL_ALLOWED_HTML_CITE_ST, POOL_ALLOWED_HTML_CITE_EN)
+            && bytes_pool_contains_exact(bs, n, POOL_ALLOWED_HTML_CODE_ST, POOL_ALLOWED_HTML_CODE_EN))
 }
 
 /// Cold Pass 2 check for comment-form allowed-HTML hints (`<p>`), email
@@ -6707,16 +6738,8 @@ priv fn str_has_article_body_cue(raw: str) -> bool {
     if (bytes_scan_hot_attr(bs, n, HOT_OUT_ART_BODY) & HOT_OUT_ART_BODY) != 0u8 {
         return true
     }
-    if n >= 9 {
-        if bytes_contains_ci_raw(bs, n, "storybody")
-            || (n >= 11 && (bytes_contains_ci_raw(bs, n, "articletext")
-                || bytes_contains_ci_raw(bs, n, "postcontent")))
-            || (n >= 12 && (bytes_contains_ci_raw(bs, n, "entrycontent")
-                || bytes_contains_ci_raw(bs, n, "storycontent")))
-            || (n >= 14 && bytes_contains_ci_raw(bs, n, "articlecontent"))
-        {
-            return true
-        }
+    if n >= 9 && bytes_pool_contains_ci_raw(bs, n, POOL_ART_BODY_CAMEL_ST, POOL_ART_BODY_CAMEL_EN) {
+        return true
     }
     false
 }
@@ -7161,7 +7184,7 @@ priv fn is_media_img_tag(raw: str, sdom: SpanDom, nd: SpanNode) -> bool {
         return true
     }
     if tid == TAG_OTHER {
-        let tv: view str = span_node_tag_view(raw, sdom, nd)
+        let tv: str = span_node_tag_view(raw, sdom, nd)
         let tn: u64 = tv.len()
         if tn == 7 {
             let bs: [u8] = tv
@@ -7217,7 +7240,7 @@ priv fn inspect_card_schema(
     ch_idx: u64,
 ) -> CardSchemaInfo {
     let n: u64 = span_node_count(sdom)
-    let ch_nd: SpanNode = span_node(sdom, ch_idx)
+    let ch_nd: SpanNode = span_node_hot(sdom, ch_idx)
     let cst: NodeStats = elem_stat(sdom, slot, elem_stats, ch_idx)
     let tc: u32 = cst.total_chars
     let lc: u32 = cst.link_chars
@@ -7260,8 +7283,8 @@ priv fn inspect_card_schema(
         let sole_is_a: bool = false
         let dch: u64 = span_first_child(ch_nd)
         while dch != 0 && dch < n {
+            let dnd: SpanNode = span_node_hot(sdom, dch)
             if dch > ch_idx && keep[dch] {
-                let dnd: SpanNode = span_node(sdom, dch)
                 if span_node_is_elem(dnd) {
                     direct_el_cnt += 1u8
                     if direct_el_cnt == 1u8 {
@@ -7272,7 +7295,7 @@ priv fn inspect_card_schema(
                     }
                 }
             }
-            dch = span_node(sdom, dch).next_sibling.to_u64()
+            dch = dnd.next_sibling.to_u64()
         }
         if direct_el_cnt == 1u8 && sole_is_a {
             role_mask = role_mask | RM_CARD_LINK_WRAP
@@ -7299,7 +7322,7 @@ priv fn inspect_card_schema(
         let cur_depth: u8 = st_depths[sp]
         let cur_in_a: u8 = st_in_a[sp]
         visited += 1
-        let cur_nd: SpanNode = span_node(sdom, cur)
+        let cur_nd: SpanNode = span_node_hot(sdom, cur)
         if span_node_is_text(cur_nd) {
             if !seen_first_text && text_char_punct(slot, text_ovf, cur).0 > 0u32 {
                 seen_first_text = true
@@ -7379,7 +7402,7 @@ priv fn inspect_card_schema(
             let rc: u64 = 0
             let kch: u64 = span_first_child(cur_nd)
             while kch != 0 && kch < n && rc < avail {
-                let knd: SpanNode = span_node(sdom, kch)
+                let knd: SpanNode = span_node_hot(sdom, kch)
                 if kch > cur && keep[kch] {
                     if span_node_is_elem(knd) {
                         let ktid: u8 = span_node_tag_id(knd)
@@ -7485,7 +7508,7 @@ priv fn is_merkle_recirc_grid(
     }
 
     let n: u64 = span_node_count(sdom)
-    let pnd: SpanNode = span_node(sdom, parent_idx)
+    let pnd: SpanNode = span_node_hot(sdom, parent_idx)
     if is_article_body_attr(raw, sdom, pnd) || has_positive_article_attr(raw, sdom, pnd) {
         return false
     }
@@ -7499,8 +7522,8 @@ priv fn is_merkle_recirc_grid(
     let pch: u64 = span_first_child(pnd)
     while pch != 0 && pch < n && pre_scan < 128 {
         pre_scan += 1
+        let cnd: SpanNode = span_node_hot(sdom, pch)
         if pch > parent_idx && keep[pch] {
-            let cnd: SpanNode = span_node(sdom, pch)
             if span_node_is_text(cnd) {
                 let d_tc: u32 = text_char_punct(slot, text_ovf, pch).0
                 pre_direct_text = sat_add_u32(pre_direct_text, d_tc)
@@ -7529,7 +7552,7 @@ priv fn is_merkle_recirc_grid(
                 }
             }
         }
-        pch = span_node(sdom, pch).next_sibling.to_u64()
+        pch = cnd.next_sibling.to_u64()
     }
     if pre_non_empty < 2 || pre_linked < 2 || (tc >= 700u32 && (pre_non_empty < 3 || pre_linked < 3)) {
         return false
@@ -7553,8 +7576,8 @@ priv fn is_merkle_recirc_grid(
 
     let ch: u64 = span_first_child(pnd)
     while ch != 0 && ch < n && total_non_empty < 64 {
+        let cnd: SpanNode = span_node_hot(sdom, ch)
         if ch > parent_idx && keep[ch] {
-            let cnd: SpanNode = span_node(sdom, ch)
             if span_node_is_elem(cnd) {
                 let cst: NodeStats = elem_stat(sdom, slot, elem_stats, ch)
                 if cst.total_chars > 0u32 {
@@ -7621,7 +7644,7 @@ priv fn is_merkle_recirc_grid(
                 }
             }
         }
-        ch = span_node(sdom, ch).next_sibling.to_u64()
+        ch = cnd.next_sibling.to_u64()
     }
 
     if sig_used == 0 || total_non_empty < 2 {
@@ -9075,7 +9098,7 @@ priv fn run_pass1_mark_and_prune(
     let i0: u64 = n
     while i0 > 0 {
         i0 -= 1
-        let nd0: SpanNode = span_node(sdom, i0)
+        let nd0: SpanNode = span_node_hot(sdom, i0)
         if span_node_is_elem(nd0) {
             let tid0: u8 = span_node_tag_id(nd0)
             if (span_node_tag_flags(nd0) & TF_RAW_SKIP) != 0u16 {
@@ -9105,7 +9128,7 @@ priv fn run_pass1_mark_and_prune(
                         pc0 = 60000u32
                     }
                 }
-                ch0 = span_node(sdom, ch0).next_sibling.to_u64()
+                ch0 = span_node_hot(sdom, ch0).next_sibling.to_u64()
             }
             let f0: u16 = 0u16
             if art_m {
@@ -9130,7 +9153,7 @@ priv fn run_pass1_mark_and_prune(
     let cmt_state: Vec<u8> = if include_comments { Vec.filled(n, CMT_NONE) } else { [] }
     let i1: u64 = 0
     while i1 < n {
-        let nd: SpanNode = span_node(sdom, i1)
+        let nd: SpanNode = span_node_hot(sdom, i1)
         let p: u64 = nd.parent.to_u64()
         let f1: u16 = flags[i1]
         if i1 > 0 && p < i1 {
@@ -9226,9 +9249,9 @@ priv fn run_pass1_mark_and_prune(
             && span_node_is_elem(nd) && nd.attr_len > 0u8
         {
             if (tid1 == TAG_DIV || tid1 == TAG_SECTION || (tf1 & TF_LIST) != 0u16 || tid1 == TAG_DL || tid1 == TAG_ASIDE)
+                && node_may_be_comment_attr(raw, sdom, nd)
                 && !is_article_body_attr(raw, sdom, nd)
                 && !has_positive_article_attr(raw, sdom, nd)
-                && node_may_be_comment_attr(raw, sdom, nd)
                 && node_sidebar_or_widget_kind(raw, sdom, nd) == 0u8
                 && (is_pure_comment_container(raw, sdom, nd)
                     || node_has_explicit_comment_attr(raw, sdom, nd, false))
@@ -9384,7 +9407,7 @@ priv fn run_pass1_mark_and_prune(
                         let td_count: u64 = 0
                         let ch1: u64 = span_first_child(nd)
                         while ch1 != 0 && ch1 < n {
-                            let cnd1: SpanNode = span_node(sdom, ch1)
+                            let cnd1: SpanNode = span_node_hot(sdom, ch1)
                             if ch1 > i1 {
                                 if span_node_is_text(cnd1) {
                                     raw_sum += (cnd1.attr_or_tmeta & SPAN_TEXT_LEN_MASK).to_u64()
@@ -9410,7 +9433,7 @@ priv fn run_pass1_mark_and_prune(
                                     } else {
                                         let gch1: u64 = span_first_child(cnd1)
                                         while gch1 != 0 && gch1 < n {
-                                            let gnd1: SpanNode = span_node(sdom, gch1)
+                                            let gnd1: SpanNode = span_node_hot(sdom, gch1)
                                             if gch1 > ch1 {
                                                 if !span_node_is_text(gnd1) {
                                                     tr_can_inline = false
@@ -9446,7 +9469,7 @@ priv fn run_pass1_mark_and_prune(
                         let raw_sum: u64 = 0
                         let ch1: u64 = span_first_child(nd)
                         while ch1 != 0 && ch1 < n {
-                            let cnd1: SpanNode = span_node(sdom, ch1)
+                            let cnd1: SpanNode = span_node_hot(sdom, ch1)
                             if ch1 > i1 {
                                 if !span_node_is_text(cnd1) {
                                     inline_leaf = false
@@ -10018,12 +10041,23 @@ priv fn has_genuine_non_comment_content(
                         if !in_a {
                             if in_prose_tag {
                                 p_non_link_chars += ch_c
+                                if p_non_link_chars >= 32 {
+                                    return true
+                                }
                             }
                             if in_heading {
                                 heading_non_link_chars += ch_c
                             } else {
                                 body_prose_non_link_chars += ch_c
                                 body_prose_punct += ch_p
+                            }
+                            if (body_prose_non_link_chars >= 40 && body_prose_punct >= 1)
+                                || (heading_non_link_chars >= 6
+                                    && body_prose_non_link_chars >= 20
+                                    && (p_non_link_chars >= 20 || body_prose_punct >= 1)
+                                    && heading_non_link_chars + body_prose_non_link_chars >= 30)
+                            {
+                                return true
                             }
                         }
                     }
@@ -10127,6 +10161,89 @@ priv fn run_pass2c_prune_comments(
 /// Pass 2 + Pass 2b + Pass 2c: Single bottom-up O(N) DP pass (child_idx > parent_idx invariant)
 /// with citation-anchor exclusion, `F_REF_LIST` propagation, structural/density pruning,
 /// Bloom 3-shingle novelty guard, top-down keep=false cascade, and atomic comment pruning.
+/// Outlined cold Pass 2 helper for Wave 32A comment-widget chrome stripping inside active
+/// `F_COMMENT_BOX` subtrees (`include_comments == true` only), keeping Pass 2's hot loop compact.
+priv fn try_prune_cmt_widget_chrome(
+    raw: str,
+    sdom: SpanDom,
+    keep: [bool],
+    flags: [u16],
+    slot: [u32],
+    elem_stats: [NodeStats],
+    text_ovf: [TextOvf],
+    nd: SpanNode,
+    tid: u8,
+    i2: u64,
+    tc: u32,
+    pc: u16,
+    punc: u32,
+    hc: u8,
+    lcnt: u16,
+    direct_btnc: u8,
+    out_f2: u16,
+    child_cmt_chrome: bool,
+    child_cmt_legend: bool,
+    mut txt_buf: std.bytes.Bytes,
+    mut dfs_stack: Vec<u64>,
+    mut dfs_tmp: Vec<u64>,
+) -> (bool, u16) {
+    if node_is_comment_body_attr(raw, sdom, nd) {
+        return (false, out_f2)
+    }
+    let n: u64 = span_node_count(sdom)
+    let p_cmt_body: bool = false
+    let p_idx_cw: u64 = nd.parent.to_u64()
+    if p_idx_cw < i2 && p_idx_cw < n {
+        let p_nd_cw: SpanNode = span_node(sdom, p_idx_cw)
+        if span_node_is_elem(p_nd_cw)
+            && (node_is_comment_body_attr(raw, sdom, p_nd_cw)
+                || (flags[p_idx_cw] & F_HAS_TIME) != 0u16)
+        {
+            p_cmt_body = true
+        }
+    }
+    let cmt_widget_tag: bool = tid == TAG_DIV || tid == TAG_SECTION || tid == TAG_HEADER
+        || tid == TAG_P || tid == TAG_SPAN || tid == TAG_LI
+        || tid == TAG_UL || tid == TAG_OL || tid == TAG_DL
+        || tid == TAG_H2 || tid == TAG_H3 || tid == TAG_H4 || tid == TAG_H5 || tid == TAG_H6
+    if cmt_widget_tag && tc > 0u32 && tc < 900u32 && !p_cmt_body {
+        collect_node_text_bounded_into(
+            raw, sdom, keep, slot, elem_stats, text_ovf, i2, 920, false, mut txt_buf, mut dfs_stack, mut dfs_tmp,
+        )
+        let cwc: u8 = classify_comment_widget_chrome(
+            txt_buf.view_of(), tc, pc, punc, lcnt, direct_btnc.to_u16(),
+        )
+        if cwc > 0u8 {
+            let nf: u16 = out_f2 | F_CTA_LINK_BOX
+            if cwc == 2u8 {
+                return (true, nf | F_DENSE_LIST)
+            }
+            return (true, nf)
+        }
+    }
+    // Empty / heading-only comment shell cleanup
+    if tc > 0u32 && tc <= 48u32 && pc == 0u16 && punc <= 1u32 && hc <= 1u8
+        && (child_cmt_chrome || is_pure_comment_container(raw, sdom, nd))
+    {
+        collect_node_text_bounded_into(
+            raw, sdom, keep, slot, elem_stats, text_ovf, i2, 64, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
+        )
+        let low_cmt_h: str = txt_buf.to_str() catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
+        if is_comment_section_heading(low_cmt_h.trim()) {
+            return (true, out_f2 | F_CTA_LINK_BOX)
+        }
+    }
+    // Orphaned badge/policy legend wrapper cleanup
+    if child_cmt_legend
+        && (tid == TAG_DIV || tid == TAG_SECTION || tid == TAG_DL || tid == TAG_UL)
+        && !is_pure_comment_container(raw, sdom, nd)
+        && tc < 600u32 && pc <= 3u16
+    {
+        return (true, out_f2 | F_CTA_LINK_BOX)
+    }
+    (false, out_f2)
+}
+
 /// Returns `(cmp_pruned_chars, pruned_cmt_box)`.
 priv fn run_pass2_bottom_up(
     raw: str,
@@ -10154,7 +10271,7 @@ priv fn run_pass2_bottom_up(
     let i2: u64 = n
     while i2 > 0 {
         i2 -= 1
-        let nd: SpanNode = span_node(sdom, i2)
+        let nd: SpanNode = span_node_hot(sdom, i2)
         let f2: u16 = flags[i2]
         if (f2 & F_RAW_SKIP) != 0u16 {
             continue
@@ -10187,8 +10304,9 @@ priv fn run_pass2_bottom_up(
             let punc_d: u32 = 0u32
             let ch: u64 = span_first_child(nd)
             while ch != 0 && ch < n {
+                let cnd_d: SpanNode = span_node_hot(sdom, ch)
                 if ch > i2 && keep[ch] {
-                    if span_node_is_text(span_node(sdom, ch)) {
+                    if span_node_is_text(cnd_d) {
                         let tcp = text_char_punct(slot, text_ovf, ch)
                         tc_d = sat_add_u32(tc_d, tcp.0)
                         punc_d = sat_add_u24(punc_d, tcp.1)
@@ -10209,7 +10327,7 @@ priv fn run_pass2_bottom_up(
                         punc_d = sat_add_u24(punc_d, ns_punct_count(cst))
                     }
                 }
-                ch = span_node(sdom, ch).next_sibling.to_u64()
+                ch = cnd_d.next_sibling.to_u64()
             }
             let sl_d: u64 = slot[i2].to_u64()
             if sl_d != 0 {
@@ -10230,6 +10348,16 @@ priv fn run_pass2_bottom_up(
 
         let tid: u8 = span_node_tag_id(nd)
         let tf: u16 = span_node_tag_flags(nd)
+        let skip_long_attr_checks: bool = nd.attr_len == 0u8
+        if nd.attr_len == 1u8 {
+            let a0_idx: u64 = nd.attr_or_tmeta.to_u64()
+            if a0_idx < span_attr_count(sdom) {
+                let a0: SpanAttr = span_attr_hot(sdom, a0_idx)
+                if span_attr_id(a0) == ATTR_CLASS && (a0.meta & SPAN_ATTR_LEN_MASK) < 6u32 {
+                    skip_long_attr_checks = true
+                }
+            }
+        }
         let tc: u32 = 0u32
         let lc: u32 = 0u32
         let lcnt: u16 = 0u16
@@ -10267,7 +10395,7 @@ priv fn run_pass2_bottom_up(
         } else {
             let ch: u64 = span_first_child(nd)
             while ch != 0 && ch < n {
-                let cnd: SpanNode = span_node(sdom, ch)
+                let cnd: SpanNode = span_node_hot(sdom, ch)
                 if ch > i2 {
                     if span_node_is_text(cnd) {
                         if keep[ch] {
@@ -10546,7 +10674,7 @@ priv fn run_pass2_bottom_up(
         let is_pres_table: bool = false
         let pres_has_nested_tbl: bool = tblc > 0u8
         if tid == TAG_TABLE {
-            if is_layout_role(raw, sdom, nd) {
+            if !skip_long_attr_checks && is_layout_role(raw, sdom, nd) {
                 is_pres_table = true
             } else {
                 let lt = is_structural_layout_table(raw, sdom, slot, elem_stats, i2, tc64, non_link)
@@ -10557,7 +10685,7 @@ priv fn run_pass2_bottom_up(
             }
         }
         let protect_semantic: bool = (f2 & F_ART_OR_MAIN) != 0u16
-            && (tid != TAG_HEADER || is_article_body_attr(raw, sdom, nd))
+            && (tid != TAG_HEADER || (!skip_long_attr_checks && is_article_body_attr(raw, sdom, nd)))
         let protect_ref_list: bool = !protect_semantic
             && ((tf & TF_LIST) != 0u16 || tid == TAG_DL || (child_ref_list && (tid == TAG_DIV || tid == TAG_SECTION)))
             && non_link >= 600u32 && punc >= 20u32 && lc64 * 100 < tc64 * 70
@@ -10740,7 +10868,7 @@ priv fn run_pass2_bottom_up(
                 // Rule D2: Sidebar / widget-profile / widget-text containers (even when pc >= 2 or tc in 420..3600)
                 if !should_prune && !is_cmt_box && h1c == 0u8
                     && (tid == TAG_DIV || tid == TAG_SECTION || tid == TAG_UL || tid == TAG_OL)
-                    && tc > 0u32 && nd.attr_len > 0u8 && raw_body_chars >= tc64 + 55
+                    && tc > 0u32 && !skip_long_attr_checks && raw_body_chars >= tc64 + 55
                     && pos_art_state != 2u8
                 {
                     let sw: u8 = node_sidebar_or_widget_kind(raw, sdom, nd)
@@ -10759,7 +10887,7 @@ priv fn run_pass2_bottom_up(
                 // Rule D2b: Unambiguous author-bio & corroborated profile containers
                 if !should_prune && !is_cmt_box && h1c == 0u8 && !has_bq
                     && (tid == TAG_DIV || tid == TAG_SECTION || tid == TAG_DL)
-                    && tc > 0u32 && nd.attr_len > 0u8 && raw_body_chars >= tc64 + 120
+                    && tc > 0u32 && !skip_long_attr_checks && raw_body_chars >= tc64 + 120
                     && !(include_comments && (out_f2 & F_HAS_TIME) != 0u16)
                     && pos_art_state != 2u8
                 {
@@ -10787,7 +10915,7 @@ priv fn run_pass2_bottom_up(
         // Rule D2 fast-path for sidebar/widget <li> containers (TAG_LI is not in TF_CONTAINER)
         if !protect_semantic && !is_cmt_box && !should_prune && tid == TAG_LI
             && tc > 0u32 && h1c == 0u8 && tblc == 0u8 && codec == 0u16 && !has_bq
-            && nd.attr_len > 0u8 && raw_body_chars >= tc64 + 55
+            && !skip_long_attr_checks && raw_body_chars >= tc64 + 55
         {
             let sw_li: u8 = node_sidebar_or_widget_kind(raw, sdom, nd)
             if (sw_li == 2u8 || (sw_li == 1u8 && (lc64 * 100 >= tc64 * 15 || tc < 3600u32)))
@@ -10860,7 +10988,7 @@ priv fn run_pass2_bottom_up(
                 } else if m == 1u8 {
                     should_prune = true
                 }
-            } else if want_unbounded_comments && node_has_explicit_comment_attr(raw, sdom, nd, false) {
+            } else if want_unbounded_comments && !skip_long_attr_checks && node_has_explicit_comment_attr(raw, sdom, nd, false) {
                 if pos_art_state == 0u8 {
                     pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
                 }
@@ -10880,6 +11008,7 @@ priv fn run_pass2_bottom_up(
                 && ((tf & TF_LIST) != 0u16 || tid == TAG_DIV || tid == TAG_SECTION)
                 && (tc64 * 100 < raw_body_chars * 90 || raw_body_chars >= tc64 + 100)
                 && pos_art_state != 2u8
+                && !skip_long_attr_checks
                 && node_is_unambiguous_chrome(raw, sdom, nd)
             {
                 if pos_art_state == 0u8 {
@@ -10897,7 +11026,7 @@ priv fn run_pass2_bottom_up(
         // Fast-path explicit comment <li> pruning when include_comments == false
         if !include_comments && !protect_semantic && !defer_cmt_box && !should_prune && tid == TAG_LI
             && tc > 0u32 && h1c == 0u8 && tblc == 0u8 && codec == 0u16
-            && nd.attr_len > 0u8
+            && !skip_long_attr_checks
             && (raw_body_chars >= tc64 + 100 || tc64 * 100 < raw_body_chars * 95)
             && node_has_explicit_comment_attr_fast(raw, sdom, nd, true)
             && !has_positive_article_attr(raw, sdom, nd)
@@ -10921,69 +11050,19 @@ priv fn run_pass2_bottom_up(
         }
 
         // Wave 32A Part A: Comment-widget chrome stripping inside active comment boxes (include_comments == true ONLY)
-        if is_cmt_box && !protect_semantic && !should_prune {
-            let p_cmt_body: bool = false
-            let p_idx_cw: u64 = nd.parent.to_u64()
-            if p_idx_cw < i2 && p_idx_cw < n {
-                let p_nd_cw: SpanNode = span_node(sdom, p_idx_cw)
-                if span_node_is_elem(p_nd_cw)
-                    && (node_is_comment_body_attr(raw, sdom, p_nd_cw)
-                        || (flags[p_idx_cw] & F_HAS_TIME) != 0u16)
-                {
-                    p_cmt_body = true
-                }
-            }
-            let cmt_widget_tag: bool = tid == TAG_DIV || tid == TAG_SECTION || tid == TAG_HEADER
-                || tid == TAG_P || tid == TAG_SPAN || tid == TAG_LI
-                || tid == TAG_UL || tid == TAG_OL || tid == TAG_DL
-                || tid == TAG_H2 || tid == TAG_H3 || tid == TAG_H4 || tid == TAG_H5 || tid == TAG_H6
-            if cmt_widget_tag && tc > 0u32 && tc < 900u32
-                && h1c == 0u8 && tblc == 0u8 && codec == 0u16 && !has_bq
-                && (out_f2 & F_HAS_TIME) == 0u16
-                && !p_cmt_body
-                && !node_is_comment_body_attr(raw, sdom, nd)
-            {
-                collect_node_text_bounded_into(
-                    raw, sdom, keep, slot, elem_stats, text_ovf, i2, 920, false, mut txt_buf, mut dfs_stack, mut dfs_tmp,
-                )
-                let cwc: u8 = classify_comment_widget_chrome(
-                    txt_buf.view_of(), tc, pc, punc, lcnt, direct_btnc.to_u16(),
-                )
-                if cwc > 0u8 {
-                    should_prune = true
-                    out_f2 = out_f2 | F_CTA_LINK_BOX
-                    if cwc == 2u8 {
-                        out_f2 = out_f2 | F_DENSE_LIST
-                    }
-                }
-            }
-            // Empty / heading-only comment shell cleanup
-            if !should_prune && tc > 0u32 && tc <= 48u32 && pc == 0u16 && punc <= 1u32 && hc <= 1u8
-                && h1c == 0u8 && tblc == 0u8 && codec == 0u16 && !has_bq
-                && (out_f2 & F_HAS_TIME) == 0u16
-                && !node_is_comment_body_attr(raw, sdom, nd)
-                && (child_cmt_chrome || is_pure_comment_container(raw, sdom, nd))
-            {
-                collect_node_text_bounded_into(
-                    raw, sdom, keep, slot, elem_stats, text_ovf, i2, 64, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
-                )
-                let low_cmt_h: str = txt_buf.to_str() catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
-                if is_comment_section_heading(low_cmt_h.trim()) {
-                    should_prune = true
-                    out_f2 = out_f2 | F_CTA_LINK_BOX
-                }
-            }
-            // Orphaned badge/policy legend wrapper cleanup
-            if !should_prune && child_cmt_legend
-                && (tid == TAG_DIV || tid == TAG_SECTION || tid == TAG_DL || tid == TAG_UL)
-                && !is_pure_comment_container(raw, sdom, nd)
-                && tc < 600u32 && pc <= 3u16
-                && h1c == 0u8 && tblc == 0u8 && codec == 0u16 && !has_bq
-                && (out_f2 & F_HAS_TIME) == 0u16
-                && !node_is_comment_body_attr(raw, sdom, nd)
-            {
+        if is_cmt_box && !protect_semantic && !should_prune
+            && h1c == 0u8 && tblc == 0u8 && codec == 0u16 && !has_bq
+            && (out_f2 & F_HAS_TIME) == 0u16
+        {
+            let cw = try_prune_cmt_widget_chrome(
+                raw, sdom, keep, flags, slot, elem_stats, text_ovf,
+                nd, tid, i2, tc, pc, punc, hc, lcnt, direct_btnc,
+                out_f2, child_cmt_chrome, child_cmt_legend,
+                mut txt_buf, mut dfs_stack, mut dfs_tmp,
+            )
+            if cw.0 {
                 should_prune = true
-                out_f2 = out_f2 | F_CTA_LINK_BOX
+                out_f2 = cw.1
             }
         }
 
@@ -11009,6 +11088,7 @@ priv fn run_pass2_bottom_up(
             && (tid == TAG_SPAN || tid == TAG_META)
             && h1c == 0u8 && pc == 0u16 && tblc == 0u8 && codec == 0u16 && !has_bq
             && tc < 300u32
+            && !skip_long_attr_checks
             && is_non_body_microdata_span(raw, sdom, nd)
         {
             should_prune = true
@@ -11085,6 +11165,7 @@ priv fn run_pass2_bottom_up(
             && (tid == TAG_DIV || tid == TAG_SECTION || tid == TAG_SPAN || tid == TAG_P || tid == TAG_HEADER)
             && h1c == 0u8 && pc == 0u16 && tblc == 0u8 && codec == 0u16 && !has_bq
             && tc > 0u32 && tc < 180u32
+            && !skip_long_attr_checks
             && node_is_meta_credit(raw, sdom, nd)
         {
             should_prune = true
@@ -11128,6 +11209,7 @@ priv fn run_pass2_bottom_up(
         if !protect_semantic && !should_prune && ((tf & TF_CONTAINER) != 0u16 || tid == TAG_SPAN || tid == TAG_P)
             && h1c == 0u8 && tblc == 0u8 && codec == 0u16 && pc <= 1u16 && tc < 220u32
             && !(has_bq && (tid == TAG_DIV || tid == TAG_SECTION))
+            && !skip_long_attr_checks
             && has_chrome_class_token(raw, sdom, nd)
         {
             should_prune = true
@@ -11180,7 +11262,7 @@ priv fn run_pass2_bottom_up(
         if !should_prune && tid == TAG_ARTICLE
             && h1c == 0u8 && tblc == 0u8 && codec == 0u16 && lcnt >= 2u16
             && tc >= 60u32 && tc <= 4500u32 && tc64 * 100 < raw_body_chars * 85
-            && !is_article_body_attr(raw, sdom, nd)
+            && (skip_long_attr_checks || !is_article_body_attr(raw, sdom, nd))
             && starts_with_related_heading(raw, sdom, keep, slot, elem_stats, text_ovf, i2)
         {
             should_prune = true
@@ -11196,6 +11278,7 @@ priv fn run_pass2_bottom_up(
         if !should_prune
             && (tid == TAG_DIV || tid == TAG_LI || tid == TAG_SECTION || tid == TAG_FIGURE || tid == TAG_ARTICLE)
             && h1c == 0u8 && tc > 0u32 && tc64 * 100 < raw_body_chars * 50
+            && !skip_long_attr_checks
             && !is_article_body_attr(raw, sdom, nd)
             && is_cloned_carousel_item(raw, sdom, i2)
         {
@@ -11205,7 +11288,7 @@ priv fn run_pass2_bottom_up(
         // Gallery caption chrome pruning only when `skip_figures == true`
         if skip_figures && !protect_semantic && !should_prune
             && h1c == 0u8 && tblc == 0u8 && codec == 0u16
-            && tc > 0u32 && nd.attr_len > 0u8
+            && tc > 0u32 && !skip_long_attr_checks
         {
             if gallery_chrome_kind(raw, sdom, nd) == 1u8 && pc <= 2u16 && tc < 600u32 {
                 should_prune = true
@@ -11301,7 +11384,7 @@ priv fn run_pass2_bottom_up(
     if any_pruned_p2 {
         let i2b: u64 = 0
         while i2b < n {
-            let p: u64 = span_node(sdom, i2b).parent.to_u64()
+            let p: u64 = span_node_hot(sdom, i2b).parent.to_u64()
             if i2b > 0 && p < i2b && !keep[p] {
                 keep[i2b] = false
             }

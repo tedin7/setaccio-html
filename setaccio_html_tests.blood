@@ -3312,3 +3312,214 @@ test "test_wave33a_parse_html_dom_max_nodes_invariant_with_single_text_leaves" {
     assert det.nodes_allocated <= 25
     assert det.text == p1
 }
+
+test "test_wave33c_blogger_short_post_vs_massive_comments_block_no_hijack" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><head><title>Harbor Dusk</title></head><body><div id=\"content\"><div id=\"main\">")
+    buf.push_str("<div class=\"post hentry\"><h3 class=\"post-title\">Harbor Dusk</h3><div class=\"post-body\"><img src=\"dusk.jpg\"><br>Shot from the pier right after sunset.</div></div>")
+    buf.push_str("<div class=\"comments\" id=\"comments\"><h4>43 comments:</h4><dl id=\"comments-block\">")
+    buf.push_str("<dt class=\"comment-author\">Jennifer said...</dt><dd class=\"comment-body\"><p>Gorgeous evening light over the pier! Did you shoot this handheld on a wide prime or set up a travel tripod along the seawall?</p></dd>")
+    let i: u64 = 2
+    while i <= 23 {
+        buf.push_str("<dt class=\"comment-author\">Reader ")
+        buf.push_u64(i)
+        buf.push_str(" said...</dt><dd class=\"comment-body\"><p>Harbor reflection comment ")
+        buf.push_u64(i)
+        buf.push_str(": The deep twilight tones across the calm water and distant harbor markers look extraordinarily crisp after sunset, thank you for posting this photo.</p></dd>")
+        i += 1
+    }
+    buf.push_str("</dl></div></div>")
+    buf.push_str("<div id=\"sidebar\"><ul class=\"blogroll\">")
+    let j: u64 = 1
+    while j <= 5 {
+        buf.push_str("<li><a href=\"https://example.org/blogroll/")
+        buf.push_u64(j)
+        buf.push_str("\">Coastal Blogroll Link ")
+        buf.push_u64(j)
+        buf.push_str("</a></li>")
+        j += 1
+    }
+    buf.push_str("</ul></div></div></body></html>")
+    let html: str = bytes_to_str_safe(buf)
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Shot from the pier right after sunset.")
+    assert !plain.contains("43 comments")
+    assert !plain.contains("Jennifer said")
+    assert !plain.contains("Gorgeous evening light over the pier")
+    assert !plain.contains("Harbor reflection comment")
+    assert !plain.contains("Coastal Blogroll Link")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("Shot from the pier right after sunset.")
+    assert !res.markdown.contains("43 comments")
+    assert !res.markdown.contains("Jennifer said")
+    assert !res.markdown.contains("Gorgeous evening light over the pier")
+    assert !res.markdown.contains("Harbor reflection comment")
+    assert !res.markdown.contains("Coastal Blogroll Link")
+
+    let plain_cmt: str = extract_plain_text_with(html, extract_options_with_comments())
+    assert plain_cmt.contains("Shot from the pier right after sunset.")
+    assert plain_cmt.contains("Jennifer said")
+    assert plain_cmt.contains("Gorgeous evening light over the pier")
+    assert plain_cmt.contains("Harbor reflection comment 2")
+    assert plain_cmt.contains("Harbor reflection comment 23")
+    assert !plain_cmt.contains("Coastal Blogroll Link")
+}
+
+test "test_wave33c_wp_thesis_commentlist_and_html5_article_comments" {
+    let ba = std.bytes.Bytes.new()
+    ba.push_str("<html><head><title>Quick Demo</title></head><body><div id=\"content\">")
+    ba.push_str("<div class=\"post_box\"><h1>Quick Demo</h1><p>Watch this short clip of the deterministic parser benchmark.</p></div>")
+    ba.push_str("<div id=\"comments\"><div id=\"comments_intro\"><p>{ 43 comments... }</p></div><ol class=\"commentlist\">")
+    ba.push_str("<li class=\"alt\"><p>First reader reply with <code>let x = 1</code> and a small table:</p><table><tr><th>K</th><th>V</th></tr><tr><td>a</td><td>1</td></tr></table><a class=\"comment_reply_link\" href=\"#reply\">Reply</a></li>")
+    let i: u64 = 2
+    while i <= 25 {
+        ba.push_str("<li class=\"alt\"><p>Thesis comment ")
+        ba.push_u64(i)
+        ba.push_str(": Really impressive throughput numbers on single-threaded parsing, how does it handle deeply nested tables and malformed closing tags?</p><a class=\"comment_reply_link\" href=\"#reply\">Reply</a></li>")
+        i += 1
+    }
+    ba.push_str("</ol></div></div></body></html>")
+    let html_a: str = bytes_to_str_safe(ba)
+
+    let pa: str = extract_plain_text(html_a)
+    assert pa.contains("Watch this short clip of the deterministic parser benchmark.")
+    assert !pa.contains("43 comments")
+    assert !pa.contains("Thesis comment")
+    assert !pa.contains("First reader reply")
+
+    let ra: HtmlResult = extract_html(html_a)
+    assert ra.markdown.contains("Watch this short clip of the deterministic parser benchmark.")
+    assert !ra.markdown.contains("Thesis comment")
+    assert ra.tables.len() == 0
+
+    let pa_cmt: str = extract_plain_text_with(html_a, extract_options_with_comments())
+    assert pa_cmt.contains("Watch this short clip of the deterministic parser benchmark.")
+    assert pa_cmt.contains("Thesis comment 2")
+
+    let bb = std.bytes.Bytes.new()
+    bb.push_str("<html><head><title>Concise Post</title></head><body><div id=\"wrap\">")
+    bb.push_str("<article class=\"post has-comments\"><p>Concise post inside a WordPress has-comments article tag.</p></article>")
+    bb.push_str("<div id=\"comments\"><ol class=\"comment-list\">")
+    let k: u64 = 1
+    while k <= 19 {
+        bb.push_str("<li class=\"comment\"><article id=\"div-comment-")
+        bb.push_u64(k)
+        bb.push_str("\" class=\"comment-body\"><p>HTML5 nested article comment ")
+        bb.push_u64(k)
+        bb.push_str(": Long reader discussion paragraph verifying that article tags inside comments do not poison the comment container.</p></article></li>")
+        k += 1
+    }
+    bb.push_str("</ol></div></div></body></html>")
+    let html_b: str = bytes_to_str_safe(bb)
+
+    let pb: str = extract_plain_text(html_b)
+    assert pb.contains("Concise post inside a WordPress has-comments article tag.")
+    assert !pb.contains("HTML5 nested article comment")
+
+    let rb: HtmlResult = extract_html(html_b)
+    assert rb.markdown.contains("Concise post inside a WordPress has-comments article tag.")
+    assert !rb.markdown.contains("HTML5 nested article comment")
+
+    let pb_cmt: str = extract_plain_text_with(html_b, extract_options_with_comments())
+    assert pb_cmt.contains("Concise post inside a WordPress has-comments article tag.")
+    assert pb_cmt.contains("HTML5 nested article comment 1")
+}
+
+test "test_wave33c_classless_short_tutorial_and_nested_article_comments" {
+    let ba = std.bytes.Bytes.new()
+    ba.push_str("<html><head><title>3D Camera Tracking</title></head><body>")
+    ba.push_str("<nav><a href=\"/a\">Home</a> <a href=\"/b\">Tutorials</a> <a href=\"/c\">Products</a> <a href=\"/d\">Blog</a> <a href=\"/e\">Support</a> <a href=\"/f\">Forum</a></nav>")
+    ba.push_str("<div class=\"tutorial\"><h2>3D Camera Tracking</h2><p>Quick tutorial showing how to track 3D footage cleanly.</p></div>")
+    ba.push_str("<div id=\"comments\">")
+    let i: u64 = 1
+    while i <= 22 {
+        ba.push_str("<div class=\"comment\"><p>Tutorial comment ")
+        ba.push_u64(i)
+        ba.push_str(": Can someone share a link to the motion blur preset used in step four of the video compositing breakdown?</p></div>")
+        i += 1
+    }
+    ba.push_str("</div></body></html>")
+    let html_a: str = bytes_to_str_safe(ba)
+
+    let pa: str = extract_plain_text(html_a)
+    assert pa.contains("Quick tutorial showing how to track 3D footage cleanly.")
+    assert !pa.contains("Tutorial comment")
+
+    let ra: HtmlResult = extract_html(html_a)
+    assert ra.markdown.contains("Quick tutorial showing how to track 3D footage cleanly.")
+    assert !ra.markdown.contains("Tutorial comment")
+
+    let bb = std.bytes.Bytes.new()
+    bb.push_str("<html><head><title>Release 3.2</title></head><body><article><h1>Release 3.2</h1>")
+    bb.push_str("<p>Patch cuts peak slab allocation by forty percent on arm64.</p>")
+    bb.push_str("<div id=\"comments\">")
+    let k: u64 = 1
+    while k <= 20 {
+        bb.push_str("<div class=\"comment\"><p>Nested article comment ")
+        bb.push_u64(k)
+        bb.push_str(": Verified on linux-arm64 and x86_64 with zero regressions across all benchmark suites and deterministic outputs.</p></div>")
+        k += 1
+    }
+    bb.push_str("</div></article></body></html>")
+    let html_b: str = bytes_to_str_safe(bb)
+
+    let pb: str = extract_plain_text(html_b)
+    assert pb.contains("Patch cuts peak slab allocation by forty percent on arm64.")
+    assert !pb.contains("Nested article comment")
+
+    let rb: HtmlResult = extract_html(html_b)
+    assert rb.markdown.contains("Patch cuts peak slab allocation by forty percent on arm64.")
+    assert !rb.markdown.contains("Nested article comment")
+}
+
+test "test_wave33c_pure_forum_and_link_post_discussion_preserved" {
+    let ba = std.bytes.Bytes.new()
+    ba.push_str("<html><head><title>Forum Discussion</title></head><body>")
+    ba.push_str("<nav><a href=\"/\">Home</a> <a href=\"/topics\">Topics</a> <a href=\"/login\">Login</a></nav>")
+    ba.push_str("<div class=\"topbar\"><a href=\"/new\">New</a> <a href=\"/top\">Top</a> <a href=\"/ask\">Ask</a> <a href=\"/show\">Show</a></div>")
+    ba.push_str("<div id=\"comments\">")
+    let i: u64 = 1
+    while i <= 6 {
+        ba.push_str("<div class=\"comment\"><p>Standalone forum reply ")
+        ba.push_u64(i)
+        ba.push_str(": Slab-allocated DOM arenas avoid reallocation spikes while keeping traversal strictly linear on adversarial markup.</p></div>")
+        i += 1
+    }
+    ba.push_str("</div><footer>Copyright 2026 Example Forum</footer></body></html>")
+    let html_a: str = bytes_to_str_safe(ba)
+
+    let pa: str = extract_plain_text(html_a)
+    assert pa.contains("Standalone forum reply 1")
+    assert pa.contains("Standalone forum reply 6")
+    assert !pa.contains("Copyright 2026")
+
+    let ra: HtmlResult = extract_html(html_a)
+    assert ra.markdown.contains("Standalone forum reply 1")
+    assert ra.markdown.contains("Standalone forum reply 6")
+    assert !ra.markdown.contains("Copyright 2026")
+
+    let bb = std.bytes.Bytes.new()
+    bb.push_str("<html><head><title>Flat Arena HTML Parsing</title></head><body>")
+    bb.push_str("<header><a href=\"/\">Forum</a></header><main><h1>Flat Arena HTML Parsing</h1>")
+    bb.push_str("<div class=\"submission\"><a href=\"https://example.org/paper\">Flat Arena HTML Parsing (example.org)</a> <span>142 points by alice 3 hours ago | 43 comments</span></div>")
+    bb.push_str("<div id=\"comments\">")
+    let k: u64 = 1
+    while k <= 6 {
+        bb.push_str("<div class=\"comment\"><p>Link post technical reply ")
+        bb.push_u64(k)
+        bb.push_str(": Packing single-text-leaf elements into a free tag bit removes half of the arena nodes on real pages.</p></div>")
+        k += 1
+    }
+    bb.push_str("</div></main></body></html>")
+    let html_b: str = bytes_to_str_safe(bb)
+
+    let pb: str = extract_plain_text(html_b)
+    assert pb.contains("Link post technical reply 1")
+    assert pb.contains("Link post technical reply 6")
+
+    let rb: HtmlResult = extract_html(html_b)
+    assert rb.markdown.contains("Link post technical reply 1")
+    assert rb.markdown.contains("Link post technical reply 6")
+}

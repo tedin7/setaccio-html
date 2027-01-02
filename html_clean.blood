@@ -6806,6 +6806,17 @@ priv fn bytes_is_leading_meta_credit_text(bs: [u8]) -> bool {
 /// Deliberately excludes bare `"discussion"` and `"responses"`.
 priv fn is_comment_section_heading(low_t: str) -> bool {
     let s: str = low_t.trim()
+    if s.is_empty() || s.len() > 64 {
+        return false
+    }
+    // Strip balanced outer `{ ... }` or `[ ... ]` (e.g. WordPress Thesis `{ 43 comments... }`)
+    if s.len() >= 2 {
+        let b0: u8 = s.byte(0)
+        let be: u8 = s.byte(s.len() - 1)
+        if (b0 == '{' && be == '}') || (b0 == '[' && be == ']') {
+            s = s[1..s.len() - 1].trim()
+        }
+    }
     if s.is_empty() {
         return false
     }
@@ -6813,55 +6824,88 @@ priv fn is_comment_section_heading(low_t: str) -> bool {
         s = s[0..s.len() - 1].trim()
     }
     let n: u64 = s.len()
-    if n == 0 || n > 40 {
+    if n == 0 {
         return false
     }
     let sb: [u8] = s
-    if (phf_lookup_exact(sb, 0, n) & PHF_CMT_HEADING) != 0u32 {
+    if n <= 40 && (phf_lookup_exact(sb, 0, n) & PHF_CMT_HEADING) != 0u32 {
         return true
     }
-    // `<digits> comment(s)`
-    if n >= 9 && is_ascii_digit(s.byte(0)) {
+    // `<digits> comment(s)` with optional trailing `...`, UTF-8 ellipsis `…`, or `read them below`
+    if n >= 9 && is_ascii_digit(sb[0]) {
         let p: u64 = 0
-        while p < n && is_ascii_digit(s.byte(p)) {
+        while p < n && is_ascii_digit(sb[p]) {
             p += 1
         }
-        while p < n && is_ascii_ws(s.byte(p)) {
+        while p < n && is_ascii_ws(sb[p]) {
             p += 1
         }
-        let w: view str = s[p..n]
-        if w == "comment" || w == "comments" {
-            return true
+        let rest_st: u64 = 0
+        if bytes_match_at(sb, p, n, "comments") {
+            rest_st = p + 8
+        } else if bytes_match_at(sb, p, n, "comment") {
+            rest_st = p + 7
+        }
+        if rest_st > 0 {
+            if rest_st == n {
+                return true
+            }
+            let rb0: u8 = sb[rest_st]
+            if is_ascii_ws(rb0) || rb0 == '.' || rb0 == 0xE2u8 {
+                let r: u64 = rest_st
+                while r < n && is_ascii_ws(sb[r]) {
+                    r += 1
+                }
+                let had_ellipsis: bool = false
+                if r + 3 <= n && sb[r] == '.' && sb[r + 1] == '.' && sb[r + 2] == '.' {
+                    r += 3
+                    had_ellipsis = true
+                } else if r + 3 <= n && sb[r] == 0xE2u8 && sb[r + 1] == 0x80u8 && sb[r + 2] == 0xA6u8 {
+                    r += 3
+                    had_ellipsis = true
+                }
+                while r < n && is_ascii_ws(sb[r]) {
+                    r += 1
+                }
+                if r == n {
+                    return had_ellipsis
+                }
+                if bytes_match_at(sb, r, n, "read them below") {
+                    return true
+                }
+            }
         }
     }
     // `comment(s) (<digits>)`
-    let tail_st: u64 = if s.starts_with("comments") {
-        8
-    } else if s.starts_with("comment") {
-        7
-    } else {
-        0
-    }
-    if tail_st > 0 && tail_st < n {
-        let p: u64 = tail_st
-        while p < n && is_ascii_ws(s.byte(p)) {
-            p += 1
+    if n <= 40 {
+        let tail_st: u64 = if s.starts_with("comments") {
+            8
+        } else if s.starts_with("comment") {
+            7
+        } else {
+            0
         }
-        if p < n && s.byte(p) == '(' {
-            p += 1
-            while p < n && is_ascii_ws(s.byte(p)) {
+        if tail_st > 0 && tail_st < n {
+            let p: u64 = tail_st
+            while p < n && is_ascii_ws(sb[p]) {
                 p += 1
             }
-            let ds: u64 = p
-            while p < n && is_ascii_digit(s.byte(p)) {
+            if p < n && sb[p] == '(' {
                 p += 1
-            }
-            if p > ds {
-                while p < n && is_ascii_ws(s.byte(p)) {
+                while p < n && is_ascii_ws(sb[p]) {
                     p += 1
                 }
-                if p < n && s.byte(p) == ')' && p + 1 == n {
-                    return true
+                let ds: u64 = p
+                while p < n && is_ascii_digit(sb[p]) {
+                    p += 1
+                }
+                if p > ds {
+                    while p < n && is_ascii_ws(sb[p]) {
+                        p += 1
+                    }
+                    if p < n && sb[p] == ')' && p + 1 == n {
+                        return true
+                    }
                 }
             }
         }
@@ -8028,12 +8072,18 @@ priv fn run_link_hub_fallback(
     sdom: SpanDom,
     flags: [u16],
     raw_body_chars: u64,
+    pruned_cmt_box: bool,
     mut hub_keep: Vec<bool>,
 ) -> u64 {
     let n: u64 = span_node_count(sdom)
     let ci0: u64 = 0
     while ci0 < n {
-        hub_keep[ci0] = (flags[ci0] & F_PASS1_KEEP) != 0u16 && (flags[ci0] & F_HIDDEN_MAIN) == 0u16
+        let par: u64 = span_node(sdom, ci0).parent.to_u64()
+        let par_kept: bool = ci0 == 0 || par >= ci0 || hub_keep[par]
+        hub_keep[ci0] = par_kept
+            && (flags[ci0] & F_PASS1_KEEP) != 0u16
+            && (flags[ci0] & F_HIDDEN_MAIN) == 0u16
+            && (!pruned_cmt_box || (flags[ci0] & F_COMMENT_BOX) == 0u16)
         ci0 += 1
     }
 
@@ -9031,7 +9081,13 @@ priv fn run_pass1_mark_and_prune(
             if (span_node_tag_flags(nd0) & TF_RAW_SKIP) != 0u16 {
                 continue
             }
-            let art_m: bool = tid0 == TAG_ARTICLE || tid0 == TAG_MAIN || is_article_body_attr(raw, sdom, nd0)
+            let is_art_cmt: bool = !include_comments
+                && tid0 == TAG_ARTICLE && nd0.attr_len > 0u8
+                && node_may_be_comment_attr(raw, sdom, nd0)
+                && node_has_explicit_comment_attr(raw, sdom, nd0, true)
+            let art_m: bool = (tid0 == TAG_ARTICLE && !is_art_cmt)
+                || tid0 == TAG_MAIN
+                || is_article_body_attr(raw, sdom, nd0)
             let tbl_h1: bool = tid0 == TAG_TABLE || tid0 == TAG_H1
             let pc0: u32 = if tid0 == TAG_P { 1u32 } else { 0u32 }
             let ch0: u64 = span_first_child(nd0)
@@ -9079,6 +9135,9 @@ priv fn run_pass1_mark_and_prune(
         let f1: u16 = flags[i1]
         if i1 > 0 && p < i1 {
             f1 = f1 | (flags[p] & (F_RAW_SKIP | F_IN_HEADER | F_IN_MAIN | F_IN_ARTICLE | F_HIDDEN_MAIN | F_FIZZ_SUSPENSE))
+            if !include_comments && (flags[p] & F_COMMENT_BOX) != 0u16 {
+                f1 = f1 | F_COMMENT_BOX
+            }
             if !keep[p] {
                 keep[i1] = false
             }
@@ -9161,6 +9220,21 @@ priv fn run_pass1_mark_and_prune(
         }
         if keep[i1] && is_pruned_element_inner(raw, sdom, nd, allow_aside, allow_form) {
             keep[i1] = false
+        }
+        if !include_comments && keep[i1]
+            && (f1 & (F_RAW_SKIP | F_COMMENT_BOX | F_ART_OR_MAIN)) == 0u16
+            && span_node_is_elem(nd) && nd.attr_len > 0u8
+        {
+            if (tid1 == TAG_DIV || tid1 == TAG_SECTION || (tf1 & TF_LIST) != 0u16 || tid1 == TAG_DL || tid1 == TAG_ASIDE)
+                && !is_article_body_attr(raw, sdom, nd)
+                && !has_positive_article_attr(raw, sdom, nd)
+                && node_may_be_comment_attr(raw, sdom, nd)
+                && node_sidebar_or_widget_kind(raw, sdom, nd) == 0u8
+                && (is_pure_comment_container(raw, sdom, nd)
+                    || node_has_explicit_comment_attr(raw, sdom, nd, false))
+            {
+                f1 = f1 | F_COMMENT_BOX
+            }
         }
         if (f1 & F_RAW_SKIP) == 0u16 && span_node_is_elem(nd) {
             if tid1 == TAG_BUTTON {
@@ -9820,9 +9894,240 @@ priv fn prune_layout_table_sidebar_cells(
     (total_pruned, pruned_any)
 }
 
-/// Pass 2 + Pass 2b: Single bottom-up O(N) DP pass (child_idx > parent_idx invariant)
+/// Wave 33C: Zero-alloc structural proof that genuine non-comment post/article content
+/// exists outside `F_COMMENT_BOX` subtrees (protects pure forum / comment-only pages).
+priv fn has_genuine_non_comment_content(
+    raw: str,
+    sdom: SpanDom,
+    flags: [u16],
+    keep: [bool],
+    slot: [u32],
+    elem_stats: [NodeStats],
+    text_ovf: [TextOvf],
+) -> bool {
+    let n: u64 = span_node_count(sdom)
+    let post_box_non_link_chars: u64 = 0
+    let post_box_total_chars: u64 = 0
+    let p_non_link_chars: u64 = 0
+    let body_prose_non_link_chars: u64 = 0
+    let body_prose_punct: u64 = 0
+    let heading_non_link_chars: u64 = 0
+
+    let k: u64 = 0
+    while k < n {
+        if keep[k] && (flags[k] & (F_RAW_SKIP | F_COMMENT_BOX | F_IN_HEADER | F_HIDDEN_MAIN)) == 0u16 {
+            let nd: SpanNode = span_node(sdom, k)
+            let is_txt: bool = span_node_is_text(nd)
+            let is_inline: bool = !is_txt && span_node_has_inline_text(nd)
+            if is_txt || is_inline {
+                let ch_c: u64 = 0
+                let ch_p: u64 = 0
+                if is_txt {
+                    let cp = text_char_punct(slot, text_ovf, k)
+                    ch_c = cp.0.to_u64()
+                    ch_p = cp.1.to_u64()
+                } else {
+                    let v: u32 = slot[k]
+                    if (v & SLOT_INLINE_BIT) != 0u32 {
+                        ch_c = (v & SLOT_INLINE_TC_MASK).to_u64()
+                        ch_p = ((v >> SLOT_INLINE_PUNC_SHIFT) & SLOT_INLINE_PUNC_MASK).to_u64()
+                    } else {
+                        let cp = count_non_ws_and_punct(span_text_view(raw, sdom, nd))
+                        ch_c = cp.0
+                        ch_p = cp.1
+                    }
+                }
+                if ch_c > 0 {
+                    let in_a: bool = false
+                    let in_heading: bool = false
+                    let in_prose_tag: bool = false
+                    let in_post_box: bool = false
+                    let in_chrome: bool = false
+                    let anc: u64 = if is_inline { k } else { nd.parent.to_u64() }
+                    let hops: u64 = 0
+                    if is_inline || k > 0 {
+                        while hops < 12 && anc < n {
+                            let and0: SpanNode = span_node(sdom, anc)
+                            if span_node_is_elem(and0) {
+                                let atid: u8 = span_node_tag_id(and0)
+                                if atid == TAG_HTML || atid == TAG_BODY {
+                                    break
+                                }
+                                if !in_a && atid == TAG_A {
+                                    let a_sl: u32 = slot[anc]
+                                    let a_tc: u32 = if (a_sl & SLOT_INLINE_BIT) != 0u32 {
+                                        a_sl & SLOT_INLINE_TC_MASK
+                                    } else if ch_c <= 4 && !is_inline && nd.next_sibling == 0u32 {
+                                        ch_c.to_u32()
+                                    } else {
+                                        99u32
+                                    }
+                                    if !is_citation_fragment_anchor(raw, sdom, and0, a_tc) {
+                                        in_a = true
+                                    }
+                                }
+                                if (span_node_tag_flags(and0) & TF_HEADING) != 0u16 {
+                                    in_heading = true
+                                }
+                                if atid == TAG_P || atid == TAG_BLOCKQUOTE || atid == TAG_PRE {
+                                    in_prose_tag = true
+                                }
+                                if !in_post_box && atid != TAG_MAIN {
+                                    if atid == TAG_ARTICLE
+                                        || (and0.attr_len > 0u8
+                                            && (is_article_body_attr(raw, sdom, and0)
+                                                || has_positive_article_attr(raw, sdom, and0)
+                                                || node_semantic_multiplier(raw, sdom, and0) >= 2.8
+                                                || node_has_post_or_entry_token(raw, sdom, and0)))
+                                    {
+                                        in_post_box = true
+                                    }
+                                }
+                                if !in_post_box
+                                    && ((flags[anc] & F_IS_BTN) != 0u16
+                                        || (and0.attr_len > 0u8
+                                            && (is_pass3_chrome_container(raw, sdom, and0, flags[anc])
+                                                || node_boilerplate_attr_level(raw, sdom, and0) >= 2
+                                                || node_sidebar_or_widget_kind(raw, sdom, and0) > 0u8
+                                                || ((node_boilerplate_attr_level(raw, sdom, and0) == 1
+                                                    || node_is_meta_credit(raw, sdom, and0))
+                                                    && node_total_chars(sdom, slot, elem_stats, text_ovf, anc) < 420u32))))
+                                {
+                                    in_chrome = true
+                                    break
+                                }
+                            }
+                            if anc == 0 {
+                                break
+                            }
+                            let nxt_anc: u64 = and0.parent.to_u64()
+                            if nxt_anc >= anc {
+                                break
+                            }
+                            anc = nxt_anc
+                            hops += 1
+                        }
+                    }
+                    if !in_chrome {
+                        if in_post_box {
+                            post_box_total_chars += ch_c
+                            if !in_a {
+                                post_box_non_link_chars += ch_c
+                            }
+                        }
+                        if !in_a {
+                            if in_prose_tag {
+                                p_non_link_chars += ch_c
+                            }
+                            if in_heading {
+                                heading_non_link_chars += ch_c
+                            } else {
+                                body_prose_non_link_chars += ch_c
+                                body_prose_punct += ch_p
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        k += 1
+    }
+
+    let has_post_box_prose: bool = post_box_non_link_chars >= 28
+        && post_box_non_link_chars * 100 >= post_box_total_chars * 40
+    let has_p_prose: bool = p_non_link_chars >= 32
+    let has_heading_plus_body: bool = heading_non_link_chars >= 6
+        && body_prose_non_link_chars >= 20
+        && (p_non_link_chars >= 20 || body_prose_punct >= 1)
+        && heading_non_link_chars + body_prose_non_link_chars >= 30
+    let has_general_body_prose: bool = body_prose_non_link_chars >= 40 && body_prose_punct >= 1
+    has_post_box_prose || has_p_prose || has_heading_plus_body || has_general_body_prose
+}
+
+/// Wave 33C: Atomic post-Pass-2b pruning of deferred top-level `F_COMMENT_BOX` roots
+/// when `!include_comments` and genuine non-comment content exists on the page.
+/// Updates ancestor `elem_stats` in place via `sub_node_stats` and cascades `keep = false`.
+/// Returns `(added_cmp_pruned_chars, added_cmt_pruned_chars)`.
+priv fn run_pass2c_prune_comments(
+    raw: str,
+    sdom: SpanDom,
+    flags: [u16],
+    slot: [u32],
+    text_ovf: [TextOvf],
+    mut elem_stats: Vec<NodeStats>,
+    mut keep: Vec<bool>,
+) -> (u64, u64) {
+    if !has_genuine_non_comment_content(raw, sdom, flags, keep, slot, elem_stats, text_ovf) {
+        return (0, 0)
+    }
+    let n: u64 = span_node_count(sdom)
+    let added_cmp_pruned_chars: u64 = 0
+    let added_cmt_pruned_chars: u64 = 0
+    let pruned_any: bool = false
+
+    let r: u64 = 0
+    while r < n {
+        if keep[r] && (flags[r] & (F_COMMENT_BOX | F_ART_OR_MAIN | F_RAW_SKIP)) == F_COMMENT_BOX {
+            let rnd: SpanNode = span_node(sdom, r)
+            if span_node_is_elem(rnd) {
+                let par_r: u64 = rnd.parent.to_u64()
+                let is_top_root: bool = r == 0 || par_r >= r || (flags[par_r] & F_COMMENT_BOX) == 0u16
+                if is_top_root {
+                    let rst: NodeStats = elem_stat(sdom, slot, elem_stats, r)
+                    if ns_h1_count(rst) == 0u8 {
+                        keep[r] = false
+                        pruned_any = true
+                        let r_tc64: u64 = rst.total_chars.to_u64()
+                        added_cmt_pruned_chars += r_tc64
+                        if (flags[r] & F_IN_HEADER) == 0u16 {
+                            added_cmp_pruned_chars += r_tc64
+                        }
+                        if r > 0 && par_r < r {
+                            let a: u64 = par_r
+                            let hops: u64 = 0
+                            while a < n && hops < 256 {
+                                if keep[a] {
+                                    let sl_a: u32 = slot[a]
+                                    if (sl_a & SLOT_INLINE_BIT) == 0u32 && sl_a > 1u32 {
+                                        elem_stats[sl_a.to_u64()] = sub_node_stats(elem_stats[sl_a.to_u64()], rst)
+                                    }
+                                }
+                                if a == 0 {
+                                    break
+                                }
+                                let na: u64 = span_node(sdom, a).parent.to_u64()
+                                if na >= a {
+                                    break
+                                }
+                                a = na
+                                hops += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        r += 1
+    }
+
+    if pruned_any {
+        let i2c: u64 = 0
+        while i2c < n {
+            let p: u64 = span_node(sdom, i2c).parent.to_u64()
+            if i2c > 0 && p < i2c && !keep[p] {
+                keep[i2c] = false
+            }
+            i2c += 1
+        }
+    }
+
+    (added_cmp_pruned_chars, added_cmt_pruned_chars)
+}
+
+/// Pass 2 + Pass 2b + Pass 2c: Single bottom-up O(N) DP pass (child_idx > parent_idx invariant)
 /// with citation-anchor exclusion, `F_REF_LIST` propagation, structural/density pruning,
-/// Bloom 3-shingle novelty guard, and top-down keep=false cascade.
+/// Bloom 3-shingle novelty guard, top-down keep=false cascade, and atomic comment pruning.
+/// Returns `(cmp_pruned_chars, pruned_cmt_box)`.
 priv fn run_pass2_bottom_up(
     raw: str,
     sdom: SpanDom,
@@ -9835,9 +10140,11 @@ priv fn run_pass2_bottom_up(
     mut elem_stats: Vec<NodeStats>,
     mut flags: Vec<u16>,
     mut keep: Vec<bool>,
-) -> u64 {
+) -> (u64, bool) {
     let n: u64 = span_node_count(sdom)
     let cmp_pruned_chars: u64 = 0
+    let pruned_cmt_chars: u64 = 0
+    let has_pending_cmt_root: bool = false
     let any_pruned_p2: bool = false
     let txt_buf = std.bytes.Bytes.with_capacity(256)
     let btn_buf = std.bytes.Bytes.with_capacity(128)
@@ -9942,6 +10249,8 @@ priv fn run_pass2_bottom_up(
         let child_has_time: bool = false
         let child_ref_list: bool = false
         let is_cmt_box: bool = include_comments && (f2 & F_COMMENT_BOX) != 0u16
+        let defer_cmt_box: bool = !include_comments && (f2 & F_COMMENT_BOX) != 0u16
+        let child_has_cmt_box: bool = false
         let child_cmt_chrome: bool = false
         let child_cmt_legend: bool = false
 
@@ -9970,6 +10279,9 @@ priv fn run_pass2_bottom_up(
                         let ch_v: u32 = slot[ch]
                         let cf: u16 = flags[ch]
                         if keep[ch] {
+                            if !include_comments && (cf & F_COMMENT_BOX) != 0u16 {
+                                child_has_cmt_box = true
+                            }
                             if (ch_v & SLOT_INLINE_BIT) != 0u32 {
                                 let ch_tc: u32 = ch_v & SLOT_INLINE_TC_MASK
                                 let ch_punc: u32 = (ch_v >> SLOT_INLINE_PUNC_SHIFT) & SLOT_INLINE_PUNC_MASK
@@ -10508,7 +10820,7 @@ priv fn run_pass2_bottom_up(
 
         // Unbounded GDPR / IAB CMP consent modal, unbounded explicit comments (when include_comments == false),
         // and heavy multi-paragraph boilerplate sections (allows codec > 0 for plural/compound comment containers).
-        if !protect_semantic && !is_cmt_box && !should_prune && tc > 0u32
+        if !protect_semantic && !is_cmt_box && !defer_cmt_box && !should_prune && tc > 0u32
             && nd.attr_len > 0u8
             && (tid == TAG_DIV || tid == TAG_SECTION || (tf & TF_LIST) != 0u16 || tid == TAG_DL || tid == TAG_HEADER)
             && h1c == 0u8 && tblc == 0u8
@@ -10537,6 +10849,8 @@ priv fn run_pass2_bottom_up(
                     }
                     if pos_art_state != 2u8 {
                         should_prune = true
+                        out_f2 = out_f2 | F_COMMENT_BOX
+                        pruned_cmt_chars += tc64
                         if (f2 & F_IN_HEADER) == 0u16 {
                             cmp_pruned_chars += tc64
                         }
@@ -10552,6 +10866,8 @@ priv fn run_pass2_bottom_up(
                 }
                 if pos_art_state != 2u8 {
                     should_prune = true
+                    out_f2 = out_f2 | F_COMMENT_BOX
+                    pruned_cmt_chars += tc64
                     if (f2 & F_IN_HEADER) == 0u16 {
                         cmp_pruned_chars += tc64
                     }
@@ -10579,7 +10895,7 @@ priv fn run_pass2_bottom_up(
         }
 
         // Fast-path explicit comment <li> pruning when include_comments == false
-        if !include_comments && !protect_semantic && !should_prune && tid == TAG_LI
+        if !include_comments && !protect_semantic && !defer_cmt_box && !should_prune && tid == TAG_LI
             && tc > 0u32 && h1c == 0u8 && tblc == 0u8 && codec == 0u16
             && nd.attr_len > 0u8
             && (raw_body_chars >= tc64 + 100 || tc64 * 100 < raw_body_chars * 95)
@@ -10587,6 +10903,8 @@ priv fn run_pass2_bottom_up(
             && !has_positive_article_attr(raw, sdom, nd)
         {
             should_prune = true
+            out_f2 = out_f2 | F_COMMENT_BOX
+            pruned_cmt_chars += tc64
             if (f2 & F_IN_HEADER) == 0u16 {
                 cmp_pruned_chars += tc64
             }
@@ -10671,7 +10989,9 @@ priv fn run_pass2_bottom_up(
 
         // DR #2 Section 3.2: Class-name-independent 512B Bloom 3-shingle novelty guard
         // for large obfuscated templated CMP/vendor-list containers
-        if !protect_semantic && !protect_ref_list && !is_cmt_box && !should_prune && tc >= 3500u32
+        if !protect_semantic && !protect_ref_list && !is_cmt_box && !defer_cmt_box
+            && !(!include_comments && child_has_cmt_box)
+            && !should_prune && tc >= 3500u32
             && (tid == TAG_DIV || tid == TAG_SECTION || (tf & TF_LIST) != 0u16 || tid == TAG_DL)
             && h1c == 0u8 && tblc == 0u8 && codec == 0u16 && !has_bq
         {
@@ -10715,7 +11035,7 @@ priv fn run_pass2_bottom_up(
         }
 
         // Class-agnostic structural comment-section pruning (include_comments == false ONLY)
-        if !include_comments && !protect_semantic && !protect_ref_list && !should_prune
+        if !include_comments && !protect_semantic && !protect_ref_list && !defer_cmt_box && !should_prune
             && (tid == TAG_DIV || tid == TAG_SECTION || (tf & TF_LIST) != 0u16)
             && h1c == 0u8 && tblc == 0u8 && codec == 0u16
             && teff10 >= 50u32 && tc > 0u32 && tc64 * 100 < raw_body_chars * 85
@@ -10729,6 +11049,8 @@ priv fn run_pass2_bottom_up(
                         && count_comment_hrefs_bounded(raw, sdom, keep, i2) >= 4)
                 {
                     should_prune = true
+                    out_f2 = out_f2 | F_COMMENT_BOX
+                    pruned_cmt_chars += tc64
                     if (f2 & F_IN_HEADER) == 0u16 {
                         cmp_pruned_chars += tc64
                     }
@@ -10966,6 +11288,11 @@ priv fn run_pass2_bottom_up(
                     out_f2 = out_f2 | F_DENSE_LIST
                 }
             }
+            if defer_cmt_box
+                && (i2 == 0 || nd.parent.to_u64() >= n || (flags[nd.parent.to_u64()] & F_COMMENT_BOX) == 0u16)
+            {
+                has_pending_cmt_root = true
+            }
         }
         flags[i2] = out_f2
     }
@@ -10982,7 +11309,16 @@ priv fn run_pass2_bottom_up(
         }
     }
 
-    cmp_pruned_chars
+    // Pass 2c (Wave 33C): Atomic comment-section pruning once non-comment content is proven
+    if !include_comments && has_pending_cmt_root {
+        let p2c = run_pass2c_prune_comments(
+            raw, sdom, flags, slot, text_ovf, mut elem_stats, mut keep,
+        )
+        cmp_pruned_chars += p2c.0
+        pruned_cmt_chars += p2c.1
+    }
+
+    (cmp_pruned_chars, pruned_cmt_chars >= 120)
 }
 
 priv fn contains_u64(xs: [u64], v: u64) -> bool {
@@ -11934,7 +12270,8 @@ priv fn run_pass3_select_root(
     while i3 < n {
         let nd: SpanNode = span_node(sdom, i3)
         if span_node_is_elem(nd) && keep[i3] && ((span_node_tag_flags(nd) & TF_MAIN_CAND) != 0u16 || ((flags[i3] & F_ART_OR_MAIN) != 0u16 && is_article_body_attr(raw, sdom, nd))) {
-            if span_node_tag_id(nd) == TAG_BODY && !has_body {
+            let tid3: u8 = span_node_tag_id(nd)
+            if tid3 == TAG_BODY && !has_body {
                 body_idx = i3
                 has_body = true
             }
@@ -11944,7 +12281,14 @@ priv fn run_pass3_select_root(
                 fallback_chars = tc
                 fallback_idx = i3
             }
-            if tc >= 40 || st3.table_count > 0u8 || st3.code_count > 0u16 {
+            let short_post_cand: bool = !include_comments && tc >= 28 && tc < 40
+                && tid3 != TAG_BODY
+                && (tid3 == TAG_ARTICLE
+                    || is_article_body_attr(raw, sdom, nd)
+                    || has_positive_article_attr(raw, sdom, nd)
+                    || node_semantic_multiplier(raw, sdom, nd) >= 2.8
+                    || node_has_post_or_entry_token(raw, sdom, nd))
+            if tc >= 40 || st3.table_count > 0u8 || st3.code_count > 0u16 || short_post_cand {
                 let lc3: u64 = st3.link_chars.to_u64()
                 let teff10_3: u64 = ns_teff10(st3).to_u64()
                 let raw_sc: f64 = node_prose_score(
@@ -12038,10 +12382,11 @@ priv fn run_pass3_select_root(
                     sc = sc * 0.15
                 }
                 let is_pass3_cmt: bool = !include_comments
-                    && node_may_be_comment_attr(raw, sdom, nd)
-                    && !is_article_body_attr(raw, sdom, nd)
-                    && !has_positive_article_attr(raw, sdom, nd)
-                    && is_pure_comment_container(raw, sdom, nd)
+                    && ((flags[i3] & F_COMMENT_BOX) != 0u16
+                        || (node_may_be_comment_attr(raw, sdom, nd)
+                            && !is_article_body_attr(raw, sdom, nd)
+                            && !has_positive_article_attr(raw, sdom, nd)
+                            && is_pure_comment_container(raw, sdom, nd)))
                 if is_pass3_cmt {
                     let better_cmt: bool = false
                     if sc > best_cmt_score {
@@ -12295,6 +12640,7 @@ priv fn run_pass3_select_root(
                                     let descent_ok: bool = tight_ok || hd_ok || (ab_stats_ok && is_ab) || short_dom_dense || short_dom_sem
                                     if descent_ok
                                         && (is_layout_descent_child(span_node_tag_id(cnd), ch_nd, flags[ch]) || is_ab)
+                                        && !(!include_comments && (flags[ch] & F_COMMENT_BOX) != 0u16)
                                         && !(!include_comments
                                             && !is_ab
                                             && !has_positive_article_attr(raw, sdom, ch_nd)
@@ -13234,6 +13580,7 @@ priv fn run_pass3b_trim_envelope(
                 if ch_w > env_idx && keep[ch_w] {
                     let ch_nd: SpanNode = span_node(sdom, ch_w)
                     if span_node_is_elem(ch_nd)
+                        && !(!include_comments && (flags[ch_w] & F_COMMENT_BOX) != 0u16)
                         && (span_node_tag_id(ch_nd) == TAG_DIV || span_node_tag_id(ch_nd) == TAG_SECTION
                             || span_node_tag_id(ch_nd) == TAG_ARTICLE || span_node_tag_id(ch_nd) == TAG_MAIN)
                         && elem_stat(sdom, slot, elem_stats, ch_w).total_chars.to_u64() * 100 >= env_tc * 85
@@ -13592,7 +13939,7 @@ priv fn run_pass3b_trim_envelope(
 /// Allocates `slot` (4 B/node), `text_ovf`, and element-only `elem_stats` (24 B/kept-element)
 /// inside this helper so all three are dropped and freed BEFORE `select_main_content_span_opts`
 /// considers `run_link_hub_fallback`.
-/// Returns `(cur, surviving_chars, eff_raw_body_chars, is_clean_short_post)`.
+/// Returns `(cur, surviving_chars, eff_raw_body_chars, is_clean_short_post, pruned_cmt_box)`.
 priv fn run_clean_pipeline_main(
     raw: str,
     sdom: SpanDom,
@@ -13600,7 +13947,7 @@ priv fn run_clean_pipeline_main(
     skip_figures: bool,
     mut flags: Vec<u16>,
     mut keep: Vec<bool>,
-) -> (u64, u64, u64, bool) {
+) -> (u64, u64, u64, bool, bool) {
     let n: u64 = span_node_count(sdom)
     let slot: Vec<u32> = Vec.filled(n, 0u32)
     let text_ovf: Vec<TextOvf> = []
@@ -13624,7 +13971,7 @@ priv fn run_clean_pipeline_main(
         heading_count: 0u8,
         table_count: 0u8,
     }
-    let cmp_pruned_chars: u64 = run_pass2_bottom_up(
+    let p2 = run_pass2_bottom_up(
         raw,
         sdom,
         raw_body_chars,
@@ -13637,6 +13984,8 @@ priv fn run_clean_pipeline_main(
         mut flags,
         mut keep,
     )
+    let cmp_pruned_chars: u64 = p2.0
+    let pruned_cmt_box: bool = p2.1
     let init_cur: u64 = run_pass3_select_root(raw, sdom, flags, slot, elem_stats, keep, include_comments)
     let p3b = run_pass3b_trim_envelope(
         raw, sdom, flags, slot, elem_stats, text_ovf, include_comments, mut keep, init_cur,
@@ -13649,7 +13998,7 @@ priv fn run_clean_pipeline_main(
         0
     }
     let is_clean_short_post: bool = false
-    if surviving_chars >= 55 && surviving_chars < 220 && out_cur < n {
+    if surviving_chars >= 28 && surviving_chars < 220 && out_cur < n {
         let cur_nd: SpanNode = span_node(sdom, out_cur)
         if span_node_is_elem(cur_nd) {
             let cur_tid: u8 = span_node_tag_id(cur_nd)
@@ -13659,6 +14008,7 @@ priv fn run_clean_pipeline_main(
             let cur_nl: u64 = if cur_tc > cur_lc { cur_tc - cur_lc } else { 0 }
             let cur_p: u64 = cur_st.p_count.to_u64()
             let cur_h1: u64 = ns_h1_count(cur_st).to_u64()
+            let cur_hc: u64 = cur_st.heading_count.to_u64()
             let cur_punct: u64 = ns_punct_count(cur_st).to_u64()
             let cur_is_chrome: bool = is_pass3_chrome_container(raw, sdom, cur_nd, flags[out_cur])
                 || node_boilerplate_attr_level(raw, sdom, cur_nd) > 0
@@ -13668,14 +14018,17 @@ priv fn run_clean_pipeline_main(
                 || has_positive_article_attr(raw, sdom, cur_nd)
                 || node_semantic_multiplier(raw, sdom, cur_nd) >= 2.8
                 || node_has_post_or_entry_token(raw, sdom, cur_nd)
-            is_clean_short_post = !cur_is_chrome && cur_tid != TAG_BODY
-                && ((surviving_chars >= 120 && cur_nl >= 110 && cur_lc * 100 < cur_tc * 30
+            is_clean_short_post = !cur_is_chrome
+                && ((cur_tid != TAG_BODY && surviving_chars >= 120 && cur_nl >= 110 && cur_lc * 100 < cur_tc * 30
                         && cur_p >= 1 && cur_punct >= 2 && eff_raw_body_chars <= surviving_chars * 8)
-                    || (is_post_container && cur_nl >= 45 && cur_lc * 100 < cur_tc * 35
-                        && (cur_p >= 1 || cur_h1 >= 1) && cur_punct >= 1))
+                    || (cur_tid != TAG_BODY && surviving_chars >= 55 && is_post_container && cur_nl >= 45
+                        && cur_lc * 100 < cur_tc * 35 && (cur_p >= 1 || cur_h1 >= 1) && cur_punct >= 1)
+                    || (pruned_cmt_box && cur_nl >= 28 && cur_lc * 100 < cur_tc * 45
+                        && (is_post_container || cur_p >= 1 || cur_hc >= 1 || cur_punct >= 1)
+                        && (cur_tid != TAG_BODY || (cur_lc * 100 < cur_tc * 35 && (cur_p >= 1 || (cur_hc >= 1 && cur_punct >= 1))))))
         }
     }
-    (out_cur, surviving_chars, eff_raw_body_chars, is_clean_short_post)
+    (out_cur, surviving_chars, eff_raw_body_chars, is_clean_short_post, pruned_cmt_box)
 }
 
 /// Wave 1 O(N) DP boilerplate cleaner & main-content root selector with opt-in comment
@@ -13707,9 +14060,10 @@ priv fn select_main_content_span_opts(
     let surviving_chars: u64 = main_res.1
     let eff_raw_body_chars: u64 = main_res.2
     let is_clean_short_post: bool = main_res.3
+    let pruned_cmt_box: bool = main_res.4
 
     if !is_clean_short_post && surviving_chars < 220 && eff_raw_body_chars >= 200 && eff_raw_body_chars > surviving_chars * 2 {
-        let hub_root: u64 = run_link_hub_fallback(raw, sdom, flags, eff_raw_body_chars, mut keep)
+        let hub_root: u64 = run_link_hub_fallback(raw, sdom, flags, eff_raw_body_chars, pruned_cmt_box, mut keep)
         return (hub_root, move keep)
     }
 

@@ -758,10 +758,12 @@ priv fn str_boilerplate_level(raw: str) -> u64 {
                     {
                         return 2
                     }
-                    if level == 0 && (tok == "sidebar" || tok == "sidenav"
-                        || tok == "share" || tok == "social")
-                    {
-                        level = 1
+                    if level == 0 {
+                        if tok == "sidenav" || tok == "share" || tok == "social" {
+                            level = 1
+                        } else if tok == "sidebar" && low_has_sidebar_token(normalize_attr_lower(low)) {
+                            level = 1
+                        }
                     }
                 }
             } else if b0 == 'p' {
@@ -880,6 +882,688 @@ priv fn node_boilerplate_attr_level(dom: HtmlDom, nd: HtmlNode) -> u64 {
     best
 }
 
+priv fn eq_ascii_ci(s: str, target_lower: str) -> bool {
+    let n: u64 = s.len()
+    if n != target_lower.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < n {
+        if to_lower_ascii(s.byte(i)) != target_lower.byte(i) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn is_comment_prev_guard(tok: str) -> bool {
+    let tl: u64 = tok.len()
+    if tl < 2 || tl > 7 {
+        return false
+    }
+    let b0: u8 = tok.byte(0)
+    (b0 == 'n' && tl == 2 && tok == "no")
+        || (b0 == 'i' && tl == 2 && tok == "is")
+        || (b0 == 'h' && tl == 3 && tok == "has")
+        || (b0 == 'c' && tl == 3 && tok == "can")
+        || (b0 == 'w' && tl == 4 && tok == "with")
+        || (b0 == 's' && tl == 4 && tok == "show")
+        || (b0 == 'h' && tl == 4 && tok == "hide")
+        || (b0 == 'a' && tl == 5 && tok == "allow")
+        || (b0 == 'e' && tl == 6 && tok == "enable")
+        || (b0 == 'd' && tl == 7 && tok == "disable")
+        || (b0 == 'w' && tl == 7 && tok == "without")
+}
+
+priv fn is_comment_next_guard(tok: str) -> bool {
+    let tl: u64 = tok.len()
+    if tl < 3 || tl > 10 {
+        return false
+    }
+    let b0: u8 = tok.byte(0)
+    if b0 == 'n' {
+        (tl == 3 && tok == "num") || (tl == 6 && tok == "number")
+    } else if b0 == 'o' {
+        tl == 4 && tok == "open"
+    } else if b0 == 'l' {
+        tl == 4 && tok == "link"
+    } else if b0 == 'c' {
+        (tl == 5 && tok == "count") || (tl == 6 && tok == "closed")
+    } else if b0 == 'p' {
+        tl == 6 && tok == "policy"
+    } else if b0 == 's' {
+        tl == 6 && tok == "status"
+    } else if b0 == 'e' {
+        tl == 7 && tok == "enabled"
+    } else if b0 == 'a' {
+        tl == 7 && tok == "allowed"
+    } else if b0 == 'd' {
+        tl == 8 && tok == "disabled"
+    } else if b0 == 'g' {
+        tl == 10 && tok == "guidelines"
+    } else {
+        false
+    }
+}
+
+priv fn is_sidebar_prev_guard(tok: str) -> bool {
+    let tl: u64 = tok.len()
+    if tl < 2 || tl > 7 {
+        return false
+    }
+    let b0: u8 = tok.byte(0)
+    (b0 == 'n' && tl == 2 && tok == "no")
+        || (b0 == 'i' && tl == 2 && tok == "is")
+        || (b0 == 'h' && tl == 3 && tok == "has")
+        || (b0 == 'w' && tl == 4 && tok == "with")
+        || (b0 == 'w' && tl == 7 && tok == "without")
+}
+
+priv fn is_page_wrapper_token(tok: str) -> bool {
+    let tl: u64 = tok.len()
+    if tl < 4 || tl > 7 {
+        return false
+    }
+    let b0: u8 = tok.byte(0)
+    (b0 == 'b' && tl == 4 && tok == "body")
+        || (b0 == 'p' && tl == 4 && tok == "page")
+        || (b0 == 's' && tl == 4 && tok == "site")
+        || (b0 == 'l' && tl == 6 && tok == "layout")
+        || (b0 == 'c' && tl == 7 && tok == "content")
+        || (b0 == 'w' && tl == 7 && tok == "wrapper")
+}
+
+/// True when a normalized lowercase attribute string contains an unguarded `sidebar`
+/// token and does not co-occur with page-wrapper tokens.
+priv fn low_has_sidebar_token(low: str) -> bool {
+    let n: u64 = low.len()
+    if n < 7 || !low.contains("sidebar") {
+        return false
+    }
+    let has_sidebar: bool = false
+    let has_wrapper: bool = false
+    let prev_is_guard: bool = false
+    let i: u64 = 0
+    while i < n {
+        while i < n && low.byte(i) == ' ' {
+            i += 1
+        }
+        let st: u64 = i
+        while i < n && low.byte(i) != ' ' {
+            i += 1
+        }
+        if i > st {
+            let tok: str = low[st..i]
+            if tok.len() == 7 && tok == "sidebar" {
+                if !prev_is_guard {
+                    has_sidebar = true
+                }
+            } else if is_page_wrapper_token(tok) {
+                has_wrapper = true
+            }
+            prev_is_guard = is_sidebar_prev_guard(tok)
+        }
+    }
+    has_sidebar && !has_wrapper
+}
+
+/// True when a normalized lowercase attribute carries a comment-state/topic guard phrase.
+priv fn has_comment_state_guard(low: str) -> bool {
+    let n: u64 = low.len()
+    if n < 11 {
+        return false
+    }
+    if low.contains("form allowed") {
+        return true
+    }
+    if !low.contains("comment") {
+        return false
+    }
+    low.contains("has comments") || low.contains("no comments")
+        || low.contains("with comments") || low.contains("without comments")
+        || low.contains("allow comments") || low.contains("enable comments")
+        || low.contains("disable comments") || low.contains("comments open")
+        || low.contains("comments closed") || low.contains("comment open")
+        || low.contains("comment closed") || low.contains("comment enabled")
+        || low.contains("comment disabled") || low.contains("comments enabled")
+        || low.contains("comments disabled") || low.contains("comment status")
+        || low.contains("comment count") || low.contains("comments count")
+        || low.contains("comment policy") || low.contains("comment guidelines")
+        || low.contains("comment link") || low.contains("comments link")
+}
+
+priv fn eq_bytes_ci_at(s: str, st: u64, target_lower: str) -> bool {
+    let tn: u64 = target_lower.len()
+    if st + tn > s.len() {
+        return false
+    }
+    let j: u64 = 0
+    while j < tn {
+        if to_lower_ascii(s.byte(st + j)) != target_lower.byte(j) {
+            return false
+        }
+        j += 1
+    }
+    true
+}
+
+/// Zero-alloc case-insensitive pre-filter for attributes that may reference comments.
+priv fn str_may_be_comment_attr(s: str) -> bool {
+    let n: u64 = s.len()
+    if n < 5 {
+        return false
+    }
+    let i: u64 = 0
+    while i < n {
+        let lb: u8 = to_lower_ascii(s.byte(i))
+        let rem: u64 = n - i
+        if lb == 'c' {
+            if rem >= 7 && eq_bytes_ci_at(s, i, "comment") {
+                return true
+            }
+            if rem >= 5 && eq_bytes_ci_at(s, i, "coral") {
+                return true
+            }
+        } else if lb == 'd' && rem >= 6 && eq_bytes_ci_at(s, i, "disqus") {
+            return true
+        } else if lb == 'l' && rem >= 8 && eq_bytes_ci_at(s, i, "livefyre") {
+            return true
+        } else if lb == 's' && rem >= 6 && eq_bytes_ci_at(s, i, "spotim") {
+            return true
+        } else if lb == 'v' && rem >= 8 && eq_bytes_ci_at(s, i, "viafoura") {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn node_may_be_comment_attr(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
+        return false
+    }
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" || an == "aria-label" || an == "data-testid" {
+            if str_may_be_comment_attr(dom.attrs_pool[ai].value) {
+                return true
+            }
+        }
+        ai += 1
+    }
+    false
+}
+
+/// Detect explicit comment containers/items on an already-normalized lowercase attribute.
+priv fn low_explicit_comment_match(low: str, allow_singular: bool) -> bool {
+    let n: u64 = low.len()
+    if n < 6 {
+        return false
+    }
+    let has_space: bool = false
+    if n >= 10 {
+        let si: u64 = 0
+        while si < n {
+            if low.byte(si) == ' ' {
+                has_space = true
+                break
+            }
+            si += 1
+        }
+    }
+    if has_space && n >= 10
+        && (low.contains("comment") || low.contains("disqus") || low.contains("coral"))
+    {
+        if low.contains("comment section") || low.contains("comment list")
+            || low.contains("comment box") || low.contains("comment area")
+            || low.contains("comment wrapper") || low.contains("comment container")
+            || low.contains("comments area") || low.contains("comments section")
+            || low.contains("comments wrapper") || low.contains("disqus thread")
+            || low.contains("coral talk") || low.contains("user comments")
+            || low.contains("reader comments") || low.contains("comments list")
+            || low.contains("comment thread") || low.contains("article comments")
+            || low.contains("post comments") || low.contains("story comments")
+            || low.contains("comment text") || low.contains("comment body")
+            || low.contains("comment content") || low.contains("comment item")
+            || low.contains("comment wrap") || low.contains("comments wrap")
+            || low.contains("comment block") || low.contains("comments block")
+            || low.contains("comments container") || low.contains("comment master list")
+            || low.contains("comments displayed") || low.contains("comments items")
+            || low.contains("dsq comments") || low.contains("discussion comments")
+            || low.contains("blog comments") || low.contains("individual comment")
+        {
+            return true
+        }
+    }
+    let i: u64 = 0
+    let prev_is_guard: bool = false
+    while i < n {
+        while i < n && low.byte(i) == ' ' {
+            i += 1
+        }
+        let st: u64 = i
+        while i < n && low.byte(i) != ' ' {
+            i += 1
+        }
+        let tl: u64 = i - st
+        if tl == 0 {
+            continue
+        }
+        let tok: str = low[st..i]
+        if tl >= 6 && tl <= 17 {
+            let b0: u8 = low.byte(st)
+            if b0 == 'c' {
+                if tok == "commentlist" || tok == "commentslist"
+                    || tok == "commenttext" || tok == "commentcontent"
+                    || tok == "commentbody" || tok == "commentitem"
+                    || tok == "commentwrap" || tok == "commentblock"
+                    || tok == "commentbox" || tok == "commentthread"
+                    || tok == "commentcontainer"
+                {
+                    return true
+                }
+                if tl == 8 && tok == "comments" {
+                    if !prev_is_guard && !has_comment_state_guard(low) {
+                        return true
+                    }
+                } else if allow_singular && tl == 7 && tok == "comment" {
+                    if !prev_is_guard && !has_comment_state_guard(low) {
+                        let ni: u64 = i
+                        while ni < n && low.byte(ni) == ' ' {
+                            ni += 1
+                        }
+                        let nst: u64 = ni
+                        while ni < n && low.byte(ni) != ' ' {
+                            ni += 1
+                        }
+                        let next_is_guard: bool = ni > nst && is_comment_next_guard(low[nst..ni])
+                        if !next_is_guard {
+                            return true
+                        }
+                    }
+                }
+            } else if b0 == 'i' {
+                if tl == 17 && tok == "individualcomment" {
+                    return true
+                }
+            } else if b0 == 'b' {
+                if tl == 12 && tok == "blogcomments" {
+                    return true
+                }
+            } else if b0 == 'd' {
+                if tl == 6 && tok == "disqus" {
+                    return true
+                }
+            } else if b0 == 'l' {
+                if tl == 8 && tok == "livefyre" {
+                    return true
+                }
+            } else if b0 == 's' {
+                if tl == 6 && tok == "spotim" {
+                    return true
+                }
+            } else if b0 == 'v' {
+                if tl == 8 && tok == "viafoura" {
+                    return true
+                }
+            }
+        }
+        prev_is_guard = is_comment_prev_guard(tok)
+    }
+    false
+}
+
+priv fn node_has_explicit_comment_attr(dom: HtmlDom, nd: HtmlNode, allow_singular: bool) -> bool {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
+        return false
+    }
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" || an == "aria-label" || an == "data-testid" {
+            let val: str = dom.attrs_pool[ai].value
+            if val.len() >= 6 && str_may_be_comment_attr(val)
+                && low_explicit_comment_match(normalize_attr_lower(val), allow_singular)
+            {
+                return true
+            }
+        }
+        ai += 1
+    }
+    false
+}
+
+/// Fast-path explicit comment check for `<li>` items using a cheap substring pre-filter.
+priv fn node_has_explicit_comment_attr_fast(dom: HtmlDom, nd: HtmlNode, allow_singular: bool) -> bool {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
+        return false
+    }
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" || an == "data-testid" {
+            let val: str = dom.attrs_pool[ai].value
+            if val.len() >= 6
+                && (val.contains("comment") || val.contains("Comment")
+                    || val.contains("COMMENT") || val.contains("disqus")
+                    || val.contains("Disqus"))
+            {
+                if low_explicit_comment_match(normalize_attr_lower(val), allow_singular) {
+                    return true
+                }
+            }
+        }
+        ai += 1
+    }
+    false
+}
+
+/// Unambiguous chrome cues safe to prune up to 90% on short posts.
+priv fn node_is_unambiguous_chrome(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
+        return false
+    }
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" || an == "aria-label" || an == "data-testid" {
+            let val: str = dom.attrs_pool[ai].value
+            if val.len() >= 8 {
+                let low: str = normalize_attr_lower(val)
+                if low.contains("tag cloud") || low.contains("tagcloud")
+                    || low.contains("trackback") || low.contains("pingback")
+                    || low.contains("fat footer")
+                {
+                    return true
+                }
+            }
+        }
+        ai += 1
+    }
+    false
+}
+
+/// Returns `2u8` for `widget`+`profile`, `1u8` for unguarded `sidebar` or `widget`+`text`, or `0u8`.
+priv fn node_sidebar_or_widget_kind(dom: HtmlDom, nd: HtmlNode) -> u8 {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
+        return 0u8
+    }
+    let has_sidebar: bool = false
+    let has_widget: bool = false
+    let has_profile: bool = false
+    let has_text: bool = false
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" || an == "aria-label" || an == "data-testid" {
+            let val: str = dom.attrs_pool[ai].value
+            if val.len() >= 4 {
+                let low: str = normalize_attr_lower(val)
+                if low_has_sidebar_token(low) {
+                    has_sidebar = true
+                }
+                let ln: u64 = low.len()
+                let li: u64 = 0
+                while li < ln {
+                    while li < ln && low.byte(li) == ' ' {
+                        li += 1
+                    }
+                    let st: u64 = li
+                    while li < ln && low.byte(li) != ' ' {
+                        li += 1
+                    }
+                    let tl: u64 = li - st
+                    if tl >= 4 && tl <= 10 {
+                        let tok: str = low[st..li]
+                        if tl == 6 && tok == "widget" {
+                            has_widget = true
+                        } else if tl == 7 && tok == "profile" {
+                            has_profile = true
+                        } else if (tl == 4 && tok == "text") || (tl == 10 && tok == "textwidget") {
+                            has_text = true
+                        }
+                    }
+                }
+            }
+        }
+        ai += 1
+    }
+    if has_widget && has_profile {
+        2u8
+    } else if has_sidebar || (has_widget && has_text) {
+        1u8
+    } else {
+        0u8
+    }
+}
+
+priv fn is_hidden_responsive_next(tok: str) -> bool {
+    let tl: u64 = tok.len()
+    if tl == 2 {
+        tok == "xs" || tok == "sm" || tok == "md" || tok == "lg" || tok == "xl" || tok == "on"
+    } else if tl == 5 {
+        tok == "phone" || tok == "print"
+    } else if tl == 6 {
+        tok == "mobile" || tok == "tablet"
+    } else if tl == 7 {
+        tok == "desktop"
+    } else {
+        false
+    }
+}
+
+/// Comment chrome cues (hiddenbox, captcha, preview, disclaimer, comment(s) info,
+/// and optionally standalone non-overflow non-responsive `hidden`).
+priv fn low_has_comment_chrome_cue(low: str, allow_bare_hidden: bool) -> bool {
+    let n: u64 = low.len()
+    if n < 6 {
+        return false
+    }
+    if n >= 9 && (low.contains("hiddenbox") || low.contains("hidden box")) {
+        return true
+    }
+    if n >= 11 && (low.contains("comment info") || low.contains("comments info")
+        || low.contains("commentinfo") || low.contains("commentsinfo"))
+    {
+        return true
+    }
+    if n >= 14 && (low.contains("commentcaptcha") || low.contains("comment captcha")
+        || low.contains("commentpreview") || low.contains("comment preview"))
+    {
+        return true
+    }
+    if n >= 17 && (low.contains("commentdisclaimer") || low.contains("comment disclaimer")) {
+        return true
+    }
+    if low.contains("captcha") || (allow_bare_hidden && low.contains("hidden")) {
+        let i: u64 = 0
+        let prev_is_overflow: bool = false
+        while i < n {
+            while i < n && low.byte(i) == ' ' {
+                i += 1
+            }
+            let st: u64 = i
+            while i < n && low.byte(i) != ' ' {
+                i += 1
+            }
+            let tl: u64 = i - st
+            if tl > 0 {
+                let tok: str = low[st..i]
+                if tl == 7 && tok == "captcha" {
+                    return true
+                }
+                if allow_bare_hidden && tl == 6 && tok == "hidden" && !prev_is_overflow {
+                    let ni: u64 = i
+                    while ni < n && low.byte(ni) == ' ' {
+                        ni += 1
+                    }
+                    let nst: u64 = ni
+                    while ni < n && low.byte(ni) != ' ' {
+                        ni += 1
+                    }
+                    if !(ni > nst && is_hidden_responsive_next(low[nst..ni])) {
+                        return true
+                    }
+                }
+                prev_is_overflow = tl == 8 && tok == "overflow"
+            }
+        }
+    }
+    false
+}
+
+priv fn node_has_comment_chrome_cue(dom: HtmlDom, nd: HtmlNode, allow_bare_hidden: bool) -> bool {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
+        return false
+    }
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" || an == "aria-label" || an == "data-testid" {
+            let val: str = dom.attrs_pool[ai].value
+            if val.len() >= 6 && low_has_comment_chrome_cue(normalize_attr_lower(val), allow_bare_hidden) {
+                return true
+            }
+        }
+        ai += 1
+    }
+    false
+}
+
+priv fn is_comment_chrome_to_prune(dom: HtmlDom, nd: HtmlNode) -> bool {
+    node_has_comment_chrome_cue(dom, nd, true)
+}
+
+/// True when a non-article ancestor blocks opt-in comment collection (`sidebar` or `widget`).
+priv fn is_comment_blocker_ancestor(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
+        return false
+    }
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" || an == "aria-label" || an == "data-testid" {
+            let val: str = dom.attrs_pool[ai].value
+            if val.len() >= 6 {
+                let low: str = normalize_attr_lower(val)
+                if low_has_sidebar_token(low) {
+                    return true
+                }
+                let ln: u64 = low.len()
+                let li: u64 = 0
+                while li < ln {
+                    while li < ln && low.byte(li) == ' ' {
+                        li += 1
+                    }
+                    let st: u64 = li
+                    while li < ln && low.byte(li) != ' ' {
+                        li += 1
+                    }
+                    if li - st == 6 && low[st..li] == "widget" {
+                        return true
+                    }
+                }
+            }
+        }
+        ai += 1
+    }
+    false
+}
+
+/// Pass 3 chrome container detector (sidebars, widgets, unguarded footers, trackbacks,
+/// pingbacks, tag clouds, and widget/blogger/user/sidebar profiles).
+priv fn is_pass3_chrome_container(dom: HtmlDom, nd: HtmlNode, f: u16) -> bool {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
+        return false
+    }
+    if nd.text == "body" || nd.text == "article" || nd.text == "main" {
+        return false
+    }
+    if (f & F_ART_OR_MAIN) != 0u16 || is_article_body_attr(dom, nd) || has_positive_article_attr(dom, nd) {
+        return false
+    }
+    let is_chrome: bool = false
+    let has_widget: bool = false
+    let has_profile: bool = false
+    let has_profile_peer: bool = false
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" || an == "aria-label" || an == "data-testid" {
+            let val: str = dom.attrs_pool[ai].value
+            if !val.is_empty() {
+                if str_has_article_body_cue(val) {
+                    return false
+                }
+                let low: str = normalize_attr_lower(val)
+                if low_has_sidebar_token(low) {
+                    is_chrome = true
+                    has_profile_peer = true
+                }
+                let ln: u64 = low.len()
+                if ln >= 8 && (low.contains("trackback") || low.contains("pingback")
+                    || low.contains("tag cloud") || low.contains("tagcloud"))
+                {
+                    is_chrome = true
+                }
+                let li: u64 = 0
+                let prev_is_guard: bool = false
+                while li < ln {
+                    while li < ln && low.byte(li) == ' ' {
+                        li += 1
+                    }
+                    let st: u64 = li
+                    while li < ln && low.byte(li) != ' ' {
+                        li += 1
+                    }
+                    let tl: u64 = li - st
+                    if tl > 0 {
+                        let tok: str = low[st..li]
+                        if tl == 6 && tok == "widget" {
+                            has_widget = true
+                            is_chrome = true
+                        } else if tl == 6 && tok == "footer" {
+                            if !prev_is_guard {
+                                is_chrome = true
+                            }
+                        } else if tl == 7 && tok == "profile" {
+                            has_profile = true
+                        } else if (tl == 7 && (tok == "blogger" || tok == "sidebar"))
+                            || (tl == 4 && tok == "user")
+                        {
+                            has_profile_peer = true
+                        }
+                        prev_is_guard = is_sidebar_prev_guard(tok)
+                    }
+                }
+            }
+        }
+        ai += 1
+    }
+    if has_profile && (has_widget || has_profile_peer) {
+        is_chrome = true
+    }
+    is_chrome
+}
+
 /// Detect unmistakable multi-paragraph boilerplate sections on an already-normalized
 /// lowercase attribute string (comments, recirculation, author bio, share tools, tags,
 /// article footers, breadcrumbs, newsletter/paywall boxes).
@@ -989,7 +1673,8 @@ priv fn low_heavy_boilerplate_match(low: str, comments_only: bool) -> bool {
             }
             if low.contains("footer")
                 && (low.contains("article footer") || low.contains("entry footer")
-                    || low.contains("post footer"))
+                    || low.contains("post footer") || low.contains("fat footer")
+                    || low.contains("site footer") || low.contains("page footer"))
             {
                 return true
             }
@@ -1013,6 +1698,9 @@ priv fn low_heavy_boilerplate_match(low: str, comments_only: bool) -> bool {
             {
                 return true
             }
+        }
+        if n >= 8 && (low.contains("trackback") || low.contains("pingback") || low.contains("tagcloud")) {
+            return true
         }
         if n >= 10 && (low.contains("disclaimer") || low.contains("recirculation")) {
             return true
@@ -1090,16 +1778,7 @@ priv fn low_heavy_boilerplate_match(low: str, comments_only: bool) -> bool {
                 }
             }
         }
-        if tl <= 7 {
-            prev_is_guard = (b0 == 'n' && tl == 2 && tok == "no")
-                || (b0 == 'h' && tl == 3 && tok == "has")
-                || (b0 == 'w' && tl == 4 && tok == "with")
-                || (b0 == 'a' && tl == 5 && tok == "allow")
-                || (b0 == 'e' && tl == 6 && tok == "enable")
-                || (b0 == 'd' && tl == 7 && tok == "disable")
-        } else {
-            prev_is_guard = false
-        }
+        prev_is_guard = is_comment_prev_guard(tok)
     }
     false
 }
@@ -1124,11 +1803,18 @@ priv fn node_is_heavy_boilerplate_match(dom: HtmlDom, nd: HtmlNode, comments_onl
     false
 }
 
-/// Fused single-pass attribute scan for GDPR/IAB CMP consent modals and heavy
-/// multi-paragraph boilerplate sections; normalizes each candidate attribute at most once.
-/// Returns `2u8` for CMP consent modal, `1u8` for heavy boilerplate (when `check_heavy`
-/// is true), or `0u8` otherwise.
-priv fn node_match_cmp_or_heavy(dom: HtmlDom, nd: HtmlNode, check_heavy: bool, comments_only: bool) -> u8 {
+/// Fused single-pass attribute scan for GDPR/IAB CMP consent modals, explicit comments,
+/// and heavy multi-paragraph boilerplate sections; normalizes each candidate attribute at most once.
+/// Returns `2u8` for CMP consent modal, `3u8` for explicit comments (when `check_unbounded_comments`
+/// is true), `1u8` for heavy boilerplate (when `check_heavy` is true), or `0u8` otherwise.
+priv fn node_match_cmp_or_heavy(
+    dom: HtmlDom,
+    nd: HtmlNode,
+    check_heavy: bool,
+    comments_only: bool,
+    check_unbounded_comments: bool,
+    allow_singular_comment: bool,
+) -> u8 {
     if nd.kind != .Element || nd.attr_len == 0u16 {
         return 0u8
     }
@@ -1136,6 +1822,7 @@ priv fn node_match_cmp_or_heavy(dom: HtmlDom, nd: HtmlNode, check_heavy: bool, c
     let has_adv_id: bool = false
     let cls_has_adv_cue: bool = false
     let matched_heavy: bool = false
+    let matched_comment: bool = false
     let a_st: u64 = nd.attr_start.to_u64()
     let a_en: u64 = a_st + nd.attr_len.to_u64()
     let ai: u64 = a_st
@@ -1212,6 +1899,11 @@ priv fn node_match_cmp_or_heavy(dom: HtmlDom, nd: HtmlNode, check_heavy: bool, c
                         }
                     }
                 }
+                if check_unbounded_comments && !matched_comment && ln >= 6
+                    && low_explicit_comment_match(low, allow_singular_comment)
+                {
+                    matched_comment = true
+                }
                 if check_heavy && !matched_heavy && ln >= 4
                     && low_heavy_boilerplate_match(low, comments_only)
                 {
@@ -1223,6 +1915,8 @@ priv fn node_match_cmp_or_heavy(dom: HtmlDom, nd: HtmlNode, check_heavy: bool, c
     }
     if has_adv_id && cls_has_adv_cue {
         2u8
+    } else if matched_comment {
+        3u8
     } else if matched_heavy {
         1u8
     } else {
@@ -1232,7 +1926,7 @@ priv fn node_match_cmp_or_heavy(dom: HtmlDom, nd: HtmlNode, check_heavy: bool, c
 
 /// Detect unmistakable GDPR / IAB CMP consent & advertising-settings overlays (unbounded prune).
 priv fn is_cmp_consent_modal(dom: HtmlDom, nd: HtmlNode) -> bool {
-    node_match_cmp_or_heavy(dom, nd, false, false) == 2u8
+    node_match_cmp_or_heavy(dom, nd, false, false, false, false) == 2u8
 }
 
 /// Detect short metadata/dateline/photo-credit/tags cues in normalized `class` or `id`.
@@ -1328,6 +2022,11 @@ priv const F_FIZZ_SUSPENSE: u16 = 8192u16
 priv const F_REF_LIST: u16 = 16384u16
 priv const F_COMMENT_BOX: u16 = 32768u16
 
+priv const CMT_NONE: u8 = 0u8
+priv const CMT_ACTIVE: u8 = 1u8
+priv const CMT_BLOCKED_CHROME: u8 = 2u8
+priv const CMT_STOPPED_SUBTREE: u8 = 3u8
+
 /// True when an element is a clean reader-comment container (excludes reply forms,
 /// state flags, sidebars, widgets, navs, footers, and consent chrome).
 priv fn is_pure_comment_container(dom: HtmlDom, nd: HtmlNode) -> bool {
@@ -1339,6 +2038,8 @@ priv fn is_pure_comment_container(dom: HtmlDom, nd: HtmlNode) -> bool {
         return false
     }
     let matched: bool = false
+    let has_explicit_list_cue: bool = false
+    let has_nav_token: bool = false
     let a_st: u64 = nd.attr_start.to_u64()
     let a_en: u64 = a_st + nd.attr_len.to_u64()
     let ai: u64 = a_st
@@ -1359,14 +2060,22 @@ priv fn is_pure_comment_container(dom: HtmlDom, nd: HtmlNode) -> bool {
                     || low.contains("related") || low.contains("promo")
                     || low.contains("newsletter") || low.contains("consent")
                     || low.contains("cookie") || low.contains("cmp")
-                    || low.contains("footer") || low.contains("nav")
+                    || low.contains("footer") || low.contains("navbar")
+                    || low.contains("navigation") || low.contains("comment nav")
+                    || low.contains("comments nav") || low.contains("nav comments")
+                    || low.contains("nav comment") || low.contains("pagination")
+                    || low.contains("pager")
                 {
                     return false
                 }
-                if !matched {
-                    if low.contains("comment list") || low.contains("comments list")
-                        || low.contains("comment master list") || low.contains("comments displayed")
-                        || low.contains("comment section") || low.contains("comments section")
+                if low.contains("comment list") || low.contains("comments list")
+                    || low.contains("comment master list") || low.contains("comments displayed")
+                    || low.contains("comment items") || low.contains("comments items")
+                {
+                    matched = true
+                    has_explicit_list_cue = true
+                } else if !matched {
+                    if low.contains("comment section") || low.contains("comments section")
                         || low.contains("comment area") || low.contains("comments area")
                         || low.contains("comments wrapper") || low.contains("comment body")
                         || low.contains("comment container") || low.contains("comments container")
@@ -1377,39 +2086,48 @@ priv fn is_pure_comment_container(dom: HtmlDom, nd: HtmlNode) -> bool {
                         || low.contains("blog comments") || low.contains("post comments")
                         || low.contains("article comments") || low.contains("comment wrap")
                         || low.contains("comments wrap") || low.contains("comment block")
-                        || low.contains("comments block") || low.contains("comment items")
-                        || low.contains("comments items")
+                        || low.contains("comments block")
                     {
                         matched = true
-                    } else {
-                        let ln: u64 = low.len()
-                        let li: u64 = 0
-                        while li < ln {
-                            while li < ln && low.byte(li) == ' ' {
-                                li += 1
-                            }
-                            let st: u64 = li
-                            while li < ln && low.byte(li) != ' ' {
-                                li += 1
-                            }
-                            if li > st {
-                                let tok: str = low[st..li]
-                                if tok == "comments" || tok == "commentlist" || tok == "commentslist"
-                                    || tok == "disqus" || tok == "blogcomments"
-                                    || tok == "commentbox" || tok == "commentthread"
-                                    || tok == "commentcontainer" || tok == "livefyre"
-                                    || tok == "spotim" || tok == "viafoura"
-                                {
-                                    matched = true
-                                    break
-                                }
-                            }
+                    }
+                }
+                let ln: u64 = low.len()
+                let li: u64 = 0
+                while li < ln {
+                    while li < ln && low.byte(li) == ' ' {
+                        li += 1
+                    }
+                    let st: u64 = li
+                    while li < ln && low.byte(li) != ' ' {
+                        li += 1
+                    }
+                    let tl: u64 = li - st
+                    if tl > 0 {
+                        let tok: str = low[st..li]
+                        if tl == 3 && tok == "nav" {
+                            has_nav_token = true
+                        } else if tl == 11 && tok == "commentlist" {
+                            matched = true
+                            has_explicit_list_cue = true
+                        } else if tl == 12 && tok == "commentslist" {
+                            matched = true
+                            has_explicit_list_cue = true
+                        } else if !matched && (tok == "comments"
+                            || tok == "disqus" || tok == "blogcomments"
+                            || tok == "commentbox" || tok == "commentthread"
+                            || tok == "commentcontainer" || tok == "livefyre"
+                            || tok == "spotim" || tok == "viafoura")
+                        {
+                            matched = true
                         }
                     }
                 }
             }
         }
         ai += 1
+    }
+    if has_nav_token && !((t == "ol" || t == "ul") && has_explicit_list_cue) {
+        return false
     }
     matched
 }
@@ -1443,6 +2161,7 @@ priv fn is_comment_subtree_stopper(dom: HtmlDom, nd: HtmlNode) -> bool {
                     || low.contains("newsletter") || low.contains("consent")
                     || low.contains("cookie") || low.contains("cmp")
                     || low.contains("share")
+                    || low_has_comment_chrome_cue(low, false)
                 {
                     return true
                 }
@@ -2372,18 +3091,45 @@ priv fn has_positive_article_attr(dom: HtmlDom, nd: HtmlNode) -> bool {
     false
 }
 
+/// True when an HTML5 `itemprop` attribute contains `articleBody` as a whitespace-separated
+/// token, or `mainEntityOfPage` when `allow_main_entity` is true.
+priv fn itemprop_has_article_body_token(av: str, allow_main_entity: bool) -> bool {
+    let n: u64 = av.len()
+    if n < 11 {
+        return false
+    }
+    let i: u64 = 0
+    while i < n {
+        while i < n && is_ascii_ws(av.byte(i)) {
+            i += 1
+        }
+        let st: u64 = i
+        while i < n && !is_ascii_ws(av.byte(i)) {
+            i += 1
+        }
+        let tl: u64 = i - st
+        if tl == 11 && eq_ascii_ci(av[st..i], "articlebody") {
+            return true
+        }
+        if allow_main_entity && tl == 16 && eq_ascii_ci(av[st..i], "mainentityofpage") {
+            return true
+        }
+    }
+    false
+}
+
 /// True when an element carries semantic `itemprop="articleBody"` or `itemprop="mainEntityOfPage"`.
 priv fn is_article_body_attr(dom: HtmlDom, nd: HtmlNode) -> bool {
     if nd.kind != .Element || nd.attr_len == 0u16 || nd.text == "p" {
         return false
     }
+    let allow_main_entity: bool = nd.text != "span" && nd.text != "meta" && nd.text != "time"
     let a_st: u64 = nd.attr_start.to_u64()
     let a_en: u64 = a_st + nd.attr_len.to_u64()
     let ai: u64 = a_st
     while ai < a_en && ai < dom.attrs_pool.len() {
         if dom.attrs_pool[ai].name == "itemprop" {
-            let ilow: str = strip_ws_lower(dom.attrs_pool[ai].value)
-            if ilow == "articlebody" || ilow == "mainentityofpage" {
+            if itemprop_has_article_body_token(dom.attrs_pool[ai].value, allow_main_entity) {
                 return true
             }
         }
@@ -2434,6 +3180,7 @@ priv fn node_semantic_multiplier(dom: HtmlDom, nd: HtmlNode) -> f64 {
     }
     let has_body_cue: bool = false
     let has_main_role: bool = false
+    let allow_main_entity: bool = nd.text != "span" && nd.text != "meta" && nd.text != "time"
     let a_st: u64 = nd.attr_start.to_u64()
     let a_en: u64 = a_st + nd.attr_len.to_u64()
     let ai: u64 = a_st
@@ -2441,8 +3188,7 @@ priv fn node_semantic_multiplier(dom: HtmlDom, nd: HtmlNode) -> f64 {
         let an: str = dom.attrs_pool[ai].name
         let av: str = dom.attrs_pool[ai].value
         if an == "itemprop" {
-            let ilow: str = strip_ws_lower(av)
-            if ilow == "articlebody" || ilow == "mainentityofpage" {
+            if itemprop_has_article_body_token(av, allow_main_entity) {
                 return 3.8
             }
         } else if an == "class" || an == "id" {
@@ -3332,6 +4078,7 @@ priv fn run_pass1_mark_and_prune(
     let has_any_fizz_template: bool = false
     let raw_body_chars: u64 = 0
     let fizz_suspense_chars: u64 = 0
+    let cmt_state: Vec<u8> = if include_comments { Vec.filled(n, CMT_NONE) } else { [] }
     let i1: u64 = 0
     while i1 < n {
         let nd: HtmlNode = dom.nodes[i1]
@@ -3339,15 +4086,9 @@ priv fn run_pass1_mark_and_prune(
         let f1: u16 = flags[i1]
         if i1 > 0 && p < i1 {
             f1 = f1 | (flags[p] & (F_RAW_SKIP | F_IN_HEADER | F_IN_MAIN | F_IN_ARTICLE | F_HIDDEN_MAIN | F_FIZZ_SUSPENSE))
-            if include_comments && (flags[p] & F_COMMENT_BOX) != 0u16 && !is_comment_subtree_stopper(dom, nd) {
-                f1 = f1 | F_COMMENT_BOX
-            }
             if !keep[p] {
                 keep[i1] = false
             }
-        }
-        if include_comments && (f1 & (F_RAW_SKIP | F_COMMENT_BOX)) == 0u16 && is_pure_comment_container(dom, nd) {
-            f1 = f1 | F_COMMENT_BOX
         }
         if nd.kind == .Element {
             if nd.text == "header" {
@@ -3368,9 +4109,44 @@ priv fn run_pass1_mark_and_prune(
                 f1 = f1 | F_RAW_SKIP
             }
         }
+        if include_comments {
+            let pst: u8 = if i1 > 0 && p < i1 { cmt_state[p] } else { CMT_NONE }
+            let st: u8 = pst
+            if (f1 & F_RAW_SKIP) == 0u16 {
+                if nd.kind == .Element {
+                    if pst == CMT_NONE {
+                        if (f1 & F_ART_OR_MAIN) == 0u16 && is_comment_blocker_ancestor(dom, nd) {
+                            st = CMT_BLOCKED_CHROME
+                        } else if is_pure_comment_container(dom, nd) {
+                            st = CMT_ACTIVE
+                            f1 = f1 | F_COMMENT_BOX
+                        }
+                    } else if pst == CMT_BLOCKED_CHROME {
+                        st = CMT_BLOCKED_CHROME
+                    } else if pst == CMT_ACTIVE {
+                        if (f1 & F_ART_OR_MAIN) == 0u16 && is_comment_chrome_to_prune(dom, nd) {
+                            keep[i1] = false
+                            st = CMT_STOPPED_SUBTREE
+                        } else if is_comment_subtree_stopper(dom, nd) {
+                            st = CMT_STOPPED_SUBTREE
+                        } else {
+                            f1 = f1 | F_COMMENT_BOX
+                        }
+                    } else {
+                        st = CMT_STOPPED_SUBTREE
+                        if (f1 & F_ART_OR_MAIN) == 0u16 && is_comment_chrome_to_prune(dom, nd) {
+                            keep[i1] = false
+                        }
+                    }
+                } else if pst == CMT_ACTIVE {
+                    f1 = f1 | F_COMMENT_BOX
+                }
+            }
+            cmt_state[i1] = st
+        }
         let allow_aside: bool = nd.kind == .Element && nd.text == "aside"
             && ((f1 & F_ART_OR_MAIN) != 0u16 || is_positive_article_aside(dom, nd)
-                || (include_comments && is_pure_comment_container(dom, nd)))
+                || (include_comments && (f1 & F_COMMENT_BOX) != 0u16))
         let allow_form: bool = nd.kind == .Element && nd.text == "form"
             && ((f1 & (F_ART_OR_MAIN | F_TBL_OR_H1)) != 0u16
                 || (stats[i1].p_count >= 2u16 && !is_boilerplate_form(dom, nd)))
@@ -3777,7 +4553,7 @@ priv fn run_pass2_bottom_up(
                     protect_main_cards = node_boilerplate_attr_level(dom, nd) == 0
                 }
                 // Rule A: Sticky navbar / header with tiny brand <h1><a>Logo</a></h1> + many links
-                if !protect_main_cards && pc == 0u16 && lcnt >= 3u16 && tc > 0u32 && lc64 * 100 >= tc64 * 75 {
+                if !protect_main_cards && (!is_cmt_box || non_link < 25u32) && pc == 0u16 && lcnt >= 3u16 && tc > 0u32 && lc64 * 100 >= tc64 * 75 {
                     should_prune = true
                 }
                 // Rule B: High link-density lists, navs, sidebars, upsells, navboxes (>= 55%)
@@ -3788,7 +4564,7 @@ priv fn run_pass2_bottom_up(
                     }
                 }
                 // Rule B2: Link-farm card column with short labels (e.g. "Recommended" + 3 cards + "2 min")
-                if !should_prune && !protect_main_cards && h1c == 0u16 && pc <= 1u16 && lcnt >= 3u16
+                if !should_prune && !protect_main_cards && !is_cmt_box && h1c == 0u16 && pc <= 1u16 && lcnt >= 3u16
                     && non_link < 160u32 && tc > 0u32 && lc64 * 100 >= tc64 * 40
                 {
                     should_prune = true
@@ -3809,10 +4585,12 @@ priv fn run_pass2_bottom_up(
                     && tc > 0u32 && tc <= 48u32 && lc64 * 100 >= tc64 * 85
                 {
                     should_prune = true
-                    out_f2 = out_f2 | F_CTA_LINK_BOX
+                    if !is_cmt_box {
+                        out_f2 = out_f2 | F_CTA_LINK_BOX
+                    }
                 }
                 // Rule C: Sidebar / related-articles + short promo card wrapping a dense list
-                if !should_prune && h1c == 0u16 && child_dense_list && non_link < 260u32 && pc <= 1u16 {
+                if !should_prune && !is_cmt_box && h1c == 0u16 && child_dense_list && non_link < 260u32 && pc <= 1u16 {
                     should_prune = true
                 }
                 // Rule D: Short boilerplate/ad/cookie/action/reply-CTA boxes (< 260 chars, no h1/code/table)
@@ -3826,6 +4604,17 @@ priv fn run_pass2_bottom_up(
                         should_prune = true
                     } else if attr_lv == 1 && tc < 420u32 && (direct_btnc >= 1u16 || lcnt >= 1u16 || pc == 0u16 || punc <= 3u32) {
                         should_prune = true
+                    } else if is_cmt_box {
+                        if tc > 0u32 && pc == 0u16 {
+                            if direct_btnc >= 2u16 && non_link < 60u32 {
+                                should_prune = true
+                            } else if hc == 0u16 && punc == 0u32 && tc < 80u32 {
+                                let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, i2, 100))
+                                if has_ui_bar_text(low_txt) {
+                                    should_prune = true
+                                }
+                            }
+                        }
                     } else if tc < 240u32 {
                         if direct_btnc >= 2u16 {
                             // Cookie banners (Accept/Reject), modals (Confirm/Cancel), button rows
@@ -3880,7 +4669,7 @@ priv fn run_pass2_bottom_up(
                         }
                     }
                     // Structural inline-callout outlier rule inside flat article prose flows
-                    if !should_prune && hc == 0u16 && tag == "div" && tc > 0u32 && tc < 180u32
+                    if !should_prune && !is_cmt_box && hc == 0u16 && tag == "div" && tc > 0u32 && tc < 180u32
                         && is_single_p_wrapper(dom, keep, i2)
                         && has_callout_utility_class(dom, nd)
                         && i2 > 0 && is_article_flow_parent(dom, keep, nd.parent.to_u64())
@@ -3888,24 +4677,43 @@ priv fn run_pass2_bottom_up(
                         should_prune = true
                     }
                 }
+                // Rule D2: Sidebar / widget-profile / widget-text containers (even when pc >= 2 or tc in 420..1200)
+                if !should_prune && !is_cmt_box && h1c == 0u16 && (tag == "div" || tag == "section")
+                    && tc > 0u32 && raw_body_chars >= tc64 + 100
+                    && !has_positive_article_attr(dom, nd)
+                {
+                    let sw: u8 = node_sidebar_or_widget_kind(dom, nd)
+                    if sw == 2u8 || (sw == 1u8 && (lc64 * 100 >= tc64 * 20 || tc < 900u32)) {
+                        should_prune = true
+                        if (f2 & F_IN_HEADER) == 0u16 {
+                            cmp_pruned_chars += tc64
+                        }
+                    }
+                }
             }
         }
 
-        // Unbounded GDPR / IAB CMP consent modal + heavy multi-paragraph boilerplate sections
-        // (fused single-pass attribute scan; skips empty tc == 0 wrapper/spacer nodes)
+        // Unbounded GDPR / IAB CMP consent modal, unbounded explicit comments (when include_comments == false),
+        // and heavy multi-paragraph boilerplate sections (allows codec > 0 for plural/compound comment containers).
         if !protect_semantic && !is_cmt_box && !should_prune && tc > 0u32
             && (tag == "div" || tag == "section" || tag == "ul" || tag == "ol" || tag == "dl" || tag == "header")
-            && h1c == 0u16 && tblc == 0u16 && codec == 0u16
+            && h1c == 0u16 && tblc == 0u16
         {
-            let check_heavy: bool = tc64 * 100 < raw_body_chars * 65
+            let check_unbounded_comments: bool = !include_comments
+                && (raw_body_chars >= tc64 + 100 || tc64 * 100 < raw_body_chars * 95)
+                && !has_positive_article_attr(dom, nd)
+            let allow_singular_comment: bool = codec == 0u16
+            let check_heavy: bool = codec == 0u16 && tc64 * 100 < raw_body_chars * 65
             let comments_only: bool = bqc > 0u16 && (tag == "div" || tag == "section")
             if tag == "header" {
                 if check_heavy && node_is_heavy_boilerplate_match(dom, nd, comments_only) {
                     should_prune = true
                 }
-            } else {
-                let m: u8 = node_match_cmp_or_heavy(dom, nd, check_heavy, comments_only)
-                if m == 2u8 {
+            } else if codec == 0u16 {
+                let m: u8 = node_match_cmp_or_heavy(
+                    dom, nd, check_heavy, comments_only, check_unbounded_comments, allow_singular_comment,
+                )
+                if m == 2u8 || m == 3u8 {
                     should_prune = true
                     if (f2 & F_IN_HEADER) == 0u16 {
                         cmp_pruned_chars += tc64
@@ -3913,7 +4721,48 @@ priv fn run_pass2_bottom_up(
                 } else if m == 1u8 {
                     should_prune = true
                 }
+            } else if check_unbounded_comments && node_has_explicit_comment_attr(dom, nd, false) {
+                should_prune = true
+                if (f2 & F_IN_HEADER) == 0u16 {
+                    cmp_pruned_chars += tc64
+                }
             }
+            // Unambiguous short-post chrome (tag cloud / trackbacks / pingbacks / fat footer) up to 90%
+            if !should_prune && codec == 0u16
+                && (tag == "ul" || tag == "ol" || tag == "div" || tag == "section")
+                && (tc64 * 100 < raw_body_chars * 90 || raw_body_chars >= tc64 + 100)
+                && !has_positive_article_attr(dom, nd)
+                && node_is_unambiguous_chrome(dom, nd)
+            {
+                should_prune = true
+                if (f2 & F_IN_HEADER) == 0u16 {
+                    cmp_pruned_chars += tc64
+                }
+            }
+        }
+
+        // Fast-path explicit comment <li> pruning when include_comments == false
+        if !include_comments && !protect_semantic && !should_prune && tag == "li"
+            && tc > 0u32 && h1c == 0u16 && tblc == 0u16 && codec == 0u16
+            && nd.attr_len > 0u16
+            && (raw_body_chars >= tc64 + 100 || tc64 * 100 < raw_body_chars * 95)
+            && !has_positive_article_attr(dom, nd)
+            && node_has_explicit_comment_attr_fast(dom, nd, true)
+        {
+            should_prune = true
+            if (f2 & F_IN_HEADER) == 0u16 {
+                cmp_pruned_chars += tc64
+            }
+        }
+
+        // Prune non-bare-hidden comment chrome cues outside active comment boxes when include_comments == true
+        if include_comments && !is_cmt_box && !protect_semantic && !should_prune
+            && tc > 0u32 && h1c == 0u16 && tblc == 0u16 && codec == 0u16
+            && nd.attr_len > 0u16
+            && (tag == "div" || tag == "section" || tag == "ul" || tag == "ol" || tag == "dl" || tag == "p")
+            && node_has_comment_chrome_cue(dom, nd, false)
+        {
+            should_prune = true
         }
 
         // DR #2 Section 3.2: Class-name-independent 512B Bloom 3-shingle novelty guard
@@ -3969,6 +4818,7 @@ priv fn run_pass2_bottom_up(
             && (tag == "div" || tag == "span" || tag == "header" || tag == "p")
             && h1c == 0u16 && pc == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
             && tc > 0u32 && tc < 100u32 && (out_f2 & F_HAS_TIME) != 0u16 && non_link < 70u32
+            && (!is_cmt_box || non_link < 25u32)
             && !((f2 & F_IN_MAIN) != 0u16 && hc >= 1u16)
         {
             should_prune = true
@@ -4275,6 +5125,9 @@ priv fn run_pass3_select_and_trim(
     let best_idx: u64 = 0
     let best_score: f64 = -1.0
     let best_raw_score: f64 = 0.0
+    let best_cmt_idx: u64 = 0
+    let best_cmt_score: f64 = -1.0
+    let best_cmt_raw_score: f64 = 0.0
     let body_idx: u64 = 0
     let has_body: bool = false
     let fallback_idx: u64 = 0
@@ -4371,23 +5224,53 @@ priv fn run_pass3_select_and_trim(
                     // Never let a standalone comment container outscore the article/wrapper
                     sc = sc * 0.25
                 }
-                let better: bool = false
-                if sc > best_score {
-                    better = true
-                } else if sc == best_score && best_score > 0.0 {
-                    // Prefer tighter container on exact tie
-                    if st3.tag_count < stats[best_idx].tag_count {
-                        better = true
-                    }
+                if is_pass3_chrome_container(dom, nd, flags[i3]) {
+                    sc = sc * 0.15
                 }
-                if better {
-                    best_score = sc
-                    best_raw_score = raw_sc
-                    best_idx = i3
+                let is_pass3_cmt: bool = !include_comments
+                    && !is_article_body_attr(dom, nd)
+                    && !has_positive_article_attr(dom, nd)
+                    && node_may_be_comment_attr(dom, nd)
+                    && is_pure_comment_container(dom, nd)
+                if is_pass3_cmt {
+                    let better_cmt: bool = false
+                    if sc > best_cmt_score {
+                        better_cmt = true
+                    } else if sc == best_cmt_score && best_cmt_score > 0.0 {
+                        if st3.tag_count < stats[best_cmt_idx].tag_count {
+                            better_cmt = true
+                        }
+                    }
+                    if better_cmt {
+                        best_cmt_score = sc
+                        best_cmt_raw_score = raw_sc
+                        best_cmt_idx = i3
+                    }
+                } else {
+                    let better: bool = false
+                    if sc > best_score {
+                        better = true
+                    } else if sc == best_score && best_score > 0.0 {
+                        // Prefer tighter container on exact tie
+                        if st3.tag_count < stats[best_idx].tag_count {
+                            better = true
+                        }
+                    }
+                    if better {
+                        best_score = sc
+                        best_raw_score = raw_sc
+                        best_idx = i3
+                    }
                 }
             }
         }
         i3 += 1
+    }
+
+    if best_score < 0.0 && best_cmt_score >= 0.0 {
+        best_idx = best_cmt_idx
+        best_score = best_cmt_score
+        best_raw_score = best_cmt_raw_score
     }
 
     let cur: u64 = best_idx
@@ -4427,6 +5310,12 @@ priv fn run_pass3_select_and_trim(
                     let ch_nd: HtmlNode = dom.nodes[ch]
                     if ch_nd.kind == .Element
                         && !(include_comments && (flags[ch] & F_COMMENT_BOX) != 0u16)
+                        && !(!include_comments
+                            && !is_article_body_attr(dom, ch_nd)
+                            && !has_positive_article_attr(dom, ch_nd)
+                            && node_may_be_comment_attr(dom, ch_nd)
+                            && is_pure_comment_container(dom, ch_nd))
+                        && !is_pass3_chrome_container(dom, ch_nd, flags[ch])
                         && (is_layout_descent_child(dom, cnd.text, ch_nd) || is_article_body_attr(dom, ch_nd))
                     {
                         let ch_st: NodeStats = stats[ch]
@@ -4587,13 +5476,19 @@ priv fn run_pass3_select_and_trim(
                 continue
             }
             let ch_st: NodeStats = stats[ch]
-            if ch_st.h1_count > 0u16 || ch_st.bq_count > 0u16 || ch_st.code_count > 0u16 || ch_st.table_count > 0u16
+            let ch_nd: HtmlNode = dom.nodes[ch]
+            let is_tail_cmt: bool = !include_comments
+                && ch_st.h1_count == 0u16 && ch_st.table_count == 0u16
+                && !is_article_body_attr(dom, ch_nd)
+                && !has_positive_article_attr(dom, ch_nd)
+                && node_may_be_comment_attr(dom, ch_nd)
+                && is_pure_comment_container(dom, ch_nd)
+            if !is_tail_cmt && (ch_st.h1_count > 0u16 || ch_st.bq_count > 0u16 || ch_st.code_count > 0u16 || ch_st.table_count > 0u16
                 || (include_comments && ((flags[ch] & F_COMMENT_BOX) != 0u16
-                    || has_direct_kept_comment_box(dom, flags, keep, ch)))
+                    || has_direct_kept_comment_box(dom, flags, keep, ch))))
             {
                 break
             }
-            let ch_nd: HtmlNode = dom.nodes[ch]
             let ch_tag: str = ch_nd.text
             let ch_tc: u64 = ch_st.total_chars.to_u64()
             let ch_lc: u64 = ch_st.link_chars.to_u64()
@@ -4605,7 +5500,7 @@ priv fn run_pass3_select_and_trim(
                 || ch_tag == "h5" || ch_tag == "h6")
                 && ch_st.p_count == 0u16
                 && ch_tc < 140
-            let is_trailing_bp: bool = is_pure_link || is_bp_attr || is_dangling_heading
+            let is_trailing_bp: bool = is_pure_link || is_bp_attr || is_dangling_heading || is_tail_cmt
             if !is_trailing_bp && ch_tc < 280 {
                 let low_raw_t: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, ch, 300))
                 let low_t: str = low_raw_t.trim()

@@ -1150,3 +1150,52 @@ test "v050_deep_sibling_comments_and_comments_list_attached" {
     assert plain_comments.contains("Deeply nested reader comment")
     assert !plain_comments.contains("Sidebar promo text")
 }
+
+test "v050_large_comments_gt65pct_pruned_in_default_and_kept_in_comments_mode" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<div id=\"content\"><div class=\"post\"><p>Concise technical note on deterministic HTML parsing with flat node arenas, bounded traversal, and zero unsafe code.</p><p>This second short paragraph brings the primary article prose body up to roughly two hundred and fifty characters total.</p></div><div id=\"comments\">")
+    let i: u64 = 0
+    while i < 12 {
+        buf.push_str("<div class=\"commentText\"><p>Reader discussion entry ")
+        buf.push_u64(i)
+        buf.push_str(": detailed follow-up sharing empirical timings, memory profiling notes, and legacy template observations.</p></div>")
+        i += 1
+    }
+    buf.push_str("</div></div>")
+    let html: str = bytes_to_str_safe(buf)
+
+    let plain_default: str = extract_plain_text(html)
+    assert plain_default.contains("Concise technical note on deterministic")
+    assert !plain_default.contains("Reader discussion entry")
+
+    let plain_comments: str = extract_plain_text_with(html, extract_options_with_comments())
+    assert plain_comments.contains("Concise technical note on deterministic")
+    assert plain_comments.contains("Reader discussion entry")
+}
+
+test "v050_multitoken_itemprop_and_sidebar_widget_do_not_beat_short_post" {
+    let html: str = "<html><body><div id=\"page\"><div class=\"post-body entry-content\" itemprop=\"description articleBody\"><p>Concise blog post body discussing deterministic parsers and reproducible benchmarks with flat arenas and linear memory usage.</p></div><div id=\"sidebar\"><div id=\"Profile1\" class=\"widget Profile\"><p>Long author biography profile widget repeating unrelated personal bio details across multiple sentences so it has far more characters than the actual post.</p><p>More profile widget filler text about hobbies and travel, favorite books, conference appearances, coffee shops, photography gear, and weekend hiking routes across several regions.</p><p>Additional sidebar author notes describing past employers, newsletter schedules, and social media links that should never replace the main blog entry during extraction.</p></div><ul class=\"wp-tag-cloud\"><li><a href=\"/t1\">tag1</a></li><li><a href=\"/t2\">tag2</a></li></ul></div><div class=\"trackbacks\"><p>Trackback ping URL for legacy blog engines.</p></div></div></body></html>"
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Concise blog post body")
+    assert !plain.contains("Long author biography profile widget")
+    assert !plain.contains("Trackback ping URL")
+}
+
+test "v050_comments_mode_prunes_sidebar_latest_comments_and_hidden_captcha" {
+    let html: str = "<div id=\"content\"><div class=\"post\"><p>Primary engineering article explaining memory-safe arenas and zero-dependency libraries across modern systems.</p><p>Second substantive paragraph confirming clean extraction.</p></div><div id=\"comments\"><div id=\"comment-captcha\" class=\"hiddenBox yellowBox\"><p>Please enter the captcha letters shown below to prove you are human.</p></div><ol id=\"commentList\" class=\"nav\"><li class=\"comment\"><div class=\"comment-body\"><p>Short helpful reply from a reader.</p><div class=\"reply\"><a href=\"#reply\">Reply</a></div></div></li></ol></div></div><div id=\"sidebar\"><div class=\"widget_text\"><ul id=\"latest_comments\"><li><p>Unrelated sidebar recent comment widget snippet from another article.</p></li></ul></div></div>"
+    let plain: str = extract_plain_text_with(html, extract_options_with_comments())
+    assert plain.contains("Primary engineering article")
+    assert plain.contains("Short helpful reply from a reader.")
+    assert !plain.contains("enter the captcha letters")
+    assert !plain.contains("Unrelated sidebar recent comment")
+}
+
+test "v050_span_mainentityofpage_not_protected_as_article_body" {
+    let html: str = "<article><p>Real article paragraph explaining deterministic DOM extraction invariants.</p><p>Second substantive paragraph of real article content.</p><span itemprop=\"mainEntityOfPage\">https://example.org/raw-microdata-url</span></article>"
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Real article paragraph")
+
+    let body_html: str = "<div itemprop=\"description articleBody\"><p>Real article body inside multitoken itemprop stays protected.</p><p>Second substantive paragraph confirming preservation.</p></div>"
+    let body_plain: str = extract_plain_text(body_html)
+    assert body_plain.contains("Real article")
+}

@@ -97,35 +97,356 @@ priv fn is_raw_text_tag(tag: str) -> bool {
     tag == "script" || tag == "style" || tag == "textarea" || tag == "title" || tag == "noscript" || tag == "xmp"
 }
 
-priv fn is_kept_attr_name(name: str) -> bool {
-    if name.is_empty() {
+priv fn eq_ci_from1(s: str, st: u64, en: u64, tail_lower: str) -> bool {
+    let m: u64 = tail_lower.len()
+    if en <= st + 1 || en - (st + 1) != m {
         return false
     }
-    let b0: u8 = name.byte(0)
-    if b0 == 'a' {
-        name == "aria-hidden" || name == "aria-modal" || name == "aria-label" || name == "aria-checked"
-    } else if b0 == 'c' {
-        name == "class" || name == "content" || name == "colspan"
-    } else if b0 == 'd' {
-        name == "datetime" || name == "data-testid" || name == "data-ad"
-            || name == "data-ad-slot" || name == "data-ad-client" || name == "data-sponsored"
-    } else if b0 == 'h' {
-        name == "href" || name == "hidden"
-    } else if b0 == 'i' {
-        name == "id" || name == "itemprop"
-    } else if b0 == 'n' {
-        name == "name"
-    } else if b0 == 'p' {
-        name == "property"
-    } else if b0 == 'r' {
-        name == "role" || name == "rowspan"
-    } else if b0 == 's' {
-        name == "style"
-    } else if b0 == 't' {
-        name == "type"
-    } else {
-        false
+    let k: u64 = 0
+    while k < m {
+        if to_lower_ascii(s.byte(st + 1 + k)) != tail_lower.byte(k) {
+            return false
+        }
+        k += 1
     }
+    true
+}
+
+priv fn intern_tag_slice(s: str, st: u64, en: u64) -> str {
+    if st >= en {
+        return ""
+    }
+    let tlen: u64 = en - st
+    if tlen == 3 {
+        let r0: u8 = s.byte(st)
+        let r1: u8 = s.byte(st + 1)
+        let r2: u8 = s.byte(st + 2)
+        if (r0 == 'd' || r0 == 'D') && (r1 == 'i' || r1 == 'I') && (r2 == 'v' || r2 == 'V') {
+            return "div"
+        }
+        let b0: u8 = to_lower_ascii(r0)
+        let b1: u8 = to_lower_ascii(r1)
+        let b2: u8 = to_lower_ascii(r2)
+        if b0 == 'b' {
+            if b1 == 'i' && b2 == 'g' { return "big" }
+        } else if b0 == 'c' {
+            if b1 == 'o' && b2 == 'l' { return "col" }
+        } else if b0 == 'd' {
+            if b1 == 'e' && b2 == 'l' { return "del" }
+        } else if b0 == 'i' {
+            if b1 == 'm' && b2 == 'g' { return "img" }
+            else if b1 == 'n' && b2 == 's' { return "ins" }
+        } else if b0 == 'n' {
+            if b1 == 'a' && b2 == 'v' { return "nav" }
+        } else if b0 == 'p' {
+            if b1 == 'r' && b2 == 'e' { return "pre" }
+        } else if b0 == 's' {
+            if b1 == 'u' && b2 == 'b' { return "sub" }
+            else if b1 == 'u' && b2 == 'p' { return "sup" }
+            else if b1 == 'v' && b2 == 'g' { return "svg" }
+        } else if b0 == 'x' {
+            if b1 == 'm' && b2 == 'p' { return "xmp" }
+        }
+        return slice_to_lower_ascii(s, st, en)
+    }
+    if tlen == 1 {
+        let r0: u8 = s.byte(st)
+        if r0 == 'p' || r0 == 'P' { return "p" }
+        if r0 == 'a' || r0 == 'A' { return "a" }
+        let b0: u8 = to_lower_ascii(r0)
+        if b0 == 'b' { return "b" }
+        else if b0 == 'i' { return "i" }
+        else if b0 == 's' { return "s" }
+        else if b0 == 'u' { return "u" }
+        return slice_to_lower_ascii(s, st, en)
+    }
+    let b0: u8 = to_lower_ascii(s.byte(st))
+    if tlen == 2 {
+        let r1: u8 = s.byte(st + 1)
+        if b0 == 'l' {
+            if r1 == 'i' || r1 == 'I' { return "li" }
+        } else if b0 == 't' {
+            if r1 == 'd' || r1 == 'D' { return "td" }
+            else if r1 == 'r' || r1 == 'R' { return "tr" }
+            let b1: u8 = to_lower_ascii(r1)
+            if b1 == 'h' { return "th" }
+            else if b1 == 't' { return "tt" }
+        } else {
+            let b1: u8 = to_lower_ascii(r1)
+            if b0 == 'b' {
+                if b1 == 'r' { return "br" }
+            } else if b0 == 'd' {
+                if b1 == 'd' { return "dd" }
+                else if b1 == 'l' { return "dl" }
+                else if b1 == 't' { return "dt" }
+            } else if b0 == 'e' {
+                if b1 == 'm' { return "em" }
+            } else if b0 == 'h' {
+                if b1 == '1' { return "h1" }
+                else if b1 == '2' { return "h2" }
+                else if b1 == '3' { return "h3" }
+                else if b1 == '4' { return "h4" }
+                else if b1 == '5' { return "h5" }
+                else if b1 == '6' { return "h6" }
+                else if b1 == 'r' { return "hr" }
+            } else if b0 == 'o' {
+                if b1 == 'l' { return "ol" }
+            } else if b0 == 'u' {
+                if b1 == 'l' { return "ul" }
+            }
+        }
+        return slice_to_lower_ascii(s, st, en)
+    } else if tlen == 4 {
+        let r1: u8 = s.byte(st + 1)
+        let r2: u8 = s.byte(st + 2)
+        let r3: u8 = s.byte(st + 3)
+        if b0 == 's' && (r1 == 'p' || r1 == 'P') && (r2 == 'a' || r2 == 'A') && (r3 == 'n' || r3 == 'N') {
+            return "span"
+        }
+        let b1: u8 = to_lower_ascii(r1)
+        let b2: u8 = to_lower_ascii(r2)
+        let b3: u8 = to_lower_ascii(r3)
+        if b0 == 'a' {
+            if b1 == 'b' && b2 == 'b' && b3 == 'r' { return "abbr" }
+        } else if b0 == 'b' {
+            if b1 == 'o' && b2 == 'd' && b3 == 'y' { return "body" }
+        } else if b0 == 'c' {
+            if b1 == 'o' && b2 == 'd' && b3 == 'e' { return "code" }
+        } else if b0 == 'f' {
+            if b1 == 'o' && b2 == 'n' && b3 == 't' { return "font" }
+            else if b1 == 'o' && b2 == 'r' && b3 == 'm' { return "form" }
+        } else if b0 == 'h' {
+            if b1 == 'e' && b2 == 'a' && b3 == 'd' { return "head" }
+            else if b1 == 't' && b2 == 'm' && b3 == 'l' { return "html" }
+        } else if b0 == 'l' {
+            if b1 == 'i' && b2 == 'n' && b3 == 'k' { return "link" }
+        } else if b0 == 'm' {
+            if b1 == 'a' && b2 == 'i' && b3 == 'n' { return "main" }
+            else if b1 == 'a' && b2 == 't' && b3 == 'h' { return "math" }
+            else if b1 == 'e' && b2 == 't' && b3 == 'a' { return "meta" }
+        } else if b0 == 'n' {
+            if b1 == 'o' && b2 == 'b' && b3 == 'r' { return "nobr" }
+        } else if b0 == 't' {
+            if b1 == 'i' && b2 == 'm' && b3 == 'e' { return "time" }
+        }
+    } else if tlen == 5 {
+        if b0 == 'a' {
+            if eq_ci_from1(s, st, en, "side") { return "aside" }
+        } else if b0 == 'e' {
+            if eq_ci_from1(s, st, en, "mbed") { return "embed" }
+        } else if b0 == 'i' {
+            if eq_ci_from1(s, st, en, "nput") { return "input" }
+        } else if b0 == 'l' {
+            if eq_ci_from1(s, st, en, "abel") { return "label" }
+        } else if b0 == 's' {
+            if eq_ci_from1(s, st, en, "mall") { return "small" }
+            else if eq_ci_from1(s, st, en, "tyle") { return "style" }
+        } else if b0 == 't' {
+            if eq_ci_from1(s, st, en, "able") { return "table" }
+            else if eq_ci_from1(s, st, en, "body") { return "tbody" }
+            else if eq_ci_from1(s, st, en, "foot") { return "tfoot" }
+            else if eq_ci_from1(s, st, en, "head") { return "thead" }
+            else if eq_ci_from1(s, st, en, "itle") { return "title" }
+        }
+    } else if tlen == 6 {
+        if b0 == 'b' {
+            if eq_ci_from1(s, st, en, "utton") { return "button" }
+        } else if b0 == 'c' {
+            if eq_ci_from1(s, st, en, "anvas") { return "canvas" }
+        } else if b0 == 'f' {
+            if eq_ci_from1(s, st, en, "igure") { return "figure" }
+            else if eq_ci_from1(s, st, en, "ooter") { return "footer" }
+        } else if b0 == 'h' {
+            if eq_ci_from1(s, st, en, "eader") { return "header" }
+        } else if b0 == 'i' {
+            if eq_ci_from1(s, st, en, "frame") { return "iframe" }
+        } else if b0 == 'o' {
+            if eq_ci_from1(s, st, en, "bject") { return "object" }
+            else if eq_ci_from1(s, st, en, "ption") { return "option" }
+        } else if b0 == 's' {
+            if eq_ci_from1(s, st, en, "cript") { return "script" }
+            else if eq_ci_from1(s, st, en, "elect") { return "select" }
+            else if eq_ci_from1(s, st, en, "trike") { return "strike" }
+            else if eq_ci_from1(s, st, en, "trong") { return "strong" }
+        }
+    } else if tlen == 7 {
+        if b0 == 'a' {
+            if eq_ci_from1(s, st, en, "rticle") { return "article" }
+        } else if b0 == 's' {
+            if eq_ci_from1(s, st, en, "ection") { return "section" }
+        }
+    } else if tlen == 8 {
+        if b0 == 'n' {
+            if eq_ci_from1(s, st, en, "oscript") { return "noscript" }
+        } else if b0 == 'o' {
+            if eq_ci_from1(s, st, en, "ptgroup") { return "optgroup" }
+        } else if b0 == 't' {
+            if eq_ci_from1(s, st, en, "emplate") { return "template" }
+            else if eq_ci_from1(s, st, en, "extarea") { return "textarea" }
+        }
+    } else if tlen == 10 {
+        if b0 == 'b' {
+            if eq_ci_from1(s, st, en, "lockquote") { return "blockquote" }
+        } else if b0 == 'f' {
+            if eq_ci_from1(s, st, en, "igcaption") { return "figcaption" }
+        }
+    }
+    slice_to_lower_ascii(s, st, en)
+}
+
+priv fn intern_kept_attr_name(s: str, st: u64, en: u64) -> str {
+    if st >= en {
+        return ""
+    }
+    let alen: u64 = en - st
+    let b0: u8 = to_lower_ascii(s.byte(st))
+    if alen == 2 {
+        if b0 == 'i' && to_lower_ascii(s.byte(st + 1)) == 'd' { return "id" }
+    } else if alen == 4 {
+        let b1: u8 = to_lower_ascii(s.byte(st + 1))
+        let b2: u8 = to_lower_ascii(s.byte(st + 2))
+        let b3: u8 = to_lower_ascii(s.byte(st + 3))
+        if b0 == 'h' {
+            if b1 == 'r' && b2 == 'e' && b3 == 'f' { return "href" }
+        } else if b0 == 'n' {
+            if b1 == 'a' && b2 == 'm' && b3 == 'e' { return "name" }
+        } else if b0 == 'r' {
+            if b1 == 'o' && b2 == 'l' && b3 == 'e' { return "role" }
+        } else if b0 == 't' {
+            if b1 == 'y' && b2 == 'p' && b3 == 'e' { return "type" }
+        }
+    } else if alen == 5 {
+        if b0 == 'c' {
+            if eq_ci_from1(s, st, en, "lass") { return "class" }
+        } else if b0 == 's' {
+            if eq_ci_from1(s, st, en, "tyle") { return "style" }
+        }
+    } else if alen == 6 {
+        if b0 == 'h' && eq_ci_from1(s, st, en, "idden") { return "hidden" }
+    } else if alen == 7 {
+        if b0 == 'c' {
+            if eq_ci_from1(s, st, en, "ontent") { return "content" }
+            else if eq_ci_from1(s, st, en, "olspan") { return "colspan" }
+        } else if b0 == 'd' {
+            if eq_ci_from1(s, st, en, "ata-ad") { return "data-ad" }
+        } else if b0 == 'r' {
+            if eq_ci_from1(s, st, en, "owspan") { return "rowspan" }
+        }
+    } else if alen == 8 {
+        if b0 == 'd' {
+            if eq_ci_from1(s, st, en, "atetime") { return "datetime" }
+        } else if b0 == 'i' {
+            if eq_ci_from1(s, st, en, "temprop") { return "itemprop" }
+        } else if b0 == 'p' {
+            if eq_ci_from1(s, st, en, "roperty") { return "property" }
+        }
+    } else if alen == 10 {
+        if b0 == 'a' {
+            if eq_ci_from1(s, st, en, "ria-modal") { return "aria-modal" }
+            else if eq_ci_from1(s, st, en, "ria-label") { return "aria-label" }
+        }
+    } else if alen == 11 {
+        if b0 == 'a' {
+            if eq_ci_from1(s, st, en, "ria-hidden") { return "aria-hidden" }
+        } else if b0 == 'd' {
+            if eq_ci_from1(s, st, en, "ata-testid") { return "data-testid" }
+        }
+    } else if alen == 12 {
+        if b0 == 'a' {
+            if eq_ci_from1(s, st, en, "ria-checked") { return "aria-checked" }
+        } else if b0 == 'd' {
+            if eq_ci_from1(s, st, en, "ata-ad-slot") { return "data-ad-slot" }
+        }
+    } else if alen == 14 {
+        if b0 == 'd' {
+            if eq_ci_from1(s, st, en, "ata-ad-client") { return "data-ad-client" }
+            else if eq_ci_from1(s, st, en, "ata-sponsored") { return "data-sponsored" }
+        }
+    }
+    ""
+}
+
+priv fn is_elided_fmt_tag(tag: str) -> bool {
+    tag == "b" || tag == "i" || tag == "u" || tag == "s" || tag == "big"
+        || tag == "strike" || tag == "tt" || tag == "nobr" || tag == "font"
+}
+
+priv fn slice_has_hide_style(html: str, st: u64, en: u64) -> bool {
+    let p: u64 = st
+    while p < en {
+        let bl: u8 = to_lower_ascii(html.byte(p))
+        if bl == 'n' {
+            if p + 4 <= en
+                && to_lower_ascii(html.byte(p + 1)) == 'o'
+                && to_lower_ascii(html.byte(p + 2)) == 'n'
+                && to_lower_ascii(html.byte(p + 3)) == 'e' {
+                return true
+            }
+        } else if bl == 'h' {
+            if p + 6 <= en
+                && to_lower_ascii(html.byte(p + 1)) == 'i'
+                && to_lower_ascii(html.byte(p + 2)) == 'd'
+                && to_lower_ascii(html.byte(p + 3)) == 'd'
+                && to_lower_ascii(html.byte(p + 4)) == 'e'
+                && to_lower_ascii(html.byte(p + 5)) == 'n' {
+                return true
+            }
+        } else if bl == '-' {
+            if p + 5 <= en
+                && html.byte(p + 1) == '9'
+                && html.byte(p + 2) == '9'
+                && html.byte(p + 3) == '9'
+                && html.byte(p + 4) == '9' {
+                return true
+            }
+        } else if bl == 'r' {
+            if p + 5 <= en
+                && to_lower_ascii(html.byte(p + 1)) == 'e'
+                && to_lower_ascii(html.byte(p + 2)) == 'c'
+                && to_lower_ascii(html.byte(p + 3)) == 't'
+                && html.byte(p + 4) == '(' {
+                return true
+            }
+        } else if bl == '&' {
+            return true
+        }
+        p += 1
+    }
+    false
+}
+
+priv fn parse_span_clamped_str(html: str, st: u64, en: u64) -> str {
+    let p: u64 = st
+    while p < en && is_ws_byte(html.byte(p)) {
+        p += 1
+    }
+    let d_st: u64 = p
+    let v: u64 = 0
+    while p < en {
+        let b: u8 = html.byte(p)
+        if b >= '0' && b <= '9' {
+            if v < 64 {
+                v = v * 10 + (b - '0').to_u64()
+            }
+            p += 1
+        } else {
+            break
+        }
+    }
+    let d_en: u64 = p
+    if d_en == d_st {
+        return ""
+    }
+    while p < en && is_ws_byte(html.byte(p)) {
+        p += 1
+    }
+    if p != en || v <= 1 {
+        return ""
+    }
+    if v >= 64 {
+        return "64"
+    }
+    html[d_st..d_en].clone()
 }
 
 priv fn is_block_ws_elide_parent(tag: str) -> bool {
@@ -577,6 +898,59 @@ priv fn find_close_raw_tag(html: str, start: u64, n: u64, tag: str) -> u64 {
     n
 }
 
+priv fn find_close_nested_tag(html: str, start: u64, n: u64, tag_lower: str) -> u64 {
+    let i: u64 = start
+    let tlen: u64 = tag_lower.len()
+    let depth: u64 = 1
+    while i < n {
+        let pos: u64 = html.find_from("<", i) catch { NotFound => n }
+        if pos >= n {
+            return n
+        }
+        if pos + 4 <= n && html.byte(pos + 1) == '!' && html.byte(pos + 2) == '-' && html.byte(pos + 3) == '-' {
+            let end_c: u64 = if pos + 4 < n {
+                html.find_from("-->", pos + 4) catch { NotFound => n }
+            } else {
+                n
+            }
+            i = if end_c < n && end_c + 3 <= n { end_c + 3 } else { n }
+            continue
+        }
+        if pos + 2 + tlen <= n && html.byte(pos + 1) == '/'
+            && matches_ascii_ci_at(html, pos + 2, n, tag_lower) {
+            let cand_end: u64 = pos + 2 + tlen
+            if cand_end == n || is_tag_delim_byte(html.byte(cand_end)) {
+                let gt: u64 = if cand_end < n {
+                    html.find_from(">", cand_end) catch { NotFound => n }
+                } else {
+                    n
+                }
+                depth -= 1
+                if depth == 0 {
+                    return if gt < n { gt + 1 } else { n }
+                }
+                i = if gt < n { gt + 1 } else { n }
+                continue
+            }
+        } else if pos + 1 + tlen < n && matches_ascii_ci_at(html, pos + 1, n, tag_lower) {
+            let cand_end: u64 = pos + 1 + tlen
+            if is_tag_delim_byte(html.byte(cand_end)) {
+                let gt: u64 = find_open_tag_gt(html, cand_end, n)
+                if gt >= n {
+                    return n
+                }
+                if !is_self_closing_gt(html, cand_end, gt) {
+                    depth += 1
+                }
+                i = gt + 1
+                continue
+            }
+        }
+        i = pos + 1
+    }
+    n
+}
+
 priv fn closes_p_tag(tag: str) -> bool {
     tag == "p" || tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6"
         || tag == "ul" || tag == "ol" || tag == "dl" || tag == "div" || tag == "table"
@@ -714,6 +1088,7 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
 
     let stack: Vec<u64> = Vec.with_capacity(32)
     stack.push(0)
+    let any_fmt_elided: bool = false
 
     let max_depth: u64 = 512
     let max_close_scan: u64 = 48
@@ -781,13 +1156,16 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
                 while j < n && is_ws_byte(html.byte(j)) { j += 1 }
                 let t_st: u64 = j
                 while j < n && (is_ident_char(html.byte(j)) || html.byte(j) == '-') { j += 1 }
-                let close_tag: str = slice_to_lower_ascii(html, t_st, j)
+                let close_tag: str = intern_tag_slice(html, t_st, j)
                 let gt: u64 = if j < n {
                     html.find_from(">", j) catch { NotFound => n }
                 } else {
                     n
                 }
                 i = if gt < n { gt + 1 } else { n }
+                if any_fmt_elided && stack.len() >= 24 && nodes[stack[stack.len() - 1]].text != close_tag && is_elided_fmt_tag(close_tag) {
+                    continue
+                }
                 // Pop up to matching tag if present in top 48 stack frames (strict O(N) worst-case)
                 let min_k: u64 = if stack.len() > max_close_scan + 1 { stack.len() - max_close_scan } else { 1 }
                 let k: u64 = stack.len()
@@ -819,8 +1197,9 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
                 while j < n && (is_ident_char(html.byte(j)) || html.byte(j) == '-' || html.byte(j) == ':') {
                     j += 1
                 }
-                let tag: str = slice_to_lower_ascii(html, t_st, j)
-                let skip_dead_attrs: bool = tag == "script" || tag == "style" || tag == "noscript" || tag == "xmp"
+                let tag: str = intern_tag_slice(html, t_st, j)
+                let skip_dead_attrs: bool = tag == "script" || tag == "style" || tag == "noscript" || tag == "xmp" || tag == "svg"
+                let is_cell_tag: bool = tag == "td" || tag == "th"
                 let a_start: u32 = attrs_pool.len().to_u32()
                 let a_count: u16 = 0u16
                 let self_closing: bool = false
@@ -845,43 +1224,59 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
                     let a_en: u64 = j
                     let a_len: u64 = a_en - a_st
                     let aname: str = if keep_attr && a_len >= 2 && a_len <= 14 {
-                        slice_to_lower_ascii(html, a_st, a_en)
+                        intern_kept_attr_name(html, a_st, a_en)
                     } else {
                         ""
                     }
-                    let want_attr: bool = keep_attr && !aname.is_empty() && is_kept_attr_name(aname)
+                    let want_attr: bool = !aname.is_empty()
+                    let is_span_attr: bool = want_attr && (aname == "colspan" || aname == "rowspan")
+                    if is_span_attr && !is_cell_tag {
+                        want_attr = false
+                    }
+                    let is_style_attr: bool = want_attr && aname == "style"
                     let val_too_large: bool = false
+                    let skip_attr: bool = false
                     while j < n && is_ws_byte(html.byte(j)) { j += 1 }
                     let aval: str = ""
                     if j < n && html.byte(j) == '=' {
                         j += 1
                         while j < n && is_ws_byte(html.byte(j)) { j += 1 }
+                        let v_st: u64 = 0
+                        let v_en: u64 = 0
                         if j < n && (html.byte(j) == '"' || html.byte(j) == '\'') {
                             let qch: u8 = html.byte(j)
                             j += 1
-                            let v_st: u64 = j
+                            v_st = j
                             while j < n && html.byte(j) != qch { j += 1 }
-                            if want_attr {
-                                if j - v_st <= max_attr_value_bytes {
-                                    aval = decode_html_entities_slice(html, v_st, j)
-                                } else {
-                                    val_too_large = true
-                                }
-                            }
+                            v_en = j
                             if j < n { j += 1 }
                         } else {
-                            let v_st: u64 = j
+                            v_st = j
                             while j < n && !is_ws_byte(html.byte(j)) && html.byte(j) != '>' { j += 1 }
-                            if want_attr {
-                                if j - v_st <= max_attr_value_bytes {
-                                    aval = decode_html_entities_slice(html, v_st, j)
+                            v_en = j
+                        }
+                        if want_attr {
+                            if v_en - v_st > max_attr_value_bytes {
+                                val_too_large = true
+                            } else if is_style_attr {
+                                if slice_has_hide_style(html, v_st, v_en) {
+                                    aval = decode_html_entities_slice(html, v_st, v_en)
                                 } else {
-                                    val_too_large = true
+                                    skip_attr = true
                                 }
+                            } else if is_span_attr {
+                                aval = parse_span_clamped_str(html, v_st, v_en)
+                                if aval.is_empty() {
+                                    skip_attr = true
+                                }
+                            } else {
+                                aval = decode_html_entities_slice(html, v_st, v_en)
                             }
                         }
+                    } else if is_style_attr || is_span_attr {
+                        skip_attr = true
                     }
-                    if want_attr && !val_too_large {
+                    if want_attr && !val_too_large && !skip_attr {
                         attrs_pool.push(HtmlAttr { name: move aname, value: move aval })
                         a_count += 1u16
                     } else if j == a_st && j < n {
@@ -890,14 +1285,24 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
                 }
                 i = j
 
+                if stack.len() >= 24 && a_count == 0u16 && !self_closing && is_elided_fmt_tag(tag) {
+                    any_fmt_elided = true
+                    continue
+                }
+
                 auto_close_implicit(mut stack, nodes, tag)
                 let parent_idx: u64 = stack[stack.len() - 1]
                 let cur_depth: u64 = if stack.len() < max_depth { stack.len() } else { max_depth }
                 let new_idx: u64 = nodes.len()
                 let new_idx_u32: u32 = new_idx.to_u32()
+                let is_raw: bool = is_raw_text_tag(tag)
+                let is_title_tag: bool = tag == "title"
+                let is_textarea_tag: bool = tag == "textarea"
+                let is_svg_tag: bool = tag == "svg"
+                let is_void: bool = is_void_tag(tag)
                 nodes.push(HtmlNode {
                     kind: .Element,
-                    text: tag.clone(),
+                    text: move tag,
                     parent: parent_idx.to_u32(),
                     first_child: 0u32,
                     next_sibling: 0u32,
@@ -908,15 +1313,15 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
                 last_child.push(0u32)
                 link_child(mut nodes, mut last_child, parent_idx, new_idx_u32)
 
-                if is_raw_text_tag(tag) && !self_closing {
-                    let close_pos: u64 = find_close_raw_tag(html, i, n, tag)
-                    if close_pos > i && (tag == "title" || tag == "textarea") {
+                if is_raw && !self_closing {
+                    let close_pos: u64 = find_close_raw_tag(html, i, n, nodes[new_idx].text)
+                    if close_pos > i && (is_title_tag || is_textarea_tag) {
                         if max_nodes > 0 && nodes.len() >= max_nodes {
                             truncated = true
                             trunc_reason = .MaxNodes
                             break
                         }
-                        let raw_txt: str = if tag == "title" {
+                        let raw_txt: str = if is_title_tag {
                             decode_html_entities_slice(html, i, close_pos)
                         } else {
                             html[i..close_pos].clone()
@@ -942,7 +1347,9 @@ pub fn parse_html_dom_with(html: str, max_input_bytes: u64, max_nodes: u64) -> H
                     } else {
                         i = n
                     }
-                } else if !self_closing && !is_void_tag(tag) && stack.len() < max_depth {
+                } else if is_svg_tag && !self_closing {
+                    i = find_close_nested_tag(html, i, n, "svg")
+                } else if !self_closing && !is_void && stack.len() < max_depth {
                     stack.push(new_idx)
                 }
                 continue

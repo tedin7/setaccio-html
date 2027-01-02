@@ -973,3 +973,101 @@ test "v050_encyclopedic_paragraph_with_sup_citations_preserved" {
     assert res.markdown.contains("Donald Knuth created")
     assert res.markdown.contains("multi-volume series")
 }
+
+test "v050_svg_elision_style_filter_and_colspan_clamp" {
+    let html: str = "<html><body><article><svg width=\"24\" height=\"24\"><g><path d=\"M0 0 L10 10\"/><circle cx=\"5\" cy=\"5\"/></g></svg><div style=\"color:red; margin:4px\"><p>Visible styled prose paragraph with normal CSS styling that should stay extracted.</p></div><div style=\"display:none\"><p>Hidden CSS trap content that must be pruned.</p></div><table><thead><tr><th colspan=\"9999999\">Header</th><th>Value</th></tr></thead><tbody><tr><td colspan=\"1\" rowspan=\"1\">RowA</td><td>123</td></tr></tbody></table></article></body></html>"
+    let dom: HtmlDom = parse_html_dom(html)
+    let saw_visible_div: bool = false
+    let saw_clamped_th: bool = false
+    let i: u64 = 0
+    while i < dom.nodes.len() {
+        let nd: HtmlNode = dom.nodes[i]
+        if nd.kind == .Element {
+            assert nd.text != "path"
+            assert nd.text != "circle"
+            assert nd.text != "g"
+            if nd.text == "div" {
+                let ch: u64 = nd.first_child.to_u64()
+                if ch != 0 && ch < dom.nodes.len() {
+                    let gc: u64 = dom.nodes[ch].first_child.to_u64()
+                    if gc != 0 && gc < dom.nodes.len() && dom.nodes[gc].kind == .Text && dom.nodes[gc].text.contains("Visible styled prose") {
+                        saw_visible_div = true
+                        let has_style: bool = false
+                        if html_get_attr(dom, i, "style") is .Some(st) {
+                            assert !st.contains("color:red")
+                            has_style = true
+                        }
+                        assert !has_style
+                    }
+                }
+            }
+            if nd.text == "th" {
+                if html_get_attr(dom, i, "colspan") is .Some(cs) {
+                    assert cs == "64"
+                    saw_clamped_th = true
+                }
+            }
+        }
+        i += 1
+    }
+    assert saw_visible_div
+    assert saw_clamped_th
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Visible styled prose")
+    assert plain.contains("RowA")
+    assert !plain.contains("Hidden CSS trap")
+}
+
+test "v050_deep_misnested_fmt_elided_while_shallow_preserved" {
+    let shallow_html: str = "<html><body><p><i>italic</i> <b>bold</b> <font>legacy</font></p></body></html>"
+    let shallow_dom: HtmlDom = parse_html_dom(shallow_html)
+    let saw_i: bool = false
+    let saw_b: bool = false
+    let saw_font: bool = false
+    let si: u64 = 0
+    while si < shallow_dom.nodes.len() {
+        let snd: HtmlNode = shallow_dom.nodes[si]
+        if snd.kind == .Element {
+            if snd.text == "i" {
+                saw_i = true
+            } else if snd.text == "b" {
+                saw_b = true
+            } else if snd.text == "font" {
+                saw_font = true
+            }
+        }
+        si += 1
+    }
+    assert saw_i
+    assert saw_b
+    assert saw_font
+
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><body>")
+    let d: u64 = 0
+    while d < 26 {
+        buf.push_str("<div>")
+        d += 1
+    }
+    let r: u64 = 0
+    while r < 10 {
+        buf.push_str("<b><i><div></b>")
+        r += 1
+    }
+    buf.push_str("<p>DEEP_FMT_OK</p></body></html>")
+    let deep_html: str = bytes_to_str_safe(buf)
+    let deep_dom: HtmlDom = parse_html_dom(deep_html)
+    let deep_fmt_count: u64 = 0
+    let di: u64 = 0
+    while di < deep_dom.nodes.len() {
+        let dnd: HtmlNode = deep_dom.nodes[di]
+        if dnd.kind == .Element && (dnd.text == "b" || dnd.text == "i") {
+            deep_fmt_count += 1
+        }
+        di += 1
+    }
+    assert deep_fmt_count == 0
+    let plain: str = extract_plain_text(deep_html)
+    assert plain.contains("DEEP_FMT_OK")
+}

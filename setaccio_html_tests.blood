@@ -3060,3 +3060,255 @@ test "test_wave32c_simple_tr_inline_stats_and_layout_table_parity" {
     assert !layout_res.markdown.contains("NavArchive")
     assert !layout_res.markdown.contains("NavLogin")
 }
+
+test "test_wave33a_fused_single_text_leaves_plain_and_markdown_parity" {
+    let doc_buf = std.bytes.Bytes.new()
+    doc_buf.push_str("<html><head><title>Fused Leaf Parity Title</title></head><body><main><article>")
+    doc_buf.push_str("<h1>Fused Primary Heading</h1>")
+    doc_buf.push_str("<h2>Fused Section Heading</h2>")
+    doc_buf.push_str("<p>Fused paragraph prose confirming deterministic extraction across flat arenas without heap fragmentation.</p>")
+    doc_buf.push_str("<div><span>Fused Span Token</span> <code>fused_code_sym()</code> <a>Fused Anchor Label</a></div>")
+    doc_buf.push_str("<ul><li>Fused list item alpha with descriptive detail.</li><li>Fused list item beta with deterministic check.</li></ul>")
+    doc_buf.push_str("<table><thead><tr><th>Fused Header Col</th><th>Fused Metric Col</th></tr></thead><tbody><tr><td>Fused Cell Alpha</td><td>Fused Cell Beta</td></tr></tbody></table>")
+    doc_buf.push_str("<blockquote>Fused blockquote statement explaining arena memory locality.</blockquote>")
+    doc_buf.push_str("<pre>fn fused_pre_fn() { return 42; }</pre>")
+    doc_buf.push_str("<dl><dt>Fused Term Key</dt><dd>Fused term definition explaining zero-copy slicing.</dd></dl>")
+    doc_buf.push_str("<figure><figcaption>Fused Figure Caption Note</figcaption></figure>")
+    doc_buf.push_str("</article></main></body></html>")
+    let doc: str = bytes_to_str_safe(doc_buf)
+
+    let plain: str = extract_plain_text(doc)
+    assert !plain.contains("Fused Primary Heading")
+    assert plain.contains("Fused Section Heading")
+    assert plain.contains("Fused paragraph prose confirming deterministic extraction across flat arenas without heap fragmentation.")
+    assert plain.contains("Fused Span Token")
+    assert plain.contains("fused_code_sym()")
+    assert plain.contains("Fused Anchor Label")
+    assert plain.contains("Fused list item alpha with descriptive detail.")
+    assert plain.contains("Fused list item beta with deterministic check.")
+    assert plain.contains("Fused Header Col")
+    assert plain.contains("Fused Metric Col")
+    assert plain.contains("Fused Cell Alpha")
+    assert plain.contains("Fused Cell Beta")
+    assert plain.contains("Fused blockquote statement explaining arena memory locality.")
+    assert plain.contains("fn fused_pre_fn() { return 42; }")
+    assert plain.contains("Fused Term Key")
+    assert plain.contains("Fused term definition explaining zero-copy slicing.")
+
+    let plain_all: str = extract_plain_text_with(doc, ExtractOptions {
+        include_h1: true,
+        include_figures: true,
+        include_comments: false,
+        max_input_bytes: 0,
+        max_nodes: 0,
+    })
+    assert plain_all.contains("Fused Primary Heading")
+    assert plain_all.contains("Fused Figure Caption Note")
+
+    let res: HtmlResult = extract_html(doc)
+    assert res.title == "Fused Leaf Parity Title"
+    assert res.markdown.contains("# Fused Primary Heading")
+    assert res.markdown.contains("## Fused Section Heading")
+    assert res.markdown.contains("Fused paragraph prose confirming deterministic extraction across flat arenas without heap fragmentation.")
+    assert res.markdown.contains("Fused Span Token")
+    assert res.markdown.contains("fused_code_sym()")
+    assert res.markdown.contains("Fused Anchor Label")
+    assert res.markdown.contains("- Fused list item alpha with descriptive detail.")
+    assert res.markdown.contains("- Fused list item beta with deterministic check.")
+    assert res.tables.len() == 1
+    assert res.tables[0].headers.len() == 2
+    assert res.tables[0].headers[0] == "Fused Header Col"
+    assert res.tables[0].headers[1] == "Fused Metric Col"
+    assert res.tables[0].rows.len() == 1
+    assert res.tables[0].rows[0][0] == "Fused Cell Alpha"
+    assert res.tables[0].rows[0][1] == "Fused Cell Beta"
+    assert res.markdown.contains("Fused Header Col")
+    assert res.markdown.contains("Fused Metric Col")
+    assert res.markdown.contains("Fused Cell Alpha")
+    assert res.markdown.contains("Fused Cell Beta")
+    assert res.markdown.contains("> Fused blockquote statement explaining arena memory locality.")
+    assert res.markdown.contains("fn fused_pre_fn() { return 42; }")
+    assert res.markdown.contains("Fused Term Key")
+    assert res.markdown.contains("Fused term definition explaining zero-copy slicing.")
+    assert res.markdown.contains("Fused Figure Caption Note")
+
+    let raw_p: str = "<p>Offset zero text.</p>"
+    assert extract_plain_text(raw_p) == "Offset zero text."
+    let res_p: HtmlResult = extract_html(raw_p)
+    assert res_p.markdown == "Offset zero text."
+
+    let raw_div: str = "<div>Leading text</div>"
+    assert extract_plain_text(raw_div) == "Leading text"
+    let res_div: HtmlResult = extract_html(raw_div)
+    assert res_div.markdown == "Leading text"
+
+    // Decoded fused text starting at decoded_pool offset 0 on elided-fmt and mismatched-close <div> (TRAP #3)
+    let raw_fmt: str = "<b>Bold &amp; zero</b>"
+    assert extract_plain_text(raw_fmt) == "Bold & zero"
+    let res_fmt: HtmlResult = extract_html(raw_fmt)
+    assert res_fmt.markdown == "Bold & zero"
+
+    let raw_div_mismatch: str = "<div>Mismatched &amp; close</b></div>"
+    assert extract_plain_text(raw_div_mismatch) == "Mismatched & close"
+    let res_div_mismatch: HtmlResult = extract_html(raw_div_mismatch)
+    assert res_div_mismatch.markdown == "Mismatched & close"
+}
+
+test "test_wave33a_unfuse_on_second_child_and_interleaved_inline_tags" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><head><title>Unfuse Parity Test</title></head><body><main><article>")
+    buf.push_str("<p>First <b>bold</b> third</p>")
+    buf.push_str("<table><thead><tr><th>Column</th><th>Notes</th></tr></thead><tbody><tr><td>Cell <em>emph</em> end</td><td>Stable</td></tr></tbody></table>")
+    buf.push_str("<div>Alpha<span>Beta</span>Gamma</div>")
+    buf.push_str("<p>A&amp;B<i>C</i>D</p>")
+    buf.push_str("<p>Trailing substantive prose paragraph confirming normal article selection and clean deterministic unfusing across interleaved inline tags.</p>")
+    buf.push_str("</article></main></body></html>")
+    let html: str = bytes_to_str_safe(buf)
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("First bold third")
+    assert plain.contains("Cell emph end")
+    assert plain.contains("Alpha Beta Gamma")
+    assert plain.contains("A&B C D")
+    assert !plain.contains("&amp;")
+    assert plain.contains("Trailing substantive prose paragraph confirming normal article selection")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.title == "Unfuse Parity Test"
+    assert res.markdown.contains("First bold third")
+    assert res.tables.len() == 1
+    assert res.tables[0].rows.len() == 1
+    assert res.tables[0].rows[0][0] == "Cell emph end"
+    assert res.markdown.contains("| Cell emph end | Stable |")
+    assert res.markdown.contains("Alpha Beta Gamma")
+    assert res.markdown.contains("A&BCD")
+    assert !res.markdown.contains("&amp;")
+    assert res.markdown.contains("Trailing substantive prose paragraph confirming normal article selection")
+}
+
+test "test_wave33a_fused_headings_and_author_bio_and_profile_corroboration" {
+    let buf1 = std.bytes.Bytes.new()
+    buf1.push_str("<html><head><title>Compiler Arena Architecture</title></head><body><main>")
+    buf1.push_str("<h1>Compiler Arena Architecture</h1>")
+    buf1.push_str("<p>Deterministic flat arena parsers pack element headers and inline text spans tightly in contiguous memory slabs so large archival documents traverse linearly without pointer chasing or heap churn across heterogeneous server targets.</p>")
+    buf1.push_str("<p>Separating structural pruning statistics from string materialization keeps peak memory usage bounded while ensuring every heuristic rule evaluates identical byte sequences regardless of whether single-text leaves remain fused or unfuse lazily.</p>")
+    buf1.push_str("<p>Benchmarking representative news, technical handbook, and forum snapshots confirms that cache-friendly leaf compaction reduces node arena pressure without altering heading classification, boilerplate detection, or trailing bio recognition.</p>")
+    buf1.push_str("<hr>")
+    buf1.push_str("<div class=\"x_tail\"><h3>About the author</h3><p>Clara Novak is a staff engineer covering systems compilers. Follow her on <a href=\"https://x.com/cnovak\">@cnovak</a>.</p></div>")
+    buf1.push_str("<section><h2>Related Articles</h2><ul>")
+    buf1.push_str("<li><a href=\"/rel-1\">Related Compiler Arena Benchmark One</a></li>")
+    buf1.push_str("<li><a href=\"/rel-2\">Related Compiler Arena Benchmark Two</a></li>")
+    buf1.push_str("<li><a href=\"/rel-3\">Related Compiler Arena Benchmark Three</a></li>")
+    buf1.push_str("</ul></section>")
+    buf1.push_str("<div class=\"x_c_wrap\"><h3>Comments</h3>")
+    buf1.push_str("<div class=\"x_c_item\"><span>Reader1</span><p>Reader comment alpha discussing slab allocation and cache lines across multi-core builds.</p></div>")
+    buf1.push_str("<div class=\"x_c_item\"><span>Reader2</span><p>Reader comment beta discussing deterministic arena layouts and benchmark stability.</p></div>")
+    buf1.push_str("<div class=\"x_c_item\"><span>Reader3</span><p>Reader comment gamma discussing parser throughput and zero-allocation heuristics.</p></div>")
+    buf1.push_str("<div class=\"x_c_item\"><span>Reader4</span><p>Reader comment delta discussing reproducible verification across compiler targets.</p></div>")
+    buf1.push_str("</div></main></body></html>")
+    let html1: str = bytes_to_str_safe(buf1)
+
+    let plain1: str = extract_plain_text(html1)
+    assert plain1.contains("Deterministic flat arena parsers pack element headers")
+    assert plain1.contains("Separating structural pruning statistics from string materialization")
+    assert plain1.contains("Benchmarking representative news, technical handbook, and forum snapshots")
+    assert !plain1.contains("About the author")
+    assert !plain1.contains("Clara Novak is a staff engineer")
+    assert !plain1.contains("@cnovak")
+    assert !plain1.contains("Related Articles")
+    assert !plain1.contains("Related Compiler Arena Benchmark One")
+    assert !plain1.contains("Comments")
+    assert !plain1.contains("Reader comment alpha discussing")
+    assert !plain1.contains("Reader comment delta discussing")
+
+    let res1: HtmlResult = extract_html(html1)
+    assert res1.markdown.contains("# Compiler Arena Architecture")
+    assert res1.markdown.contains("Deterministic flat arena parsers pack element headers")
+    assert res1.markdown.contains("Separating structural pruning statistics from string materialization")
+    assert res1.markdown.contains("Benchmarking representative news, technical handbook, and forum snapshots")
+    assert !res1.markdown.contains("About the author")
+    assert !res1.markdown.contains("Clara Novak is a staff engineer")
+    assert !res1.markdown.contains("@cnovak")
+    assert !res1.markdown.contains("Related Articles")
+    assert !res1.markdown.contains("Related Compiler Arena Benchmark One")
+    assert !res1.markdown.contains("Comments")
+    assert !res1.markdown.contains("Reader comment alpha discussing")
+    assert !res1.markdown.contains("Reader comment delta discussing")
+
+    // Tier 1 `.post-author` container (>560 chars so trailing bio heuristic cannot fire; relies on has_profile_or_bio_child_corroboration on fused <h3>About the author</h3>)
+    let buf2 = std.bytes.Bytes.new()
+    buf2.push_str("<html><head><title>Flat Slab Indexing Notes</title></head><body>")
+    buf2.push_str("<div class=\"entry-content\">")
+    buf2.push_str("<p>Contiguous slab indexing removes unpredictable pointer indirections while scanning archival documents across constrained memory envelopes. Every element header aligns cleanly on cache-line boundaries so both pruning and serialization remain linear in input size.</p>")
+    buf2.push_str("<p>Cross-checking plain-text and Markdown output hashes across repeated executions proves bit-exact determinism without global caches, mutable statics, or regular-expression backtracking engines.</p>")
+    buf2.push_str("</div>")
+    buf2.push_str("<div class=\"post-author\"><h3>About the author</h3>")
+    buf2.push_str("<p>Devon Mercer is a veteran hardware journalist, technical editor, and author of three reference volumes covering embedded compilers, distributed storage fleets, and deterministic verification tooling across industrial computing networks. Over an eighteen-year career spanning microprocessor validation labs and trade magazines, Devon has interviewed systems architects worldwide.</p>")
+    buf2.push_str("<p>Outside editorial deadlines and conference moderation duties, Devon restores vintage mechanical calculators, maintains regional amateur radio repeaters, teaches weekend electronics workshops for community colleges, and curates archival engineering manuals published throughout the twentieth century.</p>")
+    buf2.push_str("</div></body></html>")
+    let html2: str = bytes_to_str_safe(buf2)
+
+    let plain2: str = extract_plain_text(html2)
+    assert plain2.contains("Contiguous slab indexing removes unpredictable pointer indirections")
+    assert plain2.contains("Cross-checking plain-text and Markdown output hashes across repeated executions")
+    assert !plain2.contains("About the author")
+    assert !plain2.contains("Devon Mercer is a veteran hardware journalist")
+    assert !plain2.contains("vintage mechanical calculators")
+
+    let res2: HtmlResult = extract_html(html2)
+    assert res2.markdown.contains("Contiguous slab indexing removes unpredictable pointer indirections")
+    assert res2.markdown.contains("Cross-checking plain-text and Markdown output hashes across repeated executions")
+    assert !res2.markdown.contains("About the author")
+    assert !res2.markdown.contains("Devon Mercer is a veteran hardware journalist")
+    assert !res2.markdown.contains("vintage mechanical calculators")
+}
+
+test "test_wave33a_parse_html_dom_max_nodes_invariant_with_single_text_leaves" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><body><article>")
+    let i: u64 = 1
+    while i <= 50 {
+        buf.push_str("<p>Leaf ")
+        buf.push_u64(i)
+        buf.push_str("</p>")
+        i += 1
+    }
+    buf.push_str("</article></body></html>")
+    let html: str = bytes_to_str_safe(buf)
+
+    let dom: HtmlDom = parse_html_dom_with(html, 0, 25)
+    assert dom.nodes.len() > 0
+    assert dom.nodes.len() <= 25
+    let elem_count: u64 = 0
+    let text_count: u64 = 0
+    let ni: u64 = 0
+    while ni < dom.nodes.len() {
+        if dom.nodes[ni].kind == .Element {
+            elem_count += 1
+        } else if dom.nodes[ni].kind == .Text {
+            text_count += 1
+        }
+        ni += 1
+    }
+    assert elem_count > 0
+    assert text_count > 0
+
+    let opts: ExtractOptions = ExtractOptions {
+        include_h1: false,
+        include_figures: false,
+        include_comments: false,
+        max_input_bytes: 0,
+        max_nodes: 25,
+    }
+    let p1: str = extract_plain_text_with(html, opts)
+    let p2: str = extract_plain_text_with(html, opts)
+    assert p1 == p2
+    assert p1.contains("Leaf 1")
+    assert !p1.contains("Leaf 50")
+
+    let det: PlainTextResult = extract_plain_text_detailed(html, opts)
+    assert det.truncated
+    assert det.truncation_reason == "max_nodes"
+    assert det.nodes_allocated <= 25
+    assert det.text == p1
+}

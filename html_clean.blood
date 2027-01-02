@@ -3095,7 +3095,50 @@ priv fn has_profile_or_bio_child_corroboration(
                                 }
                                 visited += 1
                                 let xnd: SpanNode = span_node(sdom, cur)
+                                let lower_text: bool = false
                                 if span_node_is_text(xnd) {
+                                    lower_text = true
+                                } else if span_node_is_elem(xnd) {
+                                    let xtid: u8 = span_node_tag_id(xnd)
+                                    if cur != ch && !last_was_ws && blen < 96 {
+                                        let is_inline: bool = xtid == TAG_SPAN || xtid == TAG_A || xtid == TAG_EM || xtid == TAG_I
+                                            || xtid == TAG_B || xtid == TAG_STRONG || xtid == TAG_SMALL || xtid == TAG_ABBR
+                                            || xtid == TAG_CITE || xtid == TAG_SUB || xtid == TAG_SUP || xtid == TAG_FONT
+                                            || xtid == TAG_U || xtid == TAG_S || xtid == TAG_DEL || xtid == TAG_INS
+                                        if !is_inline {
+                                            buf[blen] = ' '
+                                            blen += 1
+                                            last_was_ws = true
+                                        }
+                                    }
+                                    if span_node_has_inline_text(xnd) {
+                                        if visited < 24 && blen < 96 {
+                                            visited += 1
+                                            lower_text = true
+                                        }
+                                    } else {
+                                        let avail: u64 = 24 - sp
+                                        let max_push: u64 = if avail < 16 { avail } else { 16 }
+                                        if max_push > 0 {
+                                            let rc: u64 = 0
+                                            let kch: u64 = span_first_child(xnd)
+                                            while kch != 0 && kch < n && rc < max_push {
+                                                if kch > cur && keep[kch] {
+                                                    tmp_ch[rc] = kch.to_u32()
+                                                    rc += 1
+                                                }
+                                                kch = span_node(sdom, kch).next_sibling.to_u64()
+                                            }
+                                            let ri: u64 = rc
+                                            while ri > 0 {
+                                                ri -= 1
+                                                st_arr[sp] = tmp_ch[ri]
+                                                sp += 1
+                                            }
+                                        }
+                                    }
+                                }
+                                if lower_text {
                                     let tv: view str = span_text_view(raw, sdom, xnd)
                                     let tlen: u64 = tv.len()
                                     if tlen > 0 && blen < 96 {
@@ -3142,41 +3185,6 @@ priv fn has_profile_or_bio_child_corroboration(
                                                 bi += 1
                                             }
                                         }
-                                    }
-                                    continue
-                                }
-                                if !span_node_is_elem(xnd) {
-                                    continue
-                                }
-                                let xtid: u8 = span_node_tag_id(xnd)
-                                if cur != ch && !last_was_ws && blen < 96 {
-                                    let is_inline: bool = xtid == TAG_SPAN || xtid == TAG_A || xtid == TAG_EM || xtid == TAG_I
-                                        || xtid == TAG_B || xtid == TAG_STRONG || xtid == TAG_SMALL || xtid == TAG_ABBR
-                                        || xtid == TAG_CITE || xtid == TAG_SUB || xtid == TAG_SUP || xtid == TAG_FONT
-                                        || xtid == TAG_U || xtid == TAG_S || xtid == TAG_DEL || xtid == TAG_INS
-                                    if !is_inline {
-                                        buf[blen] = ' '
-                                        blen += 1
-                                        last_was_ws = true
-                                    }
-                                }
-                                let avail: u64 = 24 - sp
-                                let max_push: u64 = if avail < 16 { avail } else { 16 }
-                                if max_push > 0 {
-                                    let rc: u64 = 0
-                                    let kch: u64 = span_first_child(xnd)
-                                    while kch != 0 && kch < n && rc < max_push {
-                                        if kch > cur && keep[kch] {
-                                            tmp_ch[rc] = kch.to_u32()
-                                            rc += 1
-                                        }
-                                        kch = span_node(sdom, kch).next_sibling.to_u64()
-                                    }
-                                    let ri: u64 = rc
-                                    while ri > 0 {
-                                        ri -= 1
-                                        st_arr[sp] = tmp_ch[ri]
-                                        sp += 1
                                     }
                                 }
                             }
@@ -4905,7 +4913,7 @@ priv fn collect_node_text_bounded_into(
         return
     }
     let start_nd: SpanNode = span_node(sdom, start_idx)
-    if span_node_is_text(start_nd) {
+    if span_node_is_text(start_nd) || span_node_has_inline_text(start_nd) {
         let txt: view str = span_text_view(raw, sdom, start_nd)
         if !txt.is_empty() {
             if to_lower {
@@ -4923,7 +4931,7 @@ priv fn collect_node_text_bounded_into(
         if node_total_chars(sdom, slot, elem_stats, text_ovf, fc) == 0u32 {
             return
         }
-        if span_node_is_text(fc_nd) {
+        if span_node_is_text(fc_nd) || span_node_has_inline_text(fc_nd) {
             let txt: view str = span_text_view(raw, sdom, fc_nd)
             if !txt.is_empty() {
                 if to_lower {
@@ -4938,7 +4946,7 @@ priv fn collect_node_text_bounded_into(
         if span_node_is_elem(fc_nd) {
             let gc: u64 = span_first_child(fc_nd)
             if gc != 0 && gc < n && gc < nc && keep[gc]
-                && span_node_is_text(span_node(sdom, gc))
+                && (span_node_is_text(span_node(sdom, gc)) || span_node_has_inline_text(span_node(sdom, gc)))
                 && span_node(sdom, gc).next_sibling == 0u32
             {
                 if node_total_chars(sdom, slot, elem_stats, text_ovf, gc) != 0u32 {
@@ -4981,6 +4989,20 @@ priv fn collect_node_text_bounded_into(
                     out.push_str(txt)
                 }
                 out.push_byte(' ')
+            }
+        } else if span_node_has_inline_text(nd) {
+            scanned += 1
+            if visited < 128 && scanned < 512 {
+                visited += 1
+                let txt: view str = span_text_view(raw, sdom, nd)
+                if !txt.is_empty() {
+                    if to_lower {
+                        push_str_lower_ascii(mut out, txt)
+                    } else {
+                        out.push_str(txt)
+                    }
+                    out.push_byte(' ')
+                }
             }
         } else {
             let first_kept: u64 = 0
@@ -5038,7 +5060,7 @@ priv fn collect_node_text_bounded_impl(
         return ""
     }
     let start_nd: SpanNode = span_node(sdom, start_idx)
-    if span_node_is_text(start_nd) {
+    if span_node_is_text(start_nd) || span_node_has_inline_text(start_nd) {
         let txt: view str = span_text_view(raw, sdom, start_nd)
         if txt.is_empty() {
             return ""
@@ -5058,7 +5080,7 @@ priv fn collect_node_text_bounded_impl(
         if node_total_chars(sdom, slot, elem_stats, text_ovf, fc) == 0u32 {
             return ""
         }
-        if span_node_is_text(fc_nd) {
+        if span_node_is_text(fc_nd) || span_node_has_inline_text(fc_nd) {
             let txt: view str = span_text_view(raw, sdom, fc_nd)
             if txt.is_empty() {
                 return ""
@@ -5075,7 +5097,7 @@ priv fn collect_node_text_bounded_impl(
         if span_node_is_elem(fc_nd) {
             let gc: u64 = span_first_child(fc_nd)
             if gc != 0 && gc < n && gc < nc && keep[gc]
-                && span_node_is_text(span_node(sdom, gc))
+                && (span_node_is_text(span_node(sdom, gc)) || span_node_has_inline_text(span_node(sdom, gc)))
                 && span_node(sdom, gc).next_sibling == 0u32
             {
                 if node_total_chars(sdom, slot, elem_stats, text_ovf, gc) == 0u32 {
@@ -5151,7 +5173,7 @@ priv fn collect_node_text_bounded_u32_lower_into(
         return
     }
     let start_nd: SpanNode = span_node(sdom, start_idx)
-    if span_node_is_text(start_nd) {
+    if span_node_is_text(start_nd) || span_node_has_inline_text(start_nd) {
         let txt: view str = span_text_view(raw, sdom, start_nd)
         if !txt.is_empty() {
             push_str_lower_ascii(mut out, txt)
@@ -5165,7 +5187,7 @@ priv fn collect_node_text_bounded_u32_lower_into(
         if node_chars[fc] == 0u32 {
             return
         }
-        if span_node_is_text(fc_nd) {
+        if span_node_is_text(fc_nd) || span_node_has_inline_text(fc_nd) {
             let txt: view str = span_text_view(raw, sdom, fc_nd)
             if !txt.is_empty() {
                 push_str_lower_ascii(mut out, txt)
@@ -5176,7 +5198,7 @@ priv fn collect_node_text_bounded_u32_lower_into(
         if span_node_is_elem(fc_nd) {
             let gc: u64 = span_first_child(fc_nd)
             if gc != 0 && gc < n && gc < nc && keep[gc]
-                && span_node_is_text(span_node(sdom, gc))
+                && (span_node_is_text(span_node(sdom, gc)) || span_node_has_inline_text(span_node(sdom, gc)))
                 && span_node(sdom, gc).next_sibling == 0u32
             {
                 if node_chars[gc] != 0u32 {
@@ -5211,6 +5233,16 @@ priv fn collect_node_text_bounded_u32_lower_into(
             if !txt.is_empty() {
                 push_str_lower_ascii(mut out, txt)
                 out.push_byte(' ')
+            }
+        } else if span_node_has_inline_text(nd) {
+            scanned += 1
+            if visited < 128 && scanned < 512 {
+                visited += 1
+                let txt: view str = span_text_view(raw, sdom, nd)
+                if !txt.is_empty() {
+                    push_str_lower_ascii(mut out, txt)
+                    out.push_byte(' ')
+                }
             }
         } else {
             let first_kept: u64 = 0
@@ -5287,6 +5319,16 @@ priv fn collect_direct_btn_text_bounded_lower_into(
                     if !txt.is_empty() {
                         push_str_lower_ascii(mut out, txt)
                         out.push_byte(' ')
+                    }
+                } else if span_node_has_inline_text(nd) {
+                    scanned += 1
+                    if visited < 64 && scanned < 256 {
+                        visited += 1
+                        let txt: view str = span_text_view(raw, sdom, nd)
+                        if !txt.is_empty() {
+                            push_str_lower_ascii(mut out, txt)
+                            out.push_byte(' ')
+                        }
                     }
                 } else if span_node_is_elem(nd) {
                     let first_gc: u64 = 0
@@ -5484,7 +5526,11 @@ priv fn ascii_contains_html_or_ul(s: str) -> bool {
 /// or direct `strong`/`b`/`small`/`span`/`code`/`abbr` text child containing `"html"` or `"<ul>"`.
 priv fn p_may_be_allowed_html(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> bool {
     let n: u64 = span_node_count(sdom)
-    let ch: u64 = span_first_child(span_node(sdom, idx))
+    let pnd: SpanNode = span_node(sdom, idx)
+    if span_node_has_inline_text(pnd) {
+        return ascii_contains_html_or_ul(span_text_view(raw, sdom, pnd))
+    }
+    let ch: u64 = span_first_child(pnd)
     while ch != 0 && ch < n {
         if ch > idx && keep[ch] {
             let cnd: SpanNode = span_node(sdom, ch)
@@ -5496,14 +5542,20 @@ priv fn p_may_be_allowed_html(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -
                 && (span_node_tag_id(cnd) == TAG_STRONG || span_node_tag_id(cnd) == TAG_B || span_node_tag_id(cnd) == TAG_SMALL
                     || span_node_tag_id(cnd) == TAG_SPAN || span_node_tag_id(cnd) == TAG_CODE || span_node_tag_id(cnd) == TAG_ABBR)
             {
-                let gc: u64 = span_first_child(cnd)
-                while gc != 0 && gc < n {
-                    if gc > ch && keep[gc] && span_node_is_text(span_node(sdom, gc))
-                        && ascii_contains_html_or_ul(span_text_view(raw, sdom, span_node(sdom, gc)))
-                    {
+                if span_node_has_inline_text(cnd) {
+                    if ascii_contains_html_or_ul(span_text_view(raw, sdom, cnd)) {
                         return true
                     }
-                    gc = span_node(sdom, gc).next_sibling.to_u64()
+                } else {
+                    let gc: u64 = span_first_child(cnd)
+                    while gc != 0 && gc < n {
+                        if gc > ch && keep[gc] && span_node_is_text(span_node(sdom, gc))
+                            && ascii_contains_html_or_ul(span_text_view(raw, sdom, span_node(sdom, gc)))
+                        {
+                            return true
+                        }
+                        gc = span_node(sdom, gc).next_sibling.to_u64()
+                    }
                 }
             }
         }
@@ -5564,7 +5616,20 @@ priv fn bytes_start_with_notify_ci(s: str, st: u64) -> bool {
 /// text of an element (or direct `label`/`span` child) starts with `"notify"`.
 priv fn node_may_be_comment_notify(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> bool {
     let n: u64 = span_node_count(sdom)
-    let ch: u64 = span_first_child(span_node(sdom, idx))
+    let pnd: SpanNode = span_node(sdom, idx)
+    if span_node_has_inline_text(pnd) {
+        let t: view str = span_text_view(raw, sdom, pnd)
+        let tn: u64 = t.len()
+        let i: u64 = 0
+        while i < tn && is_ascii_ws(t.byte(i)) {
+            i += 1
+        }
+        if i < tn {
+            return bytes_start_with_notify_ci(t, i)
+        }
+        return false
+    }
+    let ch: u64 = span_first_child(pnd)
     while ch != 0 && ch < n {
         if ch > idx && keep[ch] {
             let cnd: SpanNode = span_node(sdom, ch)
@@ -5579,20 +5644,32 @@ priv fn node_may_be_comment_notify(raw: str, sdom: SpanDom, keep: [bool], idx: u
                     return bytes_start_with_notify_ci(t, i)
                 }
             } else if span_node_is_elem(cnd) && (span_node_tag_id(cnd) == TAG_LABEL || span_node_tag_id(cnd) == TAG_SPAN) {
-                let gc: u64 = span_first_child(cnd)
-                while gc != 0 && gc < n {
-                    if gc > ch && keep[gc] && span_node_is_text(span_node(sdom, gc)) {
-                        let gt: view str = span_text_view(raw, sdom, span_node(sdom, gc))
-                        let gn: u64 = gt.len()
-                        let j: u64 = 0
-                        while j < gn && is_ascii_ws(gt.byte(j)) {
-                            j += 1
-                        }
-                        if j < gn {
-                            return bytes_start_with_notify_ci(gt, j)
-                        }
+                if span_node_has_inline_text(cnd) {
+                    let gt: view str = span_text_view(raw, sdom, cnd)
+                    let gn: u64 = gt.len()
+                    let j: u64 = 0
+                    while j < gn && is_ascii_ws(gt.byte(j)) {
+                        j += 1
                     }
-                    gc = span_node(sdom, gc).next_sibling.to_u64()
+                    if j < gn {
+                        return bytes_start_with_notify_ci(gt, j)
+                    }
+                } else {
+                    let gc: u64 = span_first_child(cnd)
+                    while gc != 0 && gc < n {
+                        if gc > ch && keep[gc] && span_node_is_text(span_node(sdom, gc)) {
+                            let gt: view str = span_text_view(raw, sdom, span_node(sdom, gc))
+                            let gn: u64 = gt.len()
+                            let j: u64 = 0
+                            while j < gn && is_ascii_ws(gt.byte(j)) {
+                                j += 1
+                            }
+                            if j < gn {
+                                return bytes_start_with_notify_ci(gt, j)
+                            }
+                        }
+                        gc = span_node(sdom, gc).next_sibling.to_u64()
+                    }
                 }
             }
         }
@@ -5634,8 +5711,13 @@ priv fn is_guillemet_nav_text(raw: str) -> bool {
 
 priv fn node_has_guillemet_cue(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> bool {
     let n: u64 = span_node_count(sdom)
+    let pnd: SpanNode = span_node(sdom, idx)
+    if span_node_has_inline_text(pnd) {
+        let ct: view str = span_text_view(raw, sdom, pnd)
+        return ct.contains("«") || ct.contains("»")
+    }
     let scanned: u64 = 0
-    let ch: u64 = span_first_child(span_node(sdom, idx))
+    let ch: u64 = span_first_child(pnd)
     while ch != 0 && ch < n && scanned < 16 {
         scanned += 1
         if ch > idx && keep[ch] {
@@ -5649,17 +5731,24 @@ priv fn node_has_guillemet_cue(raw: str, sdom: SpanDom, keep: [bool], idx: u64) 
                 && (span_node_tag_id(cnd) == TAG_A || span_node_tag_id(cnd) == TAG_SPAN || span_node_tag_id(cnd) == TAG_STRONG
                     || span_node_tag_id(cnd) == TAG_B || span_node_tag_id(cnd) == TAG_EM || span_node_tag_id(cnd) == TAG_SMALL)
             {
-                let gc: u64 = span_first_child(cnd)
-                let gscan: u64 = 0
-                while gc != 0 && gc < n && gscan < 8 {
-                    gscan += 1
-                    if gc > ch && keep[gc] && span_node_is_text(span_node(sdom, gc)) {
-                        let gt: view str = span_text_view(raw, sdom, span_node(sdom, gc))
-                        if gt.contains("«") || gt.contains("»") {
-                            return true
-                        }
+                if span_node_has_inline_text(cnd) {
+                    let gt: view str = span_text_view(raw, sdom, cnd)
+                    if gt.contains("«") || gt.contains("»") {
+                        return true
                     }
-                    gc = span_node(sdom, gc).next_sibling.to_u64()
+                } else {
+                    let gc: u64 = span_first_child(cnd)
+                    let gscan: u64 = 0
+                    while gc != 0 && gc < n && gscan < 8 {
+                        gscan += 1
+                        if gc > ch && keep[gc] && span_node_is_text(span_node(sdom, gc)) {
+                            let gt: view str = span_text_view(raw, sdom, span_node(sdom, gc))
+                            if gt.contains("«") || gt.contains("»") {
+                                return true
+                            }
+                        }
+                        gc = span_node(sdom, gc).next_sibling.to_u64()
+                    }
                 }
             }
         }
@@ -5698,8 +5787,12 @@ priv fn text_may_be_feedburner(s: str) -> bool {
 
 priv fn node_may_be_feedburner(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> bool {
     let n: u64 = span_node_count(sdom)
+    let pnd: SpanNode = span_node(sdom, idx)
+    if span_node_has_inline_text(pnd) {
+        return text_may_be_feedburner(span_text_view(raw, sdom, pnd))
+    }
     let scanned: u64 = 0
-    let ch: u64 = span_first_child(span_node(sdom, idx))
+    let ch: u64 = span_first_child(pnd)
     while ch != 0 && ch < n && scanned < 16 {
         scanned += 1
         if ch > idx && keep[ch] {
@@ -5713,16 +5806,22 @@ priv fn node_may_be_feedburner(raw: str, sdom: SpanDom, keep: [bool], idx: u64) 
                     || span_node_tag_id(cnd) == TAG_B || span_node_tag_id(cnd) == TAG_EM || span_node_tag_id(cnd) == TAG_SMALL
                     || span_node_tag_id(cnd) == TAG_P || span_node_tag_id(cnd) == TAG_LABEL)
             {
-                let gc: u64 = span_first_child(cnd)
-                let gscan: u64 = 0
-                while gc != 0 && gc < n && gscan < 8 {
-                    gscan += 1
-                    if gc > ch && keep[gc] && span_node_is_text(span_node(sdom, gc))
-                        && text_may_be_feedburner(span_text_view(raw, sdom, span_node(sdom, gc)))
-                    {
+                if span_node_has_inline_text(cnd) {
+                    if text_may_be_feedburner(span_text_view(raw, sdom, cnd)) {
                         return true
                     }
-                    gc = span_node(sdom, gc).next_sibling.to_u64()
+                } else {
+                    let gc: u64 = span_first_child(cnd)
+                    let gscan: u64 = 0
+                    while gc != 0 && gc < n && gscan < 8 {
+                        gscan += 1
+                        if gc > ch && keep[gc] && span_node_is_text(span_node(sdom, gc))
+                            && text_may_be_feedburner(span_text_view(raw, sdom, span_node(sdom, gc)))
+                        {
+                            return true
+                        }
+                        gc = span_node(sdom, gc).next_sibling.to_u64()
+                    }
                 }
             }
         }
@@ -7179,6 +7278,13 @@ priv fn inspect_card_schema(
                 seen_first_text = true
             }
         }
+        if span_node_has_inline_text(cur_nd) {
+            if !seen_first_text && cur_st.total_chars > 0u32 && visited < 48 {
+                visited += 1
+                seen_first_text = true
+            }
+            continue
+        }
 
         let avail: u64 = 48 - sp
         if avail > 0 {
@@ -7650,7 +7756,18 @@ priv fn container_shingle_novelty_pct(
         }
         visited += 1
         let nd: SpanNode = span_node(sdom, cur)
-        if span_node_is_text(nd) {
+        let is_inline: bool = span_node_has_inline_text(nd)
+        if span_node_is_text(nd) || is_inline {
+            if is_inline {
+                if scanned >= 2048 {
+                    continue
+                }
+                scanned += 1
+                if visited >= 512 {
+                    break
+                }
+                visited += 1
+            }
             let txt: view str = span_text_view(raw, sdom, nd)
             let sn: u64 = txt.len()
             let si: u64 = 0
@@ -7738,7 +7855,7 @@ priv fn count_surviving_chars(raw: str, sdom: SpanDom, keep: [bool], start_idx: 
             continue
         }
         let nd: SpanNode = span_node(sdom, cur)
-        if span_node_is_text(nd) {
+        if span_node_is_text(nd) || span_node_has_inline_text(nd) {
             total += count_non_ws_and_punct(span_text_view(raw, sdom, nd)).0
         } else {
             tmp_ch.clear()
@@ -7788,6 +7905,9 @@ priv fn run_link_hub_prune(
         let nd: SpanNode = span_node(sdom, b1)
         if span_node_is_text(nd) {
             hub_chars[b1] = sat_u64_to_u32(count_non_ws_and_punct(span_text_view(raw, sdom, nd)).0)
+        } else if span_node_has_inline_text(nd) {
+            hub_chars[b1] = sat_u64_to_u32(count_non_ws_and_punct(span_text_view(raw, sdom, nd)).0)
+            hub_has_h1[b1] = span_node_tag_id(nd) == TAG_H1
         } else {
             let tc: u32 = 0u32
             let has_h1: bool = span_node_is_elem(nd) && span_node_tag_id(nd) == TAG_H1
@@ -7900,6 +8020,15 @@ priv fn run_link_hub_fallback(
         let nd: SpanNode = span_node(sdom, b2)
         if span_node_is_text(nd) {
             hub_chars[b2] = sat_u64_to_u32(count_non_ws_and_punct(span_text_view(raw, sdom, nd)).0)
+        } else if span_node_has_inline_text(nd) {
+            hub_chars[b2] = sat_u64_to_u32(count_non_ws_and_punct(span_text_view(raw, sdom, nd)).0)
+            hub_tags[b2] = 1u32
+            if span_node_tag_id(nd) == TAG_BODY {
+                if !has_body || b2 < body_idx {
+                    body_idx = b2
+                    has_body = true
+                }
+            }
         } else {
             let tc: u32 = 0u32
             let tags: u32 = if span_node_is_elem(nd) { 1u32 } else { 0u32 }
@@ -8130,7 +8259,10 @@ priv fn starts_with_related_heading(
         }
     }
     let fc: u64 = span_first_child(hnd)
-    let trimmed: str = if fc != 0 && fc < n && keep[fc]
+    let trimmed: str = if span_node_has_inline_text(hnd) {
+        let ft: view str = span_text_view(raw, sdom, hnd)
+        ft.trim()
+    } else if fc != 0 && fc < n && keep[fc]
         && span_node_is_text(span_node(sdom, fc))
         && span_node(sdom, fc).next_sibling == 0u32
     {
@@ -8473,7 +8605,9 @@ priv fn is_comment_heading_node(
         return false
     }
     let fc: u64 = span_first_child(hnd)
-    let low_raw: str = if fc != 0 && fc < n && keep[fc]
+    let low_raw: str = if span_node_has_inline_text(hnd) {
+        ascii_lower_view(span_text_view(raw, sdom, hnd))
+    } else if fc != 0 && fc < n && keep[fc]
         && span_node_is_text(span_node(sdom, fc))
         && span_node(sdom, fc).next_sibling == 0u32
     {
@@ -8581,8 +8715,12 @@ priv fn str_may_be_gallery_or_credit(s: str, skip_figures: bool) -> bool {
 
 priv fn node_may_be_gallery_or_credit(raw: str, sdom: SpanDom, keep: [bool], idx: u64, skip_figures: bool) -> bool {
     let n: u64 = span_node_count(sdom)
+    let pnd: SpanNode = span_node(sdom, idx)
+    if span_node_has_inline_text(pnd) {
+        return str_may_be_gallery_or_credit(span_text_view(raw, sdom, pnd), skip_figures)
+    }
     let scanned: u64 = 0
-    let ch: u64 = span_first_child(span_node(sdom, idx))
+    let ch: u64 = span_first_child(pnd)
     while ch != 0 && ch < n && scanned < 16 {
         scanned += 1
         if ch > idx && keep[ch] {
@@ -8596,16 +8734,22 @@ priv fn node_may_be_gallery_or_credit(raw: str, sdom: SpanDom, keep: [bool], idx
                     || span_node_tag_id(cnd) == TAG_I || span_node_tag_id(cnd) == TAG_STRONG || span_node_tag_id(cnd) == TAG_B
                     || span_node_tag_id(cnd) == TAG_SMALL || span_node_tag_id(cnd) == TAG_CITE || span_node_tag_id(cnd) == TAG_P)
             {
-                let gc: u64 = span_first_child(cnd)
-                let gscan: u64 = 0
-                while gc != 0 && gc < n && gscan < 8 {
-                    gscan += 1
-                    if gc > ch && keep[gc] && span_node_is_text(span_node(sdom, gc))
-                        && str_may_be_gallery_or_credit(span_text_view(raw, sdom, span_node(sdom, gc)), skip_figures)
-                    {
+                if span_node_has_inline_text(cnd) {
+                    if str_may_be_gallery_or_credit(span_text_view(raw, sdom, cnd), skip_figures) {
                         return true
                     }
-                    gc = span_node(sdom, gc).next_sibling.to_u64()
+                } else {
+                    let gc: u64 = span_first_child(cnd)
+                    let gscan: u64 = 0
+                    while gc != 0 && gc < n && gscan < 8 {
+                        gscan += 1
+                        if gc > ch && keep[gc] && span_node_is_text(span_node(sdom, gc))
+                            && str_may_be_gallery_or_credit(span_text_view(raw, sdom, span_node(sdom, gc)), skip_figures)
+                        {
+                            return true
+                        }
+                        gc = span_node(sdom, gc).next_sibling.to_u64()
+                    }
                 }
             }
         }
@@ -9081,7 +9225,35 @@ priv fn run_pass1_mark_and_prune(
                     let is_non_tr_tbl_struct: bool = tid1 == TAG_TABLE
                         || tid1 == TAG_TBODY || tid1 == TAG_THEAD || tid1 == TAG_TFOOT
                     let is_tr: bool = tid1 == TAG_TR
-                    if (f1 & F_IS_BTN) != 0u16 {
+                    if span_node_has_inline_text(nd) {
+                        let cp = count_non_ws_and_punct(span_text_view(raw, sdom, nd))
+                        if (f1 & (F_IN_HEADER | F_HIDDEN_MAIN)) == 0u16 {
+                            if (f1 & F_FIZZ_SUSPENSE) != 0u16 {
+                                fizz_suspense_chars += cp.0
+                            } else {
+                                raw_body_chars += cp.0
+                            }
+                        }
+                        if (f1 & F_IS_BTN) != 0u16 {
+                            if !is_non_tr_tbl_struct && !is_tr {
+                                slot[i1] = SLOT_BTN
+                            } else {
+                                slot[i1] = next_elem_slot
+                                next_elem_slot += 1u32
+                            }
+                        } else if !is_non_tr_tbl_struct
+                            && (nd.attr_or_tmeta & SPAN_TEXT_LEN_MASK).to_u64() <= SLOT_INLINE_MAX_RAW_BYTES
+                            && cp.0 <= SLOT_INLINE_TC_MASK.to_u64()
+                            && cp.1 <= SLOT_INLINE_PUNC_MASK.to_u64()
+                        {
+                            slot[i1] = SLOT_INLINE_BIT
+                                | ((cp.1.to_u32() & SLOT_INLINE_PUNC_MASK) << SLOT_INLINE_PUNC_SHIFT)
+                                | (cp.0.to_u32() & SLOT_INLINE_TC_MASK)
+                        } else {
+                            slot[i1] = next_elem_slot
+                            next_elem_slot += 1u32
+                        }
+                    } else if (f1 & F_IS_BTN) != 0u16 {
                         if !is_non_tr_tbl_struct && !is_tr {
                             slot[i1] = SLOT_BTN
                         } else {
@@ -9111,24 +9283,32 @@ priv fn run_pass1_mark_and_prune(
                                         tr_can_inline = false
                                         break
                                     }
-                                    let gch1: u64 = span_first_child(cnd1)
-                                    while gch1 != 0 && gch1 < n {
-                                        let gnd1: SpanNode = span_node(sdom, gch1)
-                                        if gch1 > ch1 {
-                                            if !span_node_is_text(gnd1) {
-                                                tr_can_inline = false
-                                                break
-                                            }
-                                            raw_sum += (gnd1.attr_or_tmeta & SPAN_TEXT_LEN_MASK).to_u64()
-                                            if raw_sum > SLOT_INLINE_MAX_RAW_BYTES {
-                                                tr_can_inline = false
-                                                break
-                                            }
+                                    if span_node_has_inline_text(cnd1) {
+                                        raw_sum += (cnd1.attr_or_tmeta & SPAN_TEXT_LEN_MASK).to_u64()
+                                        if raw_sum > SLOT_INLINE_MAX_RAW_BYTES {
+                                            tr_can_inline = false
+                                            break
                                         }
-                                        gch1 = gnd1.next_sibling.to_u64()
-                                    }
-                                    if !tr_can_inline {
-                                        break
+                                    } else {
+                                        let gch1: u64 = span_first_child(cnd1)
+                                        while gch1 != 0 && gch1 < n {
+                                            let gnd1: SpanNode = span_node(sdom, gch1)
+                                            if gch1 > ch1 {
+                                                if !span_node_is_text(gnd1) {
+                                                    tr_can_inline = false
+                                                    break
+                                                }
+                                                raw_sum += (gnd1.attr_or_tmeta & SPAN_TEXT_LEN_MASK).to_u64()
+                                                if raw_sum > SLOT_INLINE_MAX_RAW_BYTES {
+                                                    tr_can_inline = false
+                                                    break
+                                                }
+                                            }
+                                            gch1 = gnd1.next_sibling.to_u64()
+                                        }
+                                        if !tr_can_inline {
+                                            break
+                                        }
                                     }
                                 } else {
                                     tr_can_inline = false
@@ -9721,101 +9901,113 @@ priv fn run_pass2_bottom_up(
         let child_cmt_chrome: bool = false
         let child_cmt_legend: bool = false
 
-        let ch: u64 = span_first_child(nd)
-        while ch != 0 && ch < n {
-            if ch > i2 {
-                let cnd: SpanNode = span_node(sdom, ch)
-                if span_node_is_text(cnd) {
-                    if keep[ch] {
-                        let tcp = text_char_punct(slot, text_ovf, ch)
-                        tc = sat_add_u32(tc, tcp.0)
-                        punc = sat_add_u24(punc, tcp.1)
-                    }
-                } else {
-                    let cst: NodeStats = elem_stat(sdom, slot, elem_stats, ch)
-                    let cf: u16 = flags[ch]
-                    if keep[ch] {
-                        tc = sat_add_u32(tc, cst.total_chars)
-                        lc = sat_add_u32(lc, cst.link_chars)
-                        lcnt = sat_add_u16(lcnt, cst.link_count)
-                        teff10 = sat_add_u24(teff10, ns_teff10(cst))
-                        pc = sat_add_u16(pc, cst.p_count)
-                        hc = sat_add_u8(hc, cst.heading_count)
-                        h1c = sat_add_u8(h1c, ns_h1_count(cst))
-                        tblc = sat_add_u8(tblc, cst.table_count)
-                        codec = sat_add_u16(codec, cst.code_count)
-                        if ns_has_bq(cst) {
-                            has_bq = true
-                        }
-                        punc = sat_add_u24(punc, ns_punct_count(cst))
-                        pruned_wrapper_btnc = sat_add_u8_cap(pruned_wrapper_btnc, ns_btn_count(cst), 127u8)
-                        if is_cmt_box {
-                            if cst.total_chars == 0u32 {
-                                if (cf & F_CTA_LINK_BOX) != 0u16 {
-                                    child_cmt_chrome = true
-                                }
-                                if (cf & F_DENSE_LIST) != 0u16 {
-                                    child_cmt_legend = true
-                                }
-                            }
-                        } else if !(include_comments && (cf & F_COMMENT_BOX) != 0u16) && (cf & F_DENSE_LIST) != 0u16 {
-                            child_dense_list = true
-                        }
-                        if (cf & F_P2_NL_FORM) != 0u16 && tid == TAG_TR {
-                            child_nl_form = true
-                        }
-                        if (cf & F_HAS_TIME) != 0u16 {
-                            child_has_time = true
-                        }
-                        if (cf & F_REF_LIST) != 0u16 {
-                            child_ref_list = true
-                        }
-                        if span_node_is_elem(cnd) {
-                            let ctid: u8 = span_node_tag_id(cnd)
-                            if ctid == TAG_A && cst.total_chars > 0u32 && cst.total_chars <= 48u32 {
-                                direct_cta_a = true
-                            } else if (ctid == TAG_DIV || ctid == TAG_SPAN || ctid == TAG_P)
-                                && cst.p_count == 0u16 && cst.heading_count == 0u8
-                                && cst.link_count == 1u16 && cst.total_chars > 0u32 && cst.total_chars <= 48u32
-                                && cst.link_chars.to_u64() * 100 >= cst.total_chars.to_u64() * 90
-                            {
-                                direct_cta_a = true
-                            }
+        let sl2_raw: u32 = slot[i2]
+        if span_node_has_inline_text(nd) {
+            if (sl2_raw & SLOT_INLINE_BIT) != 0u32 {
+                tc = sl2_raw & SLOT_INLINE_TC_MASK
+                punc = (sl2_raw >> SLOT_INLINE_PUNC_SHIFT) & SLOT_INLINE_PUNC_MASK
+            } else {
+                let cp2 = count_non_ws_and_punct(span_text_view(raw, sdom, nd))
+                tc = sat_u64_to_u32(cp2.0)
+                punc = sat_u64_to_u24(cp2.1)
+            }
+        } else {
+            let ch: u64 = span_first_child(nd)
+            while ch != 0 && ch < n {
+                if ch > i2 {
+                    let cnd: SpanNode = span_node(sdom, ch)
+                    if span_node_is_text(cnd) {
+                        if keep[ch] {
+                            let tcp = text_char_punct(slot, text_ovf, ch)
+                            tc = sat_add_u32(tc, tcp.0)
+                            punc = sat_add_u24(punc, tcp.1)
                         }
                     } else {
-                        // Only count direct <button> children as direct buttons; track pruned
-                        // button-only wrappers separately so action bars inside posts never
-                        // propagate btn_count to prune the enclosing prose container.
-                        if (cf & F_IS_BTN) != 0u16 {
-                            direct_btnc = sat_add_u8_cap(direct_btnc, 1u8, 127u8)
-                        } else if cst.p_count == 0u16 && cst.heading_count == 0u8 {
+                        let cst: NodeStats = elem_stat(sdom, slot, elem_stats, ch)
+                        let cf: u16 = flags[ch]
+                        if keep[ch] {
+                            tc = sat_add_u32(tc, cst.total_chars)
+                            lc = sat_add_u32(lc, cst.link_chars)
+                            lcnt = sat_add_u16(lcnt, cst.link_count)
+                            teff10 = sat_add_u24(teff10, ns_teff10(cst))
+                            pc = sat_add_u16(pc, cst.p_count)
+                            hc = sat_add_u8(hc, cst.heading_count)
+                            h1c = sat_add_u8(h1c, ns_h1_count(cst))
+                            tblc = sat_add_u8(tblc, cst.table_count)
+                            codec = sat_add_u16(codec, cst.code_count)
+                            if ns_has_bq(cst) {
+                                has_bq = true
+                            }
+                            punc = sat_add_u24(punc, ns_punct_count(cst))
                             pruned_wrapper_btnc = sat_add_u8_cap(pruned_wrapper_btnc, ns_btn_count(cst), 127u8)
-                        }
-                        if include_comments && (cf & F_COMMENT_BOX) != 0u16 {
                             if is_cmt_box {
-                                if (cf & F_CTA_LINK_BOX) != 0u16 {
-                                    child_cmt_chrome = true
+                                if cst.total_chars == 0u32 {
+                                    if (cf & F_CTA_LINK_BOX) != 0u16 {
+                                        child_cmt_chrome = true
+                                    }
+                                    if (cf & F_DENSE_LIST) != 0u16 {
+                                        child_cmt_legend = true
+                                    }
                                 }
-                                if (cf & F_DENSE_LIST) != 0u16 {
-                                    child_cmt_legend = true
+                            } else if !(include_comments && (cf & F_COMMENT_BOX) != 0u16) && (cf & F_DENSE_LIST) != 0u16 {
+                                child_dense_list = true
+                            }
+                            if (cf & F_P2_NL_FORM) != 0u16 && tid == TAG_TR {
+                                child_nl_form = true
+                            }
+                            if (cf & F_HAS_TIME) != 0u16 {
+                                child_has_time = true
+                            }
+                            if (cf & F_REF_LIST) != 0u16 {
+                                child_ref_list = true
+                            }
+                            if span_node_is_elem(cnd) {
+                                let ctid: u8 = span_node_tag_id(cnd)
+                                if ctid == TAG_A && cst.total_chars > 0u32 && cst.total_chars <= 48u32 {
+                                    direct_cta_a = true
+                                } else if (ctid == TAG_DIV || ctid == TAG_SPAN || ctid == TAG_P)
+                                    && cst.p_count == 0u16 && cst.heading_count == 0u8
+                                    && cst.link_count == 1u16 && cst.total_chars > 0u32 && cst.total_chars <= 48u32
+                                    && cst.link_chars.to_u64() * 100 >= cst.total_chars.to_u64() * 90
+                                {
+                                    direct_cta_a = true
                                 }
                             }
                         } else {
-                            // Propagate dense list / recirc-grid marker out of pruned child
-                            if (cf & F_DENSE_LIST) != 0u16 {
-                                child_dense_list = true
+                            // Only count direct <button> children as direct buttons; track pruned
+                            // button-only wrappers separately so action bars inside posts never
+                            // propagate btn_count to prune the enclosing prose container.
+                            if (cf & F_IS_BTN) != 0u16 {
+                                direct_btnc = sat_add_u8_cap(direct_btnc, 1u8, 127u8)
+                            } else if cst.p_count == 0u16 && cst.heading_count == 0u8 {
+                                pruned_wrapper_btnc = sat_add_u8_cap(pruned_wrapper_btnc, ns_btn_count(cst), 127u8)
                             }
-                            if (cf & F_P2_NL_FORM) != 0u16 {
-                                child_nl_form = true
-                            }
-                            if (cf & F_CTA_LINK_BOX) != 0u16 {
-                                direct_cta_a = true
+                            if include_comments && (cf & F_COMMENT_BOX) != 0u16 {
+                                if is_cmt_box {
+                                    if (cf & F_CTA_LINK_BOX) != 0u16 {
+                                        child_cmt_chrome = true
+                                    }
+                                    if (cf & F_DENSE_LIST) != 0u16 {
+                                        child_cmt_legend = true
+                                    }
+                                }
+                            } else {
+                                // Propagate dense list / recirc-grid marker out of pruned child
+                                if (cf & F_DENSE_LIST) != 0u16 {
+                                    child_dense_list = true
+                                }
+                                if (cf & F_P2_NL_FORM) != 0u16 {
+                                    child_nl_form = true
+                                }
+                                if (cf & F_CTA_LINK_BOX) != 0u16 {
+                                    direct_cta_a = true
+                                }
                             }
                         }
                     }
                 }
+                ch = span_node(sdom, ch).next_sibling.to_u64()
             }
-            ch = span_node(sdom, ch).next_sibling.to_u64()
         }
         let btnc: u8 = sat_add_u8_cap(direct_btnc, pruned_wrapper_btnc, 127u8)
         let has_pruned_multi_btn: bool = pruned_wrapper_btnc >= 2u8
@@ -9865,7 +10057,6 @@ priv fn run_pass2_bottom_up(
         }
 
         // Save structural stats before pruning decision so parent propagation works cleanly
-        let sl2_raw: u32 = slot[i2]
         let sl2: u64 = if (sl2_raw & SLOT_INLINE_BIT) != 0u32 { 0 } else { sl2_raw.to_u64() }
         if (sl2_raw & SLOT_INLINE_BIT) != 0u32 {
             let tcode: u32 = if tid == TAG_TR {
@@ -11193,7 +11384,14 @@ priv fn extract_page_title_raw(raw: str, sdom: SpanDom) -> str {
                     }
                     visited += 1
                     let xnd: SpanNode = span_node(sdom, x)
-                    if span_node_is_text(xnd) {
+                    let is_inline: bool = span_node_has_inline_text(xnd)
+                    if span_node_is_text(xnd) || is_inline {
+                        if is_inline {
+                            if visited >= 64 {
+                                break
+                            }
+                            visited += 1
+                        }
                         let xt: view str = span_text_view(raw, sdom, xnd)
                         if !xt.is_empty() {
                             let rem: u64 = 256 - buf.len()
@@ -11386,7 +11584,14 @@ priv fn extract_candidate_headings_lower(
                 }
                 hvis += 1
                 let hnd: SpanNode = span_node(sdom, hx)
-                if span_node_is_text(hnd) {
+                let is_inline: bool = span_node_has_inline_text(hnd)
+                if span_node_is_text(hnd) || is_inline {
+                    if is_inline {
+                        if hvis >= 64 {
+                            break
+                        }
+                        hvis += 1
+                    }
                     let ht: view str = span_text_view(raw, sdom, hnd)
                     if !ht.is_empty() {
                         push_str_lower_ascii(mut buf, ht)
@@ -12076,6 +12281,12 @@ priv fn single_text_node_idx(raw: str, sdom: SpanDom, elem_idx: u64) -> u64 {
     let depth: u64 = 0
     while cur < n && depth < 4 {
         let cnd: SpanNode = span_node(sdom, cur)
+        if span_node_has_inline_text(cnd) {
+            if !is_whitespace_only(span_text_view(raw, sdom, cnd)) {
+                return cur
+            }
+            return 0
+        }
         let found_text: u64 = 0
         let found_elem: u64 = 0
         let ch: u64 = span_first_child(cnd)
@@ -12674,7 +12885,98 @@ priv fn is_trailing_author_bio(
         }
         visited += 1
         let cnd: SpanNode = span_node(sdom, cur)
+        let lower_text: bool = false
         if span_node_is_text(cnd) {
+            lower_text = true
+        } else if span_node_is_elem(cnd) {
+            let ctid: u8 = span_node_tag_id(cnd)
+            if cur != idx && !last_was_ws && blen < 640 {
+                let is_inline: bool = ctid == TAG_SPAN || ctid == TAG_A || ctid == TAG_EM || ctid == TAG_I
+                    || ctid == TAG_B || ctid == TAG_STRONG || ctid == TAG_SMALL || ctid == TAG_ABBR
+                    || ctid == TAG_CITE || ctid == TAG_SUB || ctid == TAG_SUP || ctid == TAG_FONT
+                    || ctid == TAG_U || ctid == TAG_S || ctid == TAG_DEL || ctid == TAG_INS
+                if !is_inline {
+                    buf[blen] = ' '
+                    blen += 1
+                    last_was_ws = true
+                }
+            }
+            if ctid == TAG_LI {
+                let cst: NodeStats = elem_stat(sdom, slot, elem_stats, cur)
+                if cst.total_chars > cst.link_chars && cst.total_chars - cst.link_chars > 4u32 {
+                    non_link_li_count += 1
+                    if non_link_li_count >= 2 {
+                        return false
+                    }
+                }
+            } else if ctid == TAG_A {
+                if cnd.attr_len > 0u8 {
+                    let a_st: u64 = cnd.attr_or_tmeta.to_u64()
+                    let a_en: u64 = a_st + cnd.attr_len.to_u64()
+                    let ai: u64 = a_st
+                    while ai < a_en && ai < span_attr_count(sdom) {
+                        let a: SpanAttr = span_attr(sdom, ai)
+                        if span_attr_id(a) == ATTR_HREF {
+                            let hv: view str = span_attr_val_view(raw, sdom, a)
+                            let hn: u64 = hv.len()
+                            if hn >= 5 {
+                                let hbs: [u8] = hv
+                                if include_comments && bytes_is_comment_or_forum_href(hbs, hn) {
+                                    return false
+                                }
+                                if !s3 && bytes_is_author_profile_href(hbs, hn) {
+                                    s3 = true
+                                }
+                            }
+                            break
+                        }
+                        ai += 1
+                    }
+                }
+            }
+            if !s4 {
+                if allow_img_s4 && is_media_img_tag(raw, sdom, cnd) {
+                    s4 = true
+                } else if ctid == TAG_SMALL
+                    || ((ctid == TAG_EM || ctid == TAG_I) && (tid == TAG_P || st.p_count <= 1u16))
+                {
+                    if elem_stat(sdom, slot, elem_stats, cur).total_chars.to_u64() * 100 >= tc * 85 {
+                        s4 = true
+                    }
+                }
+            }
+            if !s5 && cur != idx && cnd.parent.to_u64() == idx && node_has_soft_bio_attr(raw, sdom, cnd) {
+                s5 = true
+            }
+
+            if span_node_has_inline_text(cnd) {
+                if visited < 48 {
+                    visited += 1
+                    lower_text = true
+                }
+            } else {
+                let avail: u64 = 48 - sp
+                let max_push: u64 = if avail < 32 { avail } else { 32 }
+                if max_push > 0 {
+                    let rc: u64 = 0
+                    let kch: u64 = span_first_child(cnd)
+                    while kch != 0 && kch < n && rc < max_push {
+                        if kch > cur && keep[kch] {
+                            tmp[rc] = kch.to_u32()
+                            rc += 1
+                        }
+                        kch = span_node(sdom, kch).next_sibling.to_u64()
+                    }
+                    let ri: u64 = rc
+                    while ri > 0 {
+                        ri -= 1
+                        st_arr[sp] = tmp[ri]
+                        sp += 1
+                    }
+                }
+            }
+        }
+        if lower_text {
             let tv: view str = span_text_view(raw, sdom, cnd)
             let tlen: u64 = tv.len()
             if tlen > 0 && blen < 640 {
@@ -12721,89 +13023,6 @@ priv fn is_trailing_author_bio(
                         bi += 1
                     }
                 }
-            }
-            continue
-        }
-        if !span_node_is_elem(cnd) {
-            continue
-        }
-        let ctid: u8 = span_node_tag_id(cnd)
-        if cur != idx && !last_was_ws && blen < 640 {
-            let is_inline: bool = ctid == TAG_SPAN || ctid == TAG_A || ctid == TAG_EM || ctid == TAG_I
-                || ctid == TAG_B || ctid == TAG_STRONG || ctid == TAG_SMALL || ctid == TAG_ABBR
-                || ctid == TAG_CITE || ctid == TAG_SUB || ctid == TAG_SUP || ctid == TAG_FONT
-                || ctid == TAG_U || ctid == TAG_S || ctid == TAG_DEL || ctid == TAG_INS
-            if !is_inline {
-                buf[blen] = ' '
-                blen += 1
-                last_was_ws = true
-            }
-        }
-        if ctid == TAG_LI {
-            let cst: NodeStats = elem_stat(sdom, slot, elem_stats, cur)
-            if cst.total_chars > cst.link_chars && cst.total_chars - cst.link_chars > 4u32 {
-                non_link_li_count += 1
-                if non_link_li_count >= 2 {
-                    return false
-                }
-            }
-        } else if ctid == TAG_A {
-            if cnd.attr_len > 0u8 {
-                let a_st: u64 = cnd.attr_or_tmeta.to_u64()
-                let a_en: u64 = a_st + cnd.attr_len.to_u64()
-                let ai: u64 = a_st
-                while ai < a_en && ai < span_attr_count(sdom) {
-                    let a: SpanAttr = span_attr(sdom, ai)
-                    if span_attr_id(a) == ATTR_HREF {
-                        let hv: view str = span_attr_val_view(raw, sdom, a)
-                        let hn: u64 = hv.len()
-                        if hn >= 5 {
-                            let hbs: [u8] = hv
-                            if include_comments && bytes_is_comment_or_forum_href(hbs, hn) {
-                                return false
-                            }
-                            if !s3 && bytes_is_author_profile_href(hbs, hn) {
-                                s3 = true
-                            }
-                        }
-                        break
-                    }
-                    ai += 1
-                }
-            }
-        }
-        if !s4 {
-            if allow_img_s4 && is_media_img_tag(raw, sdom, cnd) {
-                s4 = true
-            } else if ctid == TAG_SMALL
-                || ((ctid == TAG_EM || ctid == TAG_I) && (tid == TAG_P || st.p_count <= 1u16))
-            {
-                if elem_stat(sdom, slot, elem_stats, cur).total_chars.to_u64() * 100 >= tc * 85 {
-                    s4 = true
-                }
-            }
-        }
-        if !s5 && cur != idx && cnd.parent.to_u64() == idx && node_has_soft_bio_attr(raw, sdom, cnd) {
-            s5 = true
-        }
-
-        let avail: u64 = 48 - sp
-        let max_push: u64 = if avail < 32 { avail } else { 32 }
-        if max_push > 0 {
-            let rc: u64 = 0
-            let kch: u64 = span_first_child(cnd)
-            while kch != 0 && kch < n && rc < max_push {
-                if kch > cur && keep[kch] {
-                    tmp[rc] = kch.to_u32()
-                    rc += 1
-                }
-                kch = span_node(sdom, kch).next_sibling.to_u64()
-            }
-            let ri: u64 = rc
-            while ri > 0 {
-                ri -= 1
-                st_arr[sp] = tmp[ri]
-                sp += 1
             }
         }
     }

@@ -485,6 +485,23 @@ priv fn emit_plain_code_text(s: str, st: PlainState, mut out: std.bytes.Bytes) -
     }
 }
 
+@inline
+priv fn push_collected_plain_text(txt: view str, in_pre: bool, mut out: std.bytes.Bytes) {
+    if !in_pre {
+        if txt.contains("<") {
+            if is_leaked_html_tag_text(txt) {
+                return
+            }
+            let clean: str = strip_embedded_danger_tags(txt)
+            out.push_str(clean)
+        } else {
+            out.push_str(txt)
+        }
+        return
+    }
+    out.push_str(txt)
+}
+
 priv fn collect_plain_text(
     raw: str,
     sdom: SpanDom,
@@ -501,30 +518,29 @@ priv fn collect_plain_text(
     let nd: SpanNode = span_node(sdom, idx)
     if span_node_is_text(nd) {
         let txt: view str = span_text_view(raw, sdom, nd)
-        if !in_pre {
-            if txt.contains("<") {
-                if is_leaked_html_tag_text(txt) {
-                    return
-                }
-                let clean: str = strip_embedded_danger_tags(txt)
-                out.push_str(clean)
+        push_collected_plain_text(txt, in_pre, mut out)
+        return
+    }
+    let tid: u8 = span_node_tag_id(nd)
+    if span_node_is_elem(nd) {
+        if tid == TAG_BR {
+            if br_as_nl {
+                out.push_byte('\n')
             } else {
-                out.push_str(txt)
+                out.push_byte(' ')
             }
             return
         }
-        out.push_str(txt)
-        return
-    }
-    if span_node_is_elem(nd) && span_node_tag_id(nd) == TAG_BR {
-        if br_as_nl {
-            out.push_byte('\n')
-        } else {
-            out.push_byte(' ')
+        if span_node_has_inline_text(nd) {
+            if depth < 512 {
+                let next_in_pre: bool = in_pre || tid == TAG_PRE
+                let txt: view str = span_text_view(raw, sdom, nd)
+                push_collected_plain_text(txt, next_in_pre, mut out)
+            }
+            return
         }
-        return
     }
-    let next_in_pre: bool = in_pre || (span_node_is_elem(nd) && span_node_tag_id(nd) == TAG_PRE)
+    let next_in_pre: bool = in_pre || (span_node_is_elem(nd) && tid == TAG_PRE)
     let ch: u64 = span_first_child(nd)
     while ch != 0 {
         collect_plain_text(raw, sdom, keep, ch, br_as_nl, next_in_pre, depth + 1, mut out)
@@ -540,6 +556,13 @@ priv fn collect_plain_text_unmasked(raw: str, sdom: SpanDom, idx: u64, depth: u6
     if span_node_is_text(nd) {
         let txt: view str = span_text_view(raw, sdom, nd)
         out.push_str(txt)
+        return
+    }
+    if span_node_has_inline_text(nd) {
+        if depth < 512 {
+            let txt: view str = span_text_view(raw, sdom, nd)
+            out.push_str(txt)
+        }
         return
     }
     let ch: u64 = span_first_child(nd)
@@ -789,19 +812,31 @@ priv fn extract_price_text_bounded(raw: str, sdom: SpanDom, idx: u64) -> str {
             }
             buf.push_str(txt)
         } else if span_node_is_elem(nd) && !is_price_skip_tag(span_node_tag_id(nd)) {
-            tmp_ch.clear()
-            let ch: u64 = span_first_child(nd)
-            while ch != 0 {
-                if tmp_ch.len() >= 24 {
+            if span_node_has_inline_text(nd) {
+                if visited >= 24 {
                     return ""
                 }
-                tmp_ch.push(ch)
-                ch = span_node(sdom, ch).next_sibling.to_u64()
-            }
-            let k: u64 = tmp_ch.len()
-            while k > 0 {
-                k -= 1
-                stack.push(tmp_ch[k])
+                visited += 1
+                let txt: view str = span_text_view(raw, sdom, nd)
+                if buf.len() + txt.len() > 128 {
+                    return ""
+                }
+                buf.push_str(txt)
+            } else {
+                tmp_ch.clear()
+                let ch: u64 = span_first_child(nd)
+                while ch != 0 {
+                    if tmp_ch.len() >= 24 {
+                        return ""
+                    }
+                    tmp_ch.push(ch)
+                    ch = span_node(sdom, ch).next_sibling.to_u64()
+                }
+                let k: u64 = tmp_ch.len()
+                while k > 0 {
+                    k -= 1
+                    stack.push(tmp_ch[k])
+                }
             }
         }
     }
@@ -836,13 +871,14 @@ priv fn scan_cell_link_text(raw: str, sdom: SpanDom, keep: [bool], idx: u64, in_
         return (false, false)
     }
     let nd: SpanNode = span_node(sdom, idx)
-    if span_node_is_text(nd) {
+    let next_in_link: bool = in_link || (span_node_is_elem(nd) && span_node_tag_id(nd) == TAG_A)
+    if span_node_is_text(nd) || (span_node_has_inline_text(nd) && depth < 256) {
         let txt: view str = span_text_view(raw, sdom, nd)
         let i: u64 = 0
         while i < txt.len() {
             let b: u8 = txt.byte(i)
             if b != ' ' && b != '\t' && b != '\n' && b != '\r' {
-                if in_link {
+                if next_in_link {
                     return (true, false)
                 }
                 return (false, true)
@@ -851,7 +887,6 @@ priv fn scan_cell_link_text(raw: str, sdom: SpanDom, keep: [bool], idx: u64, in_
         }
         return (false, false)
     }
-    let next_in_link: bool = in_link || (span_node_is_elem(nd) && span_node_tag_id(nd) == TAG_A)
     let has_link: bool = false
     let has_non_link: bool = false
     let ch: u64 = span_first_child(nd)
@@ -1780,7 +1815,18 @@ priv fn count_node_non_ws_bounded(
     if !span_node_is_elem(nd) {
         return 0
     }
-    let next_in_code: bool = in_code || span_node_tag_id(nd) == TAG_CODE || span_node_tag_id(nd) == TAG_PRE
+    let tid: u8 = span_node_tag_id(nd)
+    let next_in_code: bool = in_code || tid == TAG_CODE || tid == TAG_PRE
+    if span_node_has_inline_text(nd) {
+        if depth < 64 {
+            let txt: view str = span_text_view(raw, sdom, nd)
+            if !next_in_code && txt.contains("<") && is_leaked_html_tag_text(txt) {
+                return 0
+            }
+            return count_non_ws_chars_bounded(txt, limit)
+        }
+        return 0
+    }
     let total: u64 = 0
     let ch: u64 = span_first_child(nd)
     while ch != 0 {
@@ -2204,6 +2250,30 @@ priv fn is_block_layout_cell(raw: str, sdom: SpanDom, keep: [bool], td_idx: u64)
     false
 }
 
+@inline
+priv fn emit_plain_text_leaf(txt: view str, in_code: bool, st: PlainState, mut out: std.bytes.Bytes) -> PlainState {
+    if txt.is_empty() {
+        return st
+    }
+    if txt.contains("<") {
+        if is_leaked_html_tag_text(txt) {
+            return st
+        }
+        let clean: str = strip_embedded_danger_tags(txt)
+        if clean.is_empty() {
+            return st
+        }
+        if !in_code {
+            return emit_plain_text_collapsed(clean, st, mut out)
+        }
+        return emit_plain_code_text(clean, st, mut out)
+    }
+    if !in_code {
+        return emit_plain_text_collapsed(txt, st, mut out)
+    }
+    emit_plain_code_text(txt, st, mut out)
+}
+
 priv fn emit_plain_text_node(
     raw: str,
     sdom: SpanDom,
@@ -2226,24 +2296,7 @@ priv fn emit_plain_text_node(
             let nd: SpanNode = span_node(sdom, cur_idx)
             if span_node_is_text(nd) {
                 let txt: view str = span_text_view(raw, sdom, nd)
-                if !txt.is_empty() {
-                    if txt.contains("<") {
-                        if !is_leaked_html_tag_text(txt) {
-                            let clean: str = strip_embedded_danger_tags(txt)
-                            if !clean.is_empty() {
-                                if !cur_in_code {
-                                    cur = emit_plain_text_collapsed(clean, cur, mut out)
-                                } else {
-                                    cur = emit_plain_code_text(clean, cur, mut out)
-                                }
-                            }
-                        }
-                    } else if !cur_in_code {
-                        cur = emit_plain_text_collapsed(txt, cur, mut out)
-                    } else {
-                        cur = emit_plain_code_text(txt, cur, mut out)
-                    }
-                }
+                cur = emit_plain_text_leaf(txt, cur_in_code, cur, mut out)
             } else {
                 let tid: u8 = if span_node_is_elem(nd) { span_node_tag_id(nd) } else { TAG_OTHER }
                 let tf: u16 = span_node_tag_flags(nd)
@@ -2314,21 +2367,31 @@ priv fn emit_plain_text_node(
                 }
 
                 if descend {
-                    let first_ch: u64 = span_first_child(nd)
-                    if first_ch != 0 {
-                        let next_sib: u64 = span_node(sdom, first_ch).next_sibling.to_u64()
-                        stack.push(PlainWalkFrame {
-                            next_ch: next_sib,
-                            post_kind: post_kind,
-                            prev_in_code: cur_in_code,
-                            before_len: before_len,
-                        })
-                        cur_in_code = next_in_code
-                        cur_idx = first_ch
-                        continue
-                    }
-                    if post_kind == 1u8 {
-                        cur = emit_plain_nl(cur, mut out)
+                    if span_node_has_inline_text(nd) {
+                        let txt: view str = span_text_view(raw, sdom, nd)
+                        cur = emit_plain_text_leaf(txt, next_in_code, cur, mut out)
+                        if post_kind == 1u8 {
+                            cur = emit_plain_nl(cur, mut out)
+                        } else if post_kind == 2u8 && out.len() > before_len {
+                            cur = emit_plain_nl(cur, mut out)
+                        }
+                    } else {
+                        let first_ch: u64 = span_first_child(nd)
+                        if first_ch != 0 {
+                            let next_sib: u64 = span_node(sdom, first_ch).next_sibling.to_u64()
+                            stack.push(PlainWalkFrame {
+                                next_ch: next_sib,
+                                post_kind: post_kind,
+                                prev_in_code: cur_in_code,
+                                before_len: before_len,
+                            })
+                            cur_in_code = next_in_code
+                            cur_idx = first_ch
+                            continue
+                        }
+                        if post_kind == 1u8 {
+                            cur = emit_plain_nl(cur, mut out)
+                        }
                     }
                 }
             }
@@ -2389,6 +2452,26 @@ priv fn emit_markdown_table(tbl: HtmlTable, mut out: std.bytes.Bytes) {
     out.push_str("\n")
 }
 
+@inline
+priv fn emit_markdown_text_leaf(txt: view str, in_pre: bool, mut out: std.bytes.Bytes) {
+    if !in_pre && txt.contains("<") {
+        if !is_leaked_html_tag_text(txt) {
+            let clean: str = strip_embedded_danger_tags(txt)
+            let t: str = collapse_ws(clean)
+            if !t.is_empty() {
+                out.push_str(t)
+                out.push_str(" ")
+            }
+        }
+    } else {
+        let t: str = collapse_ws(txt)
+        if !t.is_empty() {
+            out.push_str(t)
+            out.push_str(" ")
+        }
+    }
+}
+
 priv fn emit_markdown_node(
     raw: str,
     sdom: SpanDom,
@@ -2411,22 +2494,7 @@ priv fn emit_markdown_node(
             let nd: SpanNode = span_node(sdom, cur_idx)
             if span_node_is_text(nd) {
                 let txt: view str = span_text_view(raw, sdom, nd)
-                if !in_pre && txt.contains("<") {
-                    if !is_leaked_html_tag_text(txt) {
-                        let clean: str = strip_embedded_danger_tags(txt)
-                        let t: str = collapse_ws(clean)
-                        if !t.is_empty() {
-                            out.push_str(t)
-                            out.push_str(" ")
-                        }
-                    }
-                } else {
-                    let t: str = collapse_ws(txt)
-                    if !t.is_empty() {
-                        out.push_str(t)
-                        out.push_str(" ")
-                    }
-                }
+                emit_markdown_text_leaf(txt, in_pre, mut out)
             } else {
                 let tid: u8 = if span_node_is_elem(nd) { span_node_tag_id(nd) } else { TAG_OTHER }
                 let descend: bool = false
@@ -2509,16 +2577,24 @@ priv fn emit_markdown_node(
                 }
 
                 if descend {
-                    let first_ch: u64 = span_first_child(nd)
-                    if first_ch != 0 {
-                        let next_sib: u64 = span_node(sdom, first_ch).next_sibling.to_u64()
-                        stack.push(MdWalkFrame {
-                            next_ch: next_sib,
-                            is_tr: is_tr,
-                            before_len: before_len,
-                        })
-                        cur_idx = first_ch
-                        continue
+                    if span_node_has_inline_text(nd) {
+                        let txt: view str = span_text_view(raw, sdom, nd)
+                        emit_markdown_text_leaf(txt, in_pre, mut out)
+                        if is_tr && out.len() > before_len {
+                            out.push_byte('\n')
+                        }
+                    } else {
+                        let first_ch: u64 = span_first_child(nd)
+                        if first_ch != 0 {
+                            let next_sib: u64 = span_node(sdom, first_ch).next_sibling.to_u64()
+                            stack.push(MdWalkFrame {
+                                next_ch: next_sib,
+                                is_tr: is_tr,
+                                before_len: before_len,
+                            })
+                            cur_idx = first_ch
+                            continue
+                        }
                     }
                 }
             }

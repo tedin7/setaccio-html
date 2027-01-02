@@ -2255,3 +2255,131 @@ test "test_wave31b_cmp_heavy_prev_guard_and_exact_boundaries" {
     assert !res.markdown.contains("Sponsored discovery stories curated across partner networks")
     assert !res.markdown.contains("Promoted recommendations update hourly")
 }
+
+test "test_wave31c_inline_leaf_node_stats_and_citation_anchors" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><head><title>Inline Leaf Statistics and Citation Anchors</title></head><body><article>")
+    buf.push_str("<h1>Inline Leaf Statistics and Citation Anchors</h1>")
+    buf.push_str("<h2>Compact Arena Accounting</h2>")
+    buf.push_str("<p>")
+    buf.push_str("Contiguous arena allocators store parsed HTML elements in flat integer-indexed tables, avoiding per-node heap allocations and pointer chasing across multi-megabyte archival pages. ")
+    buf.push_str("When a leaf paragraph contains over one thousand characters of dense technical prose, its compact statistics must accurately track character mass, punctuation frequency, and non-link density without truncating or overflowing bit-packed accumulators. ")
+    buf.push_str("Because editorial articles frequently mix long narrative expositions with short subheadings, inline citations, blockquotes, and preformatted code listings, every leaf tag type requires exact structural accounting during the single bottom-up pass. ")
+    buf.push_str("Deterministic scoring passes rely on these exact counts to distinguish genuine prose bodies from navigation chrome, sidebar lists, and footer disclosures across arbitrary layouts. ")
+    buf.push_str("Moreover, keeping text-length counters exact for large paragraphs guarantees that downstream density thresholds remain invariant across compilers, architectures, and repeated executions on identical input bytes. ")
+    buf.push_str("Archival regression suites published on example.org verify that long leaf blocks retain every comma, period, semicolon, and clause boundary cleanly in both plain-text and structured Markdown pipelines. ")
+    buf.push_str("By eliminating redundant auxiliary slots for single-text leaf nodes, peak memory footprint drops noticeably while preserving bit-exact output parity on every synthetic and real-world corpus fixture.")
+    buf.push_str("</p>")
+    buf.push_str("<blockquote>Deterministic bottom-up accounting ensures that leaf elements summarize character mass, punctuation density, and structural roles without allocating redundant arena slots.</blockquote>")
+    buf.push_str("<pre>fn leaf_chars(n: u32) -> u32 {\n    n + 1u32\n}</pre>")
+    buf.push_str("<p>決定論的構文解析器は、単一テキスト子ノードを持つ葉要素の統計情報を固定幅整数で直接集計し、句読点と文字密度を正確に保持します。</p>")
+    buf.push_str("<p>Supporting citation <a href=\"#fn1\">[1]</a> points to the <a href=\"https://example.org/ref\">Reference Guide</a> published at example.org for archival verification.</p>")
+    buf.push_str("</article></body></html>")
+    let html: str = bytes_to_str_safe(buf)
+
+    let p1: str = extract_plain_text(html)
+    let p2: str = extract_plain_text(html)
+    assert p1 == p2
+    assert p1.contains("Compact Arena Accounting")
+    assert p1.contains("Contiguous arena allocators store parsed HTML elements in flat integer-indexed tables")
+    assert p1.contains("preserving bit-exact output parity on every synthetic and real-world corpus fixture.")
+    assert p1.contains("Deterministic bottom-up accounting ensures that leaf elements summarize character mass")
+    assert p1.contains("fn leaf_chars(n: u32) -> u32 {")
+    assert p1.contains("n + 1u32")
+    assert p1.contains("決定論的構文解析器は、単一テキスト子ノードを持つ葉要素の統計情報を固定幅整数で直接集計し")
+    assert p1.contains("[1]")
+    assert p1.contains("Reference Guide")
+
+    let r1: HtmlResult = extract_html(html)
+    let r2: HtmlResult = extract_html(html)
+    assert r1.title == r2.title
+    assert r1.markdown == r2.markdown
+    assert r1.clean_bytes == r2.clean_bytes
+    assert r1.raw_bytes == r2.raw_bytes
+    assert r1.headings.len() == r2.headings.len()
+    assert r1.links.len() == r2.links.len()
+    assert r1.tables.len() == r2.tables.len()
+    assert r1.headings.len() == 2
+    assert r1.markdown.contains("# Inline Leaf Statistics and Citation Anchors")
+    assert r1.markdown.contains("## Compact Arena Accounting")
+    assert r1.markdown.contains("Contiguous arena allocators store parsed HTML elements in flat integer-indexed tables")
+    assert r1.markdown.contains("preserving bit-exact output parity on every synthetic and real-world corpus fixture.")
+    assert r1.markdown.contains("> Deterministic bottom-up accounting ensures that leaf elements summarize character mass")
+    assert r1.markdown.contains("fn leaf_chars(n: u32) -> u32 {")
+    assert r1.markdown.contains("n + 1u32")
+    assert r1.markdown.contains("決定論的構文解析器は、単一テキスト子ノードを持つ葉要素の統計情報を固定幅整数で直接集計し")
+    assert r1.markdown.contains("[1]")
+    assert r1.markdown.contains("Reference Guide")
+}
+
+test "test_wave31c_table_role_button_and_tr_ws_safety" {
+    let html: str = "<html><head><title>Telemetry Series and Interactive Row Safety</title></head><body><article><h1>Telemetry Series and Interactive Row Safety</h1><p>Deterministic table cleaners inspect row and cell structure without assuming every child inside a table row is an element node. Pretty-printed HTML frequently inserts spaces and line breaks between adjacent table cells.</p><p>Interactive dashboards occasionally attach button roles to table rows so users can expand inline diagnostics panels. Marking those rows as interactive controls must never cause out-of-bounds slot lookups during bottom-up statistical aggregation.</p><p>Benchmark summaries archived at example.org confirm that standard data rows remain intact alongside surrounding editorial analysis across repeated extraction runs.</p><table><thead><tr><th>Series</th><th>Value</th></tr></thead><tbody><tr>  <td>Alpha</td>  <td>100</td>  </tr><tr role=\"button\"><td>Beta</td><td>200</td></tr></tbody></table></article></body></html>"
+
+    let p1: str = extract_plain_text(html)
+    let p2: str = extract_plain_text(html)
+    assert p1 == p2
+    assert p1.contains("Deterministic table cleaners inspect row and cell structure")
+    assert p1.contains("Interactive dashboards occasionally attach button roles to table rows")
+    assert p1.contains("Benchmark summaries archived at example.org confirm that standard data rows remain intact")
+    assert p1.contains("Alpha")
+    assert p1.contains("100")
+
+    let r1: HtmlResult = extract_html(html)
+    let r2: HtmlResult = extract_html(html)
+    assert r1.title == r2.title
+    assert r1.markdown == r2.markdown
+    assert r1.clean_bytes == r2.clean_bytes
+    assert r1.raw_bytes == r2.raw_bytes
+    assert r1.headings.len() == r2.headings.len()
+    assert r1.links.len() == r2.links.len()
+    assert r1.tables.len() == r2.tables.len()
+    assert r1.tables.len() == 1
+    assert r1.markdown.contains("# Telemetry Series and Interactive Row Safety")
+    assert r1.markdown.contains("Deterministic table cleaners inspect row and cell structure")
+    assert r1.markdown.contains("Interactive dashboards occasionally attach button roles to table rows")
+    assert r1.markdown.contains("Benchmark summaries archived at example.org confirm that standard data rows remain intact")
+    assert r1.markdown.contains("Alpha")
+    assert r1.markdown.contains("100")
+}
+
+test "test_wave31c_empty_formatting_shell_rollback_safety" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><head><title>Formatting Shell Rollback Verification</title></head><body><article><h1>Formatting Shell Rollback Verification</h1>")
+    let i: u64 = 0
+    while i < 100 {
+        buf.push_str("<b><i><div></b>")
+        i += 1
+    }
+    buf.push_str("<p>First editorial paragraph: malformed web templates sometimes emit hundreds of empty misnested inline formatting shells before the real article text begins, testing arena rollback discipline.</p>")
+    let j: u64 = 0
+    while j < 100 {
+        buf.push_str("<b><i><div></b>")
+        j += 1
+    }
+    buf.push_str("<p>Second editorial paragraph: rolling back empty formatting frames and mismatched wrapper divs in constant time keeps parent child pointers valid and prevents sibling chain corruption across large pages.</p>")
+    let k: u64 = 0
+    while k < 100 {
+        buf.push_str("<b><i><div></b>")
+        k += 1
+    }
+    buf.push_str("<p>Third editorial paragraph: verification fixtures hosted on example.org confirm that interleaved malformed shells never drop or garble substantive prose in either plain-text or Markdown extraction.</p>")
+    buf.push_str("</article></body></html>")
+    let html: str = bytes_to_str_safe(buf)
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("First editorial paragraph: malformed web templates sometimes emit hundreds of empty misnested inline formatting shells")
+    assert plain.contains("Second editorial paragraph: rolling back empty formatting frames and mismatched wrapper divs in constant time")
+    assert plain.contains("Third editorial paragraph: verification fixtures hosted on example.org confirm that interleaved malformed shells")
+    assert !plain.contains("<b>")
+    assert !plain.contains("<i>")
+    assert !plain.contains("<div>")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("# Formatting Shell Rollback Verification")
+    assert res.markdown.contains("First editorial paragraph: malformed web templates sometimes emit hundreds of empty misnested inline formatting shells")
+    assert res.markdown.contains("Second editorial paragraph: rolling back empty formatting frames and mismatched wrapper divs in constant time")
+    assert res.markdown.contains("Third editorial paragraph: verification fixtures hosted on example.org confirm that interleaved malformed shells")
+    assert !res.markdown.contains("<b>")
+    assert !res.markdown.contains("<i>")
+    assert !res.markdown.contains("<div>")
+}

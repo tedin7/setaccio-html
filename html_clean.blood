@@ -915,7 +915,7 @@ priv fn is_structural_layout_table(
                     if rnd.tag_id == TAG_TD || rnd.tag_id == TAG_TH {
                         cols += 1
                         if rnd.tag_id == TAG_TD && rch < slot.len() {
-                            let td_st: NodeStats = elem_stat(slot, elem_stats, rch)
+                            let td_st: NodeStats = elem_stat(sdom, slot, elem_stats, rch)
                             let td_nl: u32 = if td_st.total_chars > td_st.link_chars {
                                 td_st.total_chars - td_st.link_chars
                             } else {
@@ -2670,6 +2670,14 @@ priv struct TextOvf {
     punct_count: u32
 }
 
+priv const SLOT_BTN: u32 = 1u32
+priv const SLOT_INLINE_BIT: u32 = 0x80000000u32
+priv const SLOT_INLINE_TC_MASK: u32 = 0x7FFFu32
+priv const SLOT_INLINE_PUNC_SHIFT: u32 = 15u32
+priv const SLOT_INLINE_PUNC_MASK: u32 = 0x3FFFu32
+priv const SLOT_INLINE_TEFF_SHIFT: u32 = 29u32
+priv const SLOT_INLINE_MAX_RAW_BYTES: u64 = 16383
+
 priv const F_ART_OR_MAIN: u16 = 1u16
 priv const F_TBL_OR_H1: u16 = 2u16
 priv const F_P2_NL_FORM: u16 = 2u16
@@ -2914,8 +2922,69 @@ priv fn pack_punct_h1(punct_c: u32, h1_c: u8) -> u32 {
 }
 
 @inline
-priv fn elem_stat(slot: [u32], elem_stats: [NodeStats], idx: u64) -> NodeStats {
-    elem_stats[slot[idx].to_u64()]
+priv fn elem_stat(sdom: SpanDom, slot: [u32], elem_stats: [NodeStats], idx: u64) -> NodeStats {
+    let v: u32 = slot[idx]
+    if (v & SLOT_INLINE_BIT) == 0u32 {
+        return elem_stats[v.to_u64()]
+    }
+    let tc: u32 = v & SLOT_INLINE_TC_MASK
+    let punc: u32 = (v >> SLOT_INLINE_PUNC_SHIFT) & SLOT_INLINE_PUNC_MASK
+    let tcode: u32 = (v >> SLOT_INLINE_TEFF_SHIFT) & 3u32
+    let teff10: u32 = if tcode == 2u32 {
+        10u32
+    } else if tcode == 0u32 {
+        1u32
+    } else if tcode == 1u32 {
+        5u32
+    } else {
+        20u32
+    }
+    let tid: u8 = sdom.nodes[idx].tag_id
+    let lc: u32 = 0u32
+    let lcnt: u16 = 0u16
+    let pc: u16 = 0u16
+    let hc: u8 = 0u8
+    let codec: u16 = 0u16
+    let tag_btn_bq: u32 = teff10
+    let punct_h1: u32 = punc
+    if tid == TAG_A {
+        if tcode == 3u32 {
+            lc = tc
+            lcnt = 1u16
+        }
+    } else if tid == TAG_P {
+        if tc >= 25u32 {
+            pc = 1u16
+        }
+    } else if tid == TAG_H2 || tid == TAG_H3 || tid == TAG_H4 {
+        hc = 1u8
+    } else if tid == TAG_H1 {
+        hc = 1u8
+        punct_h1 = 0x01000000u32 | punc
+    } else if tid == TAG_CODE {
+        codec = 1u16
+    } else if tid == TAG_PRE {
+        codec = 1u16
+        if tc >= 20u32 {
+            pc = 1u16
+        }
+    } else if tid == TAG_BLOCKQUOTE {
+        tag_btn_bq = 0x80000000u32 | teff10
+        if tc >= 25u32 {
+            pc = 1u16
+        }
+    }
+    NodeStats {
+        total_chars: tc,
+        link_chars: lc,
+        tag_btn_bq: tag_btn_bq,
+        punct_h1: punct_h1,
+        p_count: pc,
+        link_count: lcnt,
+        code_count: codec,
+        heading_count: hc,
+        table_count: 0u8,
+    }
 }
 
 @inline
@@ -2945,7 +3014,12 @@ priv fn node_total_chars(
             text_ovf[(v & 0x7FFFFFFFu32).to_u64()].total_chars
         }
     } else {
-        elem_stats[slot[idx].to_u64()].total_chars
+        let v: u32 = slot[idx]
+        if (v & SLOT_INLINE_BIT) != 0u32 {
+            v & SLOT_INLINE_TC_MASK
+        } else {
+            elem_stats[v.to_u64()].total_chars
+        }
     }
 }
 
@@ -5482,7 +5556,7 @@ priv fn has_repeated_link_cards(
     while pch != 0 && pch < n && pre_scan < 256 && pre_cnt < 4 {
         pre_scan += 1
         if pch > parent_idx && keep[pch] && sdom.nodes[pch].kind == .Element
-            && elem_stat(slot, elem_stats, pch).link_count >= 1u16
+            && elem_stat(sdom, slot, elem_stats, pch).link_count >= 1u16
         {
             pre_cnt += 1
         }
@@ -5499,7 +5573,7 @@ priv fn has_repeated_link_cards(
         scanned += 1
         if ch > parent_idx && keep[ch] {
             let cnd: SpanNode = sdom.nodes[ch]
-            if cnd.kind == .Element && elem_stat(slot, elem_stats, ch).link_count >= 1u16 {
+            if cnd.kind == .Element && elem_stat(sdom, slot, elem_stats, ch).link_count >= 1u16 {
                 let sig: str = child_struct_sig(raw, sdom, keep, ch)
                 let found: bool = false
                 let si: u64 = 0
@@ -5612,7 +5686,7 @@ priv fn inspect_card_schema(
 ) -> CardSchemaInfo {
     let n: u64 = sdom.nodes.len()
     let ch_nd: SpanNode = sdom.nodes[ch_idx]
-    let cst: NodeStats = elem_stat(slot, elem_stats, ch_idx)
+    let cst: NodeStats = elem_stat(sdom, slot, elem_stats, ch_idx)
     let tc: u32 = cst.total_chars
     let lc: u32 = cst.link_chars
     let non_link: u32 = if tc > lc { tc - lc } else { 0u32 }
@@ -5659,7 +5733,7 @@ priv fn inspect_card_schema(
                 if dnd.kind == .Element {
                     direct_el_cnt += 1u8
                     if direct_el_cnt == 1u8 {
-                        sole_is_a = dnd.tag_id == TAG_A && elem_stat(slot, elem_stats, dch).link_count >= 1u16
+                        sole_is_a = dnd.tag_id == TAG_A && elem_stat(sdom, slot, elem_stats, dch).link_count >= 1u16
                     } else {
                         sole_is_a = false
                         break
@@ -5720,7 +5794,7 @@ priv fn inspect_card_schema(
         if cur_depth > max_depth {
             max_depth = cur_depth
         }
-        let cur_st: NodeStats = elem_stat(slot, elem_stats, cur)
+        let cur_st: NodeStats = elem_stat(sdom, slot, elem_stats, cur)
         if is_media_img_tag(raw, sdom, cur_nd) {
             role_mask = role_mask | RM_ANY_IMG
             if cur_in_a != 0u8 {
@@ -5891,7 +5965,7 @@ priv fn is_merkle_recirc_grid(
                 if cnd.tag_id == TAG_MAIN || is_article_body_attr(raw, sdom, cnd) {
                     return false
                 }
-                let cst: NodeStats = elem_stat(slot, elem_stats, pch)
+                let cst: NodeStats = elem_stat(sdom, slot, elem_stats, pch)
                 if cst.total_chars > 0u32 {
                     let skip_title: bool = false
                     if !pre_seen_first {
@@ -5936,7 +6010,7 @@ priv fn is_merkle_recirc_grid(
         if ch > parent_idx && keep[ch] {
             let cnd: SpanNode = sdom.nodes[ch]
             if cnd.kind == .Element {
-                let cst: NodeStats = elem_stat(slot, elem_stats, ch)
+                let cst: NodeStats = elem_stat(sdom, slot, elem_stats, ch)
                 if cst.total_chars > 0u32 {
                     let skip_title: bool = false
                     if !seen_first {
@@ -6115,7 +6189,7 @@ priv fn is_article_card_grid_safe(
                     return false
                 }
                 if ctid == TAG_ARTICLE {
-                    let cst: NodeStats = elem_stat(slot, elem_stats, ch)
+                    let cst: NodeStats = elem_stat(sdom, slot, elem_stats, ch)
                     let c_nl: u32 = if cst.total_chars > cst.link_chars {
                         cst.total_chars - cst.link_chars
                     } else {
@@ -6670,7 +6744,7 @@ priv fn starts_with_related_heading(
     {
         return false
     }
-    let hst: NodeStats = elem_stat(slot, elem_stats, first_ch)
+    let hst: NodeStats = elem_stat(sdom, slot, elem_stats, first_ch)
     let htc: u32 = hst.total_chars
     if htc < 6u32 || htc > 70u32 || ns_teff10(hst) > 60u32 {
         return false
@@ -6993,7 +7067,7 @@ priv fn has_repeated_comment_items(
         if pch > parent_idx && keep[pch] {
             let pcnd: SpanNode = sdom.nodes[pch]
             if pcnd.kind == .Element && (pcnd.tag_id == TAG_LI || pcnd.tag_id == TAG_DIV)
-                && elem_stat(slot, elem_stats, pch).total_chars > 0u32
+                && elem_stat(sdom, slot, elem_stats, pch).total_chars > 0u32
             {
                 pre_cnt += 1
             }
@@ -7013,7 +7087,7 @@ priv fn has_repeated_comment_items(
         if ch > parent_idx && keep[ch] {
             let cnd: SpanNode = sdom.nodes[ch]
             if cnd.kind == .Element && (cnd.tag_id == TAG_LI || cnd.tag_id == TAG_DIV)
-                && elem_stat(slot, elem_stats, ch).total_chars > 0u32
+                && elem_stat(sdom, slot, elem_stats, ch).total_chars > 0u32
             {
                 let sig: str = child_struct_sig(raw, sdom, keep, ch)
                 let rich: bool = cnd.tag_id == TAG_LI || sig.contains(",")
@@ -7070,7 +7144,7 @@ priv fn is_comment_heading_node(
     {
         return false
     }
-    let hst: NodeStats = elem_stat(slot, elem_stats, h_idx)
+    let hst: NodeStats = elem_stat(sdom, slot, elem_stats, h_idx)
     let htc: u32 = hst.total_chars
     if htc < 4u32 || htc > 48u32 || ns_teff10(hst) > 60u32 {
         return false
@@ -7145,7 +7219,7 @@ priv fn has_preceding_comment_heading(
                 if !is_whitespace_only(span_text_view(raw, sdom, snd)) {
                     last_el = 0
                 }
-            } else if snd.kind == .Element && snd.tag_id != TAG_HR && elem_stat(slot, elem_stats, sib).total_chars > 0u32 {
+            } else if snd.kind == .Element && snd.tag_id != TAG_HR && elem_stat(sdom, slot, elem_stats, sib).total_chars > 0u32 {
                 last_el = sib
             }
         }
@@ -7500,7 +7574,7 @@ priv fn run_pass1_mark_and_prune(
     let has_any_fizz_template: bool = false
     let raw_body_chars: u64 = 0
     let fizz_suspense_chars: u64 = 0
-    let next_elem_slot: u32 = 1u32
+    let next_elem_slot: u32 = 2u32
     let cmt_state: Vec<u8> = if include_comments { Vec.filled(n, CMT_NONE) } else { [] }
     let i1: u64 = 0
     while i1 < n {
@@ -7695,6 +7769,45 @@ priv fn run_pass1_mark_and_prune(
                             raw_body_chars += cp.0
                         }
                     }
+                } else if nd.kind == .Element {
+                    let is_tbl_struct: bool = tid1 == TAG_TABLE || tid1 == TAG_TR
+                        || tid1 == TAG_TBODY || tid1 == TAG_THEAD || tid1 == TAG_TFOOT
+                    if (f1 & F_IS_BTN) != 0u16 {
+                        if !is_tbl_struct {
+                            slot[i1] = SLOT_BTN
+                        } else {
+                            slot[i1] = next_elem_slot
+                            next_elem_slot += 1u32
+                        }
+                    } else if !is_tbl_struct {
+                        let inline_leaf: bool = true
+                        let raw_sum: u64 = 0
+                        let ch1: u64 = span_first_child(nd)
+                        while ch1 != 0 && ch1 < n {
+                            let cnd1: SpanNode = sdom.nodes[ch1]
+                            if ch1 > i1 {
+                                if cnd1.kind != .Text {
+                                    inline_leaf = false
+                                    break
+                                }
+                                raw_sum += (cnd1.attr_or_tmeta & SPAN_TEXT_LEN_MASK).to_u64()
+                                if raw_sum > SLOT_INLINE_MAX_RAW_BYTES {
+                                    inline_leaf = false
+                                    break
+                                }
+                            }
+                            ch1 = cnd1.next_sibling.to_u64()
+                        }
+                        if inline_leaf {
+                            slot[i1] = SLOT_INLINE_BIT
+                        } else {
+                            slot[i1] = next_elem_slot
+                            next_elem_slot += 1u32
+                        }
+                    } else {
+                        slot[i1] = next_elem_slot
+                        next_elem_slot += 1u32
+                    }
                 } else {
                     slot[i1] = next_elem_slot
                     next_elem_slot += 1u32
@@ -7844,7 +7957,7 @@ priv fn measure_layout_table_row(
             let td_nd: SpanNode = sdom.nodes[td_cur]
             if td_nd.kind == .Element && td_nd.tag_id == TAG_TD {
                 kept_tds += 1
-                let st: NodeStats = elem_stat(slot, elem_stats, td_cur)
+                let st: NodeStats = elem_stat(sdom, slot, elem_stats, td_cur)
                 let nl: u32 = if st.total_chars > st.link_chars {
                     st.total_chars - st.link_chars
                 } else {
@@ -7890,7 +8003,7 @@ priv fn prune_layout_table_row(
             let td_nd: SpanNode = sdom.nodes[scan_td]
             if td_nd.kind == .Element && td_nd.tag_id == TAG_TD {
                 row_td_count += 1
-                let st: NodeStats = elem_stat(slot, elem_stats, scan_td)
+                let st: NodeStats = elem_stat(sdom, slot, elem_stats, scan_td)
                 let nl: u32 = if st.total_chars > st.link_chars {
                     st.total_chars - st.link_chars
                 } else {
@@ -7912,7 +8025,7 @@ priv fn prune_layout_table_row(
             if td_cur > tr_idx && td_cur != row_dom_td && keep[td_cur] {
                 let td_nd: SpanNode = sdom.nodes[td_cur]
                 if td_nd.kind == .Element && td_nd.tag_id == TAG_TD {
-                    let st: NodeStats = elem_stat(slot, elem_stats, td_cur)
+                    let st: NodeStats = elem_stat(sdom, slot, elem_stats, td_cur)
                     let td_f: u16 = flags[td_cur]
                     let td_tc: u32 = st.total_chars
                     let td_lc: u32 = st.link_chars
@@ -8133,7 +8246,7 @@ priv fn run_pass2_bottom_up(
     has_any_fizz_template: bool,
     include_comments: bool,
     skip_figures: bool,
-    slot: [u32],
+    mut slot: Vec<u32>,
     text_ovf: [TextOvf],
     mut elem_stats: Vec<NodeStats>,
     mut flags: Vec<u16>,
@@ -8157,18 +8270,8 @@ priv fn run_pass2_bottom_up(
         }
         if (f2 & F_IS_BTN) != 0u16 {
             let sl_btn: u64 = slot[i2].to_u64()
-            if sl_btn != 0 {
-                elem_stats[sl_btn] = NodeStats {
-                    total_chars: 0u32,
-                    link_chars: 0u32,
-                    tag_btn_bq: pack_tag_btn_bq(0u32, 1u8, false),
-                    punct_h1: 0u32,
-                    p_count: 0u16,
-                    link_count: 0u16,
-                    code_count: 0u16,
-                    heading_count: 0u8,
-                    table_count: 0u8,
-                }
+            if sl_btn > 1 {
+                elem_stats[sl_btn] = elem_stats[1]
             }
             continue
         }
@@ -8199,7 +8302,7 @@ priv fn run_pass2_bottom_up(
                         tc_d = sat_add_u32(tc_d, tcp.0)
                         punc_d = sat_add_u24(punc_d, tcp.1)
                     } else {
-                        let cst: NodeStats = elem_stat(slot, elem_stats, ch)
+                        let cst: NodeStats = elem_stat(sdom, slot, elem_stats, ch)
                         tc_d = sat_add_u32(tc_d, cst.total_chars)
                         lc_d = sat_add_u32(lc_d, cst.link_chars)
                         lcnt_d = sat_add_u16(lcnt_d, cst.link_count)
@@ -8266,7 +8369,7 @@ priv fn run_pass2_bottom_up(
                         punc = sat_add_u24(punc, tcp.1)
                     }
                 } else {
-                    let cst: NodeStats = elem_stat(slot, elem_stats, ch)
+                    let cst: NodeStats = elem_stat(sdom, slot, elem_stats, ch)
                     let cf: u16 = flags[ch]
                     if keep[ch] {
                         tc = sat_add_u32(tc, cst.total_chars)
@@ -8379,8 +8482,23 @@ priv fn run_pass2_bottom_up(
         }
 
         // Save structural stats before pruning decision so parent propagation works cleanly
-        let sl2: u64 = slot[i2].to_u64()
-        if sl2 != 0 {
+        let sl2_raw: u32 = slot[i2]
+        let sl2: u64 = if (sl2_raw & SLOT_INLINE_BIT) != 0u32 { 0 } else { sl2_raw.to_u64() }
+        if (sl2_raw & SLOT_INLINE_BIT) != 0u32 {
+            let tcode: u32 = if teff10 == 10u32 {
+                2u32
+            } else if teff10 == 1u32 {
+                0u32
+            } else if teff10 == 5u32 {
+                1u32
+            } else {
+                3u32
+            }
+            slot[i2] = SLOT_INLINE_BIT
+                | (tcode << SLOT_INLINE_TEFF_SHIFT)
+                | ((punc & SLOT_INLINE_PUNC_MASK) << SLOT_INLINE_PUNC_SHIFT)
+                | (tc & SLOT_INLINE_TC_MASK)
+        } else if sl2 != 0 {
             elem_stats[sl2] = NodeStats {
                 total_chars: tc,
                 link_chars: lc,
@@ -9284,7 +9402,7 @@ priv fn has_split_body_sibling(
             if c0_nd.kind == .Element {
                 let c0_tid: u8 = c0_nd.tag_id
                 if c0_tid == TAG_ARTICLE {
-                    if elem_stat(slot, elem_stats, c0).total_chars >= 120u32 {
+                    if elem_stat(sdom, slot, elem_stats, c0).total_chars >= 120u32 {
                         art_count += 1
                         if art_count >= 2 {
                             return false
@@ -9297,7 +9415,7 @@ priv fn has_split_body_sibling(
                             let g0_nd: SpanNode = sdom.nodes[g0]
                             if g0_nd.kind == .Element
                                 && g0_nd.tag_id == TAG_ARTICLE
-                                && elem_stat(slot, elem_stats, g0).total_chars >= 120u32
+                                && elem_stat(sdom, slot, elem_stats, g0).total_chars >= 120u32
                             {
                                 art_count += 1
                                 if art_count >= 2 {
@@ -9327,7 +9445,7 @@ priv fn has_split_body_sibling(
                                 let g_nd: SpanNode = sdom.nodes[gc_a]
                                 if g_nd.kind == .Element
                                     && !is_same_or_ancestor(sdom, gc_a, node_idx)
-                                    && is_split_body_sibling_node(raw, sdom, g_nd, elem_stat(slot, elem_stats, gc_a))
+                                    && is_split_body_sibling_node(raw, sdom, g_nd, elem_stat(sdom, slot, elem_stats, gc_a))
                                 {
                                     return true
                                 }
@@ -9335,7 +9453,7 @@ priv fn has_split_body_sibling(
                             gc_a = sdom.nodes[gc_a].next_sibling.to_u64()
                         }
                     }
-                } else if is_split_body_sibling_node(raw, sdom, c_nd, elem_stat(slot, elem_stats, c)) {
+                } else if is_split_body_sibling_node(raw, sdom, c_nd, elem_stat(sdom, slot, elem_stats, c)) {
                     return true
                 } else if c_tid == TAG_DIV || c_tid == TAG_SECTION {
                     let gc: u64 = span_first_child(c_nd)
@@ -9343,7 +9461,7 @@ priv fn has_split_body_sibling(
                         if gc > c && keep[gc] {
                             let g_nd: SpanNode = sdom.nodes[gc]
                             if g_nd.kind == .Element
-                                && is_split_body_sibling_node(raw, sdom, g_nd, elem_stat(slot, elem_stats, gc))
+                                && is_split_body_sibling_node(raw, sdom, g_nd, elem_stat(sdom, slot, elem_stats, gc))
                             {
                                 return true
                             }
@@ -9375,7 +9493,7 @@ priv fn count_split_body_cue_children(
         if c > parent_idx && keep[c] {
             let c_nd: SpanNode = sdom.nodes[c]
             if c_nd.kind == .Element && c_nd.tag_id != TAG_ARTICLE {
-                let c_st: NodeStats = elem_stat(slot, elem_stats, c)
+                let c_st: NodeStats = elem_stat(sdom, slot, elem_stats, c)
                 let non_link: u32 = if c_st.total_chars > c_st.link_chars {
                     c_st.total_chars - c_st.link_chars
                 } else {
@@ -9390,7 +9508,7 @@ priv fn count_split_body_cue_children(
                             if gc > c && keep[gc] {
                                 let g_nd: SpanNode = sdom.nodes[gc]
                                 if g_nd.kind == .Element && g_nd.tag_id != TAG_ARTICLE {
-                                    let g_st: NodeStats = elem_stat(slot, elem_stats, gc)
+                                    let g_st: NodeStats = elem_stat(sdom, slot, elem_stats, gc)
                                     let g_non_link: u32 = if g_st.total_chars > g_st.link_chars {
                                         g_st.total_chars - g_st.link_chars
                                     } else {
@@ -9428,7 +9546,7 @@ priv fn is_independent_sem_cand(
         return false
     }
     let nd: SpanNode = sdom.nodes[idx]
-    if nd.kind != .Element || elem_stat(slot, elem_stats, idx).total_chars < 120u32 {
+    if nd.kind != .Element || elem_stat(sdom, slot, elem_stats, idx).total_chars < 120u32 {
         return false
     }
     if include_comments && (flags[idx] & F_COMMENT_BOX) != 0u16 {
@@ -9481,7 +9599,7 @@ priv fn anc_has_multi_sem_cands(
     let ch: u64 = span_first_child(sdom.nodes[anc_idx])
     while ch != 0 && ch < n {
         if ch > anc_idx && keep[ch] && sdom.nodes[ch].kind == .Element
-            && elem_stat(slot, elem_stats, ch).total_chars >= 120u32
+            && elem_stat(sdom, slot, elem_stats, ch).total_chars >= 120u32
         {
             stack.push(ch)
         }
@@ -9505,7 +9623,7 @@ priv fn anc_has_multi_sem_cands(
             let xc: u64 = span_first_child(xnd)
             while xc != 0 && xc < n {
                 if xc > x && keep[xc] && sdom.nodes[xc].kind == .Element
-                    && elem_stat(slot, elem_stats, xc).total_chars >= 120u32
+                    && elem_stat(sdom, slot, elem_stats, xc).total_chars >= 120u32
                 {
                     stack.push(xc)
                 }
@@ -9921,14 +10039,14 @@ priv fn disambiguate_multi_articles(
         return (cur, cur_raw_score, false)
     }
     if r_matched >= 2
-        && elem_stat(slot, elem_stats, r_cand).total_chars >= 800u32
-        && elem_stat(slot, elem_stats, w_cand).total_chars < 350u32
+        && elem_stat(sdom, slot, elem_stats, r_cand).total_chars >= 800u32
+        && elem_stat(sdom, slot, elem_stats, w_cand).total_chars < 350u32
         && w_matched <= r_matched + 1
     {
         w_cand = r_cand
         w_raw_sc = r_raw_sc
     }
-    let wst: NodeStats = elem_stat(slot, elem_stats, w_cand)
+    let wst: NodeStats = elem_stat(sdom, slot, elem_stats, w_cand)
     if wst.total_chars < 150u32 || (wst.p_count < 1u16 && wst.total_chars < 300u32) {
         return (cur, cur_raw_score, false)
     }
@@ -9972,7 +10090,7 @@ priv fn run_pass3_select_root(
                 body_idx = i3
                 has_body = true
             }
-            let st3: NodeStats = elem_stat(slot, elem_stats, i3)
+            let st3: NodeStats = elem_stat(sdom, slot, elem_stats, i3)
             let tc: u64 = st3.total_chars.to_u64()
             if tc > fallback_chars {
                 fallback_chars = tc
@@ -10004,7 +10122,7 @@ priv fn run_pass3_select_root(
                             && anc_nd.tag_id != TAG_BODY
                             && ((anc_nd.tag_flags & TF_MAIN_CAND) != 0u16 || ((flags[anc_cur] & F_ART_OR_MAIN) != 0u16 && is_article_body_attr(raw, sdom, anc_nd)))
                         {
-                            let anc_st: NodeStats = elem_stat(slot, elem_stats, anc_cur)
+                            let anc_st: NodeStats = elem_stat(sdom, slot, elem_stats, anc_cur)
                             let anc_teff10: u32 = ns_teff10(anc_st)
                             if anc_teff10 > ns_teff10(st3) {
                                 let anc_tc: u64 = anc_st.total_chars.to_u64()
@@ -10020,7 +10138,7 @@ priv fn run_pass3_select_root(
                                         let c: u64 = span_first_child(anc_nd)
                                         while c != 0 && c < n && anc_prose_children < 2 {
                                             if c > anc_cur && keep[c] && sdom.nodes[c].kind == .Element {
-                                                let c_st: NodeStats = elem_stat(slot, elem_stats, c)
+                                                let c_st: NodeStats = elem_stat(sdom, slot, elem_stats, c)
                                                 if c_st.p_count >= 2u16
                                                     && c_st.total_chars > c_st.link_chars
                                                     && (c_st.total_chars - c_st.link_chars) >= 250u32
@@ -10081,7 +10199,7 @@ priv fn run_pass3_select_root(
                     if sc > best_cmt_score {
                         better_cmt = true
                     } else if sc == best_cmt_score && best_cmt_score > 0.0 {
-                        if ns_teff10(st3) < ns_teff10(elem_stat(slot, elem_stats, best_cmt_idx)) {
+                        if ns_teff10(st3) < ns_teff10(elem_stat(sdom, slot, elem_stats, best_cmt_idx)) {
                             better_cmt = true
                         }
                     }
@@ -10105,7 +10223,7 @@ priv fn run_pass3_select_root(
                         better = true
                     } else if sc == best_score && best_score > 0.0 {
                         // Prefer tighter container on exact tie
-                        if ns_teff10(st3) < ns_teff10(elem_stat(slot, elem_stats, best_idx)) {
+                        if ns_teff10(st3) < ns_teff10(elem_stat(sdom, slot, elem_stats, best_idx)) {
                             better = true
                         }
                     }
@@ -10168,8 +10286,8 @@ priv fn run_pass3_select_root(
                 }
                 if (anc_nd.tag_flags & TF_MAIN_CAND) != 0u16 {
                     let cur_nd: SpanNode = sdom.nodes[cur]
-                    let cur_st: NodeStats = elem_stat(slot, elem_stats, cur)
-                    let anc_st: NodeStats = elem_stat(slot, elem_stats, anc)
+                    let cur_st: NodeStats = elem_stat(sdom, slot, elem_stats, cur)
+                    let anc_st: NodeStats = elem_stat(sdom, slot, elem_stats, anc)
                     let cur_tc: u64 = cur_st.total_chars.to_u64()
                     let cur_lc: u64 = cur_st.link_chars.to_u64()
                     let cur_non_link: u64 = if cur_tc > cur_lc { cur_tc - cur_lc } else { 0 }
@@ -10237,7 +10355,7 @@ priv fn run_pass3_select_root(
             let cnd: SpanNode = sdom.nodes[cur]
             let next_idx: u64 = cur
             let next_score: f64 = -1.0
-            let cur_st: NodeStats = elem_stat(slot, elem_stats, cur)
+            let cur_st: NodeStats = elem_stat(sdom, slot, elem_stats, cur)
             let cur_h1: u64 = ns_h1_count(cur_st).to_u64()
             let cur_teff10: u64 = ns_teff10(cur_st).to_u64()
             let cur_tc: u64 = cur_st.total_chars.to_u64()
@@ -10258,7 +10376,7 @@ priv fn run_pass3_select_root(
                     if ch_nd.kind == .Element
                         && !(include_comments && (flags[ch] & F_COMMENT_BOX) != 0u16)
                     {
-                        let ch_st: NodeStats = elem_stat(slot, elem_stats, ch)
+                        let ch_st: NodeStats = elem_stat(sdom, slot, elem_stats, ch)
                         let ch_teff10: u64 = ns_teff10(ch_st).to_u64()
                         let ch_tc: u64 = ch_st.total_chars.to_u64()
                         let tighter: bool = ch_teff10 < cur_teff10 || ch_tc < cur_tc
@@ -11188,7 +11306,7 @@ priv fn is_trailing_author_bio(
     {
         return false
     }
-    let st: NodeStats = elem_stat(slot, elem_stats, idx)
+    let st: NodeStats = elem_stat(sdom, slot, elem_stats, idx)
     if ns_h1_count(st) != 0u8 || ns_has_bq(st) || st.code_count != 0u16 || st.table_count != 0u8 {
         return false
     }
@@ -11303,7 +11421,7 @@ priv fn is_trailing_author_bio(
             }
         }
         if ctid == TAG_LI {
-            let cst: NodeStats = elem_stat(slot, elem_stats, cur)
+            let cst: NodeStats = elem_stat(sdom, slot, elem_stats, cur)
             if cst.total_chars > cst.link_chars && cst.total_chars - cst.link_chars > 4u32 {
                 non_link_li_count += 1
                 if non_link_li_count >= 2 {
@@ -11341,7 +11459,7 @@ priv fn is_trailing_author_bio(
             } else if ctid == TAG_SMALL
                 || ((ctid == TAG_EM || ctid == TAG_I) && (tid == TAG_P || st.p_count <= 1u16))
             {
-                if elem_stat(slot, elem_stats, cur).total_chars.to_u64() * 100 >= tc * 85 {
+                if elem_stat(sdom, slot, elem_stats, cur).total_chars.to_u64() * 100 >= tc * 85 {
                     s4 = true
                 }
             }
@@ -11414,7 +11532,7 @@ priv fn run_pass3b_trim_envelope(
     let n: u64 = sdom.nodes.len()
     let out_cur: u64 = cur
     let pass3b_pruned: bool = false
-    let cur_st0: NodeStats = elem_stat(slot, elem_stats, out_cur)
+    let cur_st0: NodeStats = elem_stat(sdom, slot, elem_stats, out_cur)
     if cur_st0.p_count >= 3u16 && cur_st0.total_chars >= 300u32 && cur_st0.table_count == 0u8 {
         let txt_buf = std.bytes.Bytes.with_capacity(256)
         let dfs_stack: Vec<u64> = Vec.with_capacity(16)
@@ -11427,7 +11545,7 @@ priv fn run_pass3b_trim_envelope(
         while w_steps < 4 {
             w_steps += 1
             let env_nd: SpanNode = sdom.nodes[env_idx]
-            let env_tc: u64 = elem_stat(slot, elem_stats, env_idx).total_chars.to_u64()
+            let env_tc: u64 = elem_stat(sdom, slot, elem_stats, env_idx).total_chars.to_u64()
             let dom_ch: u64 = env_idx
             let ch_w: u64 = span_first_child(env_nd)
             while ch_w != 0 && ch_w < n {
@@ -11436,7 +11554,7 @@ priv fn run_pass3b_trim_envelope(
                     if ch_nd.kind == .Element
                         && (ch_nd.tag_id == TAG_DIV || ch_nd.tag_id == TAG_SECTION
                             || ch_nd.tag_id == TAG_ARTICLE || ch_nd.tag_id == TAG_MAIN)
-                        && elem_stat(slot, elem_stats, ch_w).total_chars.to_u64() * 100 >= env_tc * 85
+                        && elem_stat(sdom, slot, elem_stats, ch_w).total_chars.to_u64() * 100 >= env_tc * 85
                     {
                         dom_ch = ch_w
                         break
@@ -11453,12 +11571,12 @@ priv fn run_pass3b_trim_envelope(
         }
 
         let env_node: SpanNode = sdom.nodes[env_idx]
-        let env_tc_final: u64 = elem_stat(slot, elem_stats, env_idx).total_chars.to_u64()
+        let env_tc_final: u64 = elem_stat(sdom, slot, elem_stats, env_idx).total_chars.to_u64()
         let surv: Vec<u64> = []
         let ch_s: u64 = span_first_child(env_node)
         while ch_s != 0 && ch_s < n {
             if ch_s > env_idx && keep[ch_s]
-                && sdom.nodes[ch_s].kind == .Element && elem_stat(slot, elem_stats, ch_s).total_chars > 0u32
+                && sdom.nodes[ch_s].kind == .Element && elem_stat(sdom, slot, elem_stats, ch_s).total_chars > 0u32
             {
                 surv.push(ch_s)
             }
@@ -11476,7 +11594,7 @@ priv fn run_pass3b_trim_envelope(
         let hi: u64 = 0
         while hi < slen {
             let ch: u64 = surv[hi]
-            let ch_st: NodeStats = elem_stat(slot, elem_stats, ch)
+            let ch_st: NodeStats = elem_stat(sdom, slot, elem_stats, ch)
             let ch_tc: u64 = ch_st.total_chars.to_u64()
             let ch_lc: u64 = ch_st.link_chars.to_u64()
             let ch_non_link: u64 = if ch_tc > ch_lc { ch_tc - ch_lc } else { 0 }
@@ -11523,7 +11641,7 @@ priv fn run_pass3b_trim_envelope(
             if !keep[ch] {
                 continue
             }
-            let ch_st: NodeStats = elem_stat(slot, elem_stats, ch)
+            let ch_st: NodeStats = elem_stat(sdom, slot, elem_stats, ch)
             let ch_nd: SpanNode = sdom.nodes[ch]
             let is_tail_cmt: bool = !include_comments
                 && ns_h1_count(ch_st) == 0u8 && ch_st.table_count == 0u8
@@ -11611,7 +11729,7 @@ priv fn run_pass3b_trim_envelope(
             let ch: u64 = surv[mi]
             if keep[ch] {
                 let ch_nd: SpanNode = sdom.nodes[ch]
-                let ch_st: NodeStats = elem_stat(slot, elem_stats, ch)
+                let ch_st: NodeStats = elem_stat(sdom, slot, elem_stats, ch)
                 let ch_tc: u64 = ch_st.total_chars.to_u64()
                 if (ch_nd.tag_id == TAG_DIV || ch_nd.tag_id == TAG_SECTION)
                     && ns_h1_count(ch_st) == 0u8
@@ -11640,7 +11758,7 @@ priv fn run_pass3b_trim_envelope(
             while k + 1 < desc_len {
                 let par_idx: u64 = desc_chain[k]
                 let body_idx: u64 = desc_chain[k + 1]
-                let par_tc: u64 = elem_stat(slot, elem_stats, par_idx).total_chars.to_u64()
+                let par_tc: u64 = elem_stat(sdom, slot, elem_stats, par_idx).total_chars.to_u64()
                 let outer_sibs: [u64; 16] = [0u64; 16]
                 let outer_len: u64 = 0
                 let outer_overflow: bool = false
@@ -11648,7 +11766,7 @@ priv fn run_pass3b_trim_envelope(
                 while s_cur != 0 && s_cur < n {
                     if s_cur > par_idx && keep[s_cur]
                         && sdom.nodes[s_cur].kind == .Element
-                        && elem_stat(slot, elem_stats, s_cur).total_chars > 0u32
+                        && elem_stat(sdom, slot, elem_stats, s_cur).total_chars > 0u32
                     {
                         if outer_len < 16 {
                             outer_sibs[outer_len] = s_cur
@@ -11669,7 +11787,7 @@ priv fn run_pass3b_trim_envelope(
                         if !keep[sib] {
                             continue
                         }
-                        let sib_st: NodeStats = elem_stat(slot, elem_stats, sib)
+                        let sib_st: NodeStats = elem_stat(sdom, slot, elem_stats, sib)
                         let sib_nd: SpanNode = sdom.nodes[sib]
                         let sib_tail_cmt: bool = !include_comments
                             && ns_h1_count(sib_st) == 0u8 && sib_st.table_count == 0u8
@@ -11783,7 +11901,7 @@ priv fn run_pass3b_trim_envelope(
     let surviving_chars: u64 = if pass3b_pruned || attached_comments {
         count_surviving_chars(raw, sdom, keep, out_cur)
     } else {
-        elem_stat(slot, elem_stats, out_cur).total_chars.to_u64()
+        elem_stat(sdom, slot, elem_stats, out_cur).total_chars.to_u64()
     }
     (out_cur, surviving_chars)
 }
@@ -11813,6 +11931,17 @@ priv fn run_clean_pipeline_main(
     let elem_slot_count: u64 = p1.2.to_u64()
 
     let elem_stats: Vec<NodeStats> = Vec.filled(elem_slot_count, empty_node_stats())
+    elem_stats[SLOT_BTN.to_u64()] = NodeStats {
+        total_chars: 0u32,
+        link_chars: 0u32,
+        tag_btn_bq: pack_tag_btn_bq(0u32, 1u8, false),
+        punct_h1: 0u32,
+        p_count: 0u16,
+        link_count: 0u16,
+        code_count: 0u16,
+        heading_count: 0u8,
+        table_count: 0u8,
+    }
     let cmp_pruned_chars: u64 = run_pass2_bottom_up(
         raw,
         sdom,
@@ -11820,7 +11949,7 @@ priv fn run_clean_pipeline_main(
         has_any_fizz_template,
         include_comments,
         skip_figures,
-        slot,
+        mut slot,
         text_ovf,
         mut elem_stats,
         mut flags,

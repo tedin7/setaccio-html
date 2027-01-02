@@ -1014,10 +1014,14 @@ priv fn has_chrome_class_token(raw: str, sdom: SpanDom, nd: SpanNode) -> bool {
     false
 }
 
-/// Fixed-point SNEU weight (scale=4, 1.00× Latin = 4) for non-ASCII, non-whitespace codepoints.
-priv fn non_ascii_sneu4(cp: u32) -> u64 {
-    // Combining marks, bidi controls, zero-width, and emoji (+0 SNEU)
+/// Fixed-point Q3 SNEU weight (scale=8, 1.00× Latin = 8) for non-ASCII, non-whitespace codepoints.
+priv fn non_ascii_sneu8(cp: u32) -> u64 {
+    // Combining marks, niqqud/cantillation, honorifics, tatweel, bidi controls/isolates, zero-width, and emoji (+0 SNEU)
     if (cp >= 0x0300u32 && cp <= 0x036Fu32)
+        || (cp >= 0x0591u32 && cp <= 0x05C7u32)
+        || (cp >= 0x0610u32 && cp <= 0x061Au32)
+        || cp == 0x061Cu32
+        || cp == 0x0640u32
         || (cp >= 0x064Bu32 && cp <= 0x065Fu32)
         || cp == 0x0670u32
         || cp == 0x0E31u32
@@ -1025,35 +1029,49 @@ priv fn non_ascii_sneu4(cp: u32) -> u64 {
         || (cp >= 0x0E47u32 && cp <= 0x0E4Eu32)
         || (cp >= 0x200Bu32 && cp <= 0x200Fu32)
         || (cp >= 0x202Au32 && cp <= 0x202Eu32)
+        || (cp >= 0x2066u32 && cp <= 0x2069u32)
         || cp == 0xFEFFu32
         || (cp >= 0x1F000u32 && cp <= 0x1FAFFu32)
     {
         return 0
     }
-    // Brahmic dependent vowel signs (+2 SNEU = 0.50×)
+    // Brahmic dependent vowel signs, Arabic prose punctuation, and Fullwidth CJK punctuation (+4 SNEU = 0.50×)
+    // Must precede the 0x0590..=0x06FF block so Arabic punctuation (0x060C, 0x061B, 0x061F) gets 0.50×.
     if (cp >= 0x0900u32 && cp <= 0x0903u32)
         || (cp >= 0x093Au32 && cp <= 0x094Fu32)
         || (cp >= 0x0951u32 && cp <= 0x0957u32)
         || (cp >= 0x0962u32 && cp <= 0x0963u32)
+        || cp == 0x060Cu32
+        || cp == 0x061Bu32
+        || cp == 0x061Fu32
+        || cp == 0xFF01u32
+        || cp == 0xFF0Cu32
+        || cp == 0xFF0Eu32
+        || cp == 0xFF1Au32
+        || cp == 0xFF1Bu32
+        || cp == 0xFF1Fu32
     {
-        return 2
+        return 4
     }
-    // Han ideographs (+14 SNEU = 3.50×)
+    // Han ideographs (+26 SNEU = 3.25×)
     if (cp >= 0x4E00u32 && cp <= 0x9FFFu32)
         || (cp >= 0x3400u32 && cp <= 0x4DBFu32)
         || (cp >= 0xF900u32 && cp <= 0xFAFFu32)
         || (cp >= 0x20000u32 && cp <= 0x2FA1Fu32)
     {
-        return 14
+        return 26
     }
-    // Hiragana, Katakana, Hangul (+9 SNEU = 2.25×)
+    // Korean Hangul syllables (+19 SNEU = 2.375×)
+    if cp >= 0xAC00u32 && cp <= 0xD7AFu32 {
+        return 19
+    }
+    // Hiragana & Katakana (+14 SNEU = 1.75×)
     if (cp >= 0x3040u32 && cp <= 0x30FFu32)
         || (cp >= 0x31F0u32 && cp <= 0x31FFu32)
-        || (cp >= 0xAC00u32 && cp <= 0xD7AFu32)
     {
-        return 9
+        return 14
     }
-    // Arabic, Hebrew, Thai, Lao, Khmer, Myanmar (+5 SNEU = 1.25×)
+    // Arabic, Hebrew, Thai, Lao, Khmer, Myanmar (+10 SNEU = 1.25×)
     if (cp >= 0x0590u32 && cp <= 0x06FFu32)
         || (cp >= 0x0750u32 && cp <= 0x077Fu32)
         || (cp >= 0x08A0u32 && cp <= 0x08FFu32)
@@ -1061,10 +1079,10 @@ priv fn non_ascii_sneu4(cp: u32) -> u64 {
         || (cp >= 0x1000u32 && cp <= 0x109Fu32)
         || (cp >= 0x1780u32 && cp <= 0x17FFu32)
     {
-        return 5
+        return 10
     }
-    // Extended Latin, Cyrillic, Greek, Indic base, and other scripts (+4 SNEU = 1.00×)
-    4
+    // Extended Latin, Cyrillic, Greek, Indic base, and other scripts (+8 SNEU = 1.00×)
+    8
 }
 
 /// Cross-script prose punctuation (CJK, Arabic, Devanagari, Armenian, em-dash).
@@ -1078,10 +1096,10 @@ priv fn is_non_ascii_punct(cp: u32) -> bool {
         || cp == 0x2014u32
 }
 
-/// Count script-normalized equivalent units (SNEU, scale=4, returned as sneu4 / 4)
+/// Count script-normalized equivalent units (SNEU, scale=8, returned as sneu8 >> 3)
 /// and cross-script prose punctuation. Pure ASCII is 100% calibrated to 1.00× chars.
 priv fn count_non_ws_and_punct(s: str) -> (u64, u64) {
-    let sneu4: u64 = 0
+    let sneu8: u64 = 0
     let punct: u64 = 0
     let n: u64 = s.len()
     let bs: [u8] = s
@@ -1090,7 +1108,7 @@ priv fn count_non_ws_and_punct(s: str) -> (u64, u64) {
         let b: u8 = bs[i]
         if b < 0x80u8 {
             if b > ' ' {
-                sneu4 += 4
+                sneu8 += 8
                 if b <= '?' {
                     if b == ',' {
                         let flanked: bool = i > 0 && i + 1 < n
@@ -1112,7 +1130,7 @@ priv fn count_non_ws_and_punct(s: str) -> (u64, u64) {
                     }
                 }
             } else if b != ' ' && b != '\t' && b != '\n' && b != '\r' && b != 12u8 {
-                sneu4 += 4
+                sneu8 += 8
             }
             i += 1
         } else {
@@ -1149,7 +1167,7 @@ priv fn count_non_ws_and_punct(s: str) -> (u64, u64) {
                 }
             }
             if step > 1 && cp != 0x00A0u32 && cp != 0x3000u32 {
-                sneu4 += non_ascii_sneu4(cp)
+                sneu8 += non_ascii_sneu8(cp)
                 if is_non_ascii_punct(cp) {
                     punct += 1
                 }
@@ -1157,7 +1175,7 @@ priv fn count_non_ws_and_punct(s: str) -> (u64, u64) {
             i += step
         }
     }
-    (sneu4 / 4, punct)
+    (sneu8 >> 3, punct)
 }
 
 priv fn is_attr_delim(b: u8) -> bool {
@@ -2922,7 +2940,7 @@ priv fn node_is_meta_credit(raw: str, sdom: SpanDom, nd: SpanNode) -> bool {
 }
 
 /// Hybrid-packed per-element structural counters (24 bytes/kept-element, zero padding).
-/// `tag_btn_bq`: `[0..23]` tag_count (cap 16777215) | `[24..30]` btn_count (cap 127) | `[31]` has_bq.
+/// `tag_btn_bq`: `[0..23]` teff10 (effective tag cost * 10, cap 16777215) | `[24..30]` btn_count (cap 127) | `[31]` has_bq.
 /// `punct_h1`:   `[0..23]` punct_count (cap 16777215) | `[24..31]` h1_count (cap 255).
 @derive(Copy)
 priv struct NodeStats {
@@ -3119,7 +3137,7 @@ priv fn is_comment_subtree_stopper(raw: str, sdom: SpanDom, nd: SpanNode) -> boo
 }
 
 @inline
-priv fn ns_tag_count(st: NodeStats) -> u32 {
+priv fn ns_teff10(st: NodeStats) -> u32 {
     st.tag_btn_bq & 0x00FFFFFFu32
 }
 
@@ -3144,11 +3162,49 @@ priv fn ns_h1_count(st: NodeStats) -> u8 {
 }
 
 @inline
-priv fn pack_tag_btn_bq(tag_c: u32, btn_c: u8, has_bq: bool) -> u32 {
-    let tc: u32 = if tag_c > 0x00FFFFFFu32 { 0x00FFFFFFu32 } else { tag_c }
+priv fn pack_tag_btn_bq(teff10: u32, btn_c: u8, has_bq: bool) -> u32 {
+    let tc: u32 = if teff10 > 0x00FFFFFFu32 { 0x00FFFFFFu32 } else { teff10 }
     let bc: u32 = (if btn_c > 127u8 { 127u8 } else { btn_c }).to_u32()
     let bq: u32 = if has_bq { 0x80000000u32 } else { 0u32 }
     tc | (bc << 24u32) | bq
+}
+
+/// Media- and inline-formatting-discounted self effective tag cost (`T_eff * 10`).
+@inline
+priv fn elem_self_teff10(raw: str, sdom: SpanDom, nd: SpanNode) -> u32 {
+    let tid: u8 = nd.tag_id
+    if tid == TAG_DIV || tid == TAG_P {
+        return 10u32
+    }
+    if tid == TAG_SPAN {
+        return 5u32
+    }
+    if (nd.tag_flags & TF_ELIDED_FMT) != 0u16
+        || tid == TAG_IMG || tid == TAG_FIGURE || tid == TAG_SOURCE || tid == TAG_TRACK
+        || tid == TAG_EMBED || tid == TAG_OBJECT || tid == TAG_PARAM || tid == TAG_AREA
+        || tid == TAG_BR || tid == TAG_WBR || tid == TAG_HR
+        || tid == TAG_EM || tid == TAG_STRONG || tid == TAG_SMALL || tid == TAG_SUB
+        || tid == TAG_SUP || tid == TAG_ABBR || tid == TAG_CITE || tid == TAG_CODE
+        || tid == TAG_TIME || tid == TAG_DEL || tid == TAG_INS || tid == TAG_LABEL
+    {
+        return 1u32
+    }
+    if tid == TAG_OTHER {
+        let tv: view str = span_node_tag_view(raw, sdom, nd)
+        let tn: u64 = tv.len()
+        if tn == 7 {
+            let bs: [u8] = tv
+            if bytes_eq_ci_range(bs, 0, tn, "picture") {
+                return 1u32
+            }
+        } else if tn == 5 {
+            let bs: [u8] = tv
+            if bytes_eq_ci_range(bs, 0, tn, "video") || bytes_eq_ci_range(bs, 0, tn, "audio") {
+                return 1u32
+            }
+        }
+    }
+    10u32
 }
 
 @inline
@@ -3282,7 +3338,7 @@ priv fn add_node_stats(a: NodeStats, b: NodeStats) -> NodeStats {
         total_chars: sat_add_u32(a.total_chars, b.total_chars),
         link_chars: sat_add_u32(a.link_chars, b.link_chars),
         tag_btn_bq: pack_tag_btn_bq(
-            sat_add_u24(ns_tag_count(a), ns_tag_count(b)),
+            sat_add_u24(ns_teff10(a), ns_teff10(b)),
             sat_add_u8_cap(ns_btn_count(a), ns_btn_count(b), 127u8),
             ns_has_bq(a) || ns_has_bq(b),
         ),
@@ -3303,7 +3359,7 @@ priv fn sub_node_stats(a: NodeStats, b: NodeStats) -> NodeStats {
         total_chars: sub_sat_u32(a.total_chars, b.total_chars),
         link_chars: sub_sat_u32(a.link_chars, b.link_chars),
         tag_btn_bq: pack_tag_btn_bq(
-            sub_sat_u32(ns_tag_count(a), ns_tag_count(b)),
+            sub_sat_u32(ns_teff10(a), ns_teff10(b)),
             sub_sat_u8(ns_btn_count(a), ns_btn_count(b)),
             ns_has_bq(a),
         ),
@@ -4914,10 +4970,10 @@ priv fn node_prose_score(
         + punct_c.to_f64() * 4.0
 }
 
-priv fn node_text_density(total_c: u64, link_c: u64, tags: u64) -> f64 {
+priv fn node_text_density(total_c: u64, link_c: u64, teff10: u64) -> f64 {
     let non_link: f64 = if total_c > link_c { (total_c - link_c).to_f64() } else { 0.0 }
-    let denom: f64 = (tags + 1).to_f64()
-    non_link / denom
+    let denom: f64 = (teff10 + 10).to_f64()
+    (non_link * 10.0) / denom
 }
 
 priv fn str_is_strong_article_body_cue(raw: str) -> bool {
@@ -6804,7 +6860,7 @@ priv fn starts_with_related_heading(
     }
     let hst: NodeStats = elem_stat(slot, elem_stats, first_ch)
     let htc: u32 = hst.total_chars
-    if htc < 6u32 || htc > 70u32 || ns_tag_count(hst) > 6u32 {
+    if htc < 6u32 || htc > 70u32 || ns_teff10(hst) > 60u32 {
         return false
     }
     if hnd.attr_len > 0u16 {
@@ -7210,7 +7266,7 @@ priv fn is_comment_heading_node(
     }
     let hst: NodeStats = elem_stat(slot, elem_stats, h_idx)
     let htc: u32 = hst.total_chars
-    if htc < 4u32 || htc > 48u32 || ns_tag_count(hst) > 6u32 {
+    if htc < 4u32 || htc > 48u32 || ns_teff10(hst) > 60u32 {
         return false
     }
     let fc: u64 = span_first_child(hnd)
@@ -8083,8 +8139,8 @@ priv fn prune_layout_table_row(
                             || (ns_btn_count(st) >= 1u8 && st.p_count == 0u16 && td_nl < 200u32)
                             || (st.p_count == 0u16 && td_tc > 0u32 && td_tc < 400u32
                                 && ns_punct_count(st).to_u64() * 25 < td_nl64
-                                && ns_tag_count(st) >= 4u32
-                                && td_tc64 < ns_tag_count(st).to_u64() * 14)
+                                && ns_teff10(st) >= 40u32
+                                && td_tc64 * 10 < ns_teff10(st).to_u64() * 14)
                             || node_boilerplate_attr_level(raw, sdom, td_nd) >= 1
                         {
                             prune_td = true
@@ -8321,7 +8377,7 @@ priv fn run_pass2_bottom_up(
             let tc_d: u32 = 0u32
             let lc_d: u32 = 0u32
             let lcnt_d: u16 = 0u16
-            let tags_d: u32 = 0u32
+            let teff10_d: u32 = 0u32
             let pc_d: u16 = 0u16
             let hc_d: u8 = 0u8
             let h1c_d: u8 = 0u8
@@ -8341,7 +8397,7 @@ priv fn run_pass2_bottom_up(
                         tc_d = sat_add_u32(tc_d, cst.total_chars)
                         lc_d = sat_add_u32(lc_d, cst.link_chars)
                         lcnt_d = sat_add_u16(lcnt_d, cst.link_count)
-                        tags_d = sat_add_u24(tags_d, ns_tag_count(cst))
+                        teff10_d = sat_add_u24(teff10_d, ns_teff10(cst))
                         pc_d = sat_add_u16(pc_d, cst.p_count)
                         hc_d = sat_add_u8(hc_d, cst.heading_count)
                         h1c_d = sat_add_u8(h1c_d, ns_h1_count(cst))
@@ -8360,7 +8416,7 @@ priv fn run_pass2_bottom_up(
                 elem_stats[sl_d] = NodeStats {
                     total_chars: tc_d,
                     link_chars: lc_d,
-                    tag_btn_bq: pack_tag_btn_bq(tags_d, 0u8, has_bq_d),
+                    tag_btn_bq: pack_tag_btn_bq(teff10_d, 0u8, has_bq_d),
                     punct_h1: pack_punct_h1(punc_d, h1c_d),
                     p_count: pc_d,
                     link_count: lcnt_d,
@@ -8377,7 +8433,7 @@ priv fn run_pass2_bottom_up(
         let tc: u32 = 0u32
         let lc: u32 = 0u32
         let lcnt: u16 = 0u16
-        let tags: u32 = 1u32
+        let teff10: u32 = 0u32
         let pc: u16 = 0u16
         let hc: u8 = 0u8
         let h1c: u8 = 0u8
@@ -8410,7 +8466,7 @@ priv fn run_pass2_bottom_up(
                         tc = sat_add_u32(tc, cst.total_chars)
                         lc = sat_add_u32(lc, cst.link_chars)
                         lcnt = sat_add_u16(lcnt, cst.link_count)
-                        tags = sat_add_u24(tags, ns_tag_count(cst))
+                        teff10 = sat_add_u24(teff10, ns_teff10(cst))
                         pc = sat_add_u16(pc, cst.p_count)
                         hc = sat_add_u8(hc, cst.heading_count)
                         h1c = sat_add_u8(h1c, ns_h1_count(cst))
@@ -8482,14 +8538,17 @@ priv fn run_pass2_bottom_up(
                 punc = 0u32
                 pc = 0u16
                 non_link = tc
+                teff10 = sat_add_u24(teff10, 1u32)
             } else {
                 lc = tc
                 lcnt = 1u16
                 punc = 0u32
                 pc = 0u16
                 non_link = 0u32
+                teff10 = sat_add_u24(teff10, 20u32)
             }
         } else {
+            teff10 = sat_add_u24(teff10, elem_self_teff10(raw, sdom, nd))
             if tid == TAG_P && non_link >= 25u32 {
                 pc = sat_add_u16(pc, 1u16)
             } else if tid == TAG_BLOCKQUOTE {
@@ -8519,7 +8578,7 @@ priv fn run_pass2_bottom_up(
             elem_stats[sl2] = NodeStats {
                 total_chars: tc,
                 link_chars: lc,
-                tag_btn_bq: pack_tag_btn_bq(tags, btnc, has_bq),
+                tag_btn_bq: pack_tag_btn_bq(teff10, btnc, has_bq),
                 punct_h1: pack_punct_h1(punc, h1c),
                 p_count: pc,
                 link_count: lcnt,
@@ -8909,7 +8968,7 @@ priv fn run_pass2_bottom_up(
         if !include_comments && !protect_semantic && !protect_ref_list && !should_prune
             && (tid == TAG_DIV || tid == TAG_SECTION || (tf & TF_LIST) != 0u16)
             && h1c == 0u8 && tblc == 0u8 && codec == 0u16
-            && tags >= 5u32 && tc > 0u32 && tc64 * 100 < raw_body_chars * 85
+            && teff10 >= 50u32 && tc > 0u32 && tc64 * 100 < raw_body_chars * 85
         {
             let rep = has_repeated_comment_items(raw, sdom, keep, slot, elem_stats, i2)
             if rep.0 {
@@ -9098,7 +9157,7 @@ priv fn run_pass2_bottom_up(
                         elem_stats[sl2] = NodeStats {
                             total_chars: tc,
                             link_chars: lc,
-                            tag_btn_bq: pack_tag_btn_bq(tags, btnc, has_bq),
+                            tag_btn_bq: pack_tag_btn_bq(teff10, btnc, has_bq),
                             punct_h1: pack_punct_h1(punc, h1c),
                             p_count: pc,
                             link_count: lcnt,
@@ -10129,7 +10188,7 @@ priv fn run_pass3_select_root(
             }
             if tc >= 40 || st3.table_count > 0u8 || st3.code_count > 0u16 {
                 let lc3: u64 = st3.link_chars.to_u64()
-                let tags3: u64 = ns_tag_count(st3).to_u64()
+                let teff10_3: u64 = ns_teff10(st3).to_u64()
                 let raw_sc: f64 = node_prose_score(
                     tc,
                     lc3,
@@ -10140,7 +10199,7 @@ priv fn run_pass3_select_root(
                     st3.code_count.to_u64(),
                     ns_punct_count(st3).to_u64(),
                 )
-                let dens: f64 = node_text_density(tc, lc3, tags3)
+                let dens: f64 = node_text_density(tc, lc3, teff10_3)
                 let sem: f64 = node_semantic_multiplier(raw, sdom, nd)
                 if sem > 1.65 && i3 > 0 {
                     // Prevent one section of a clean multi-section article wrapper from
@@ -10154,13 +10213,13 @@ priv fn run_pass3_select_root(
                             && ((anc_nd.tag_flags & TF_MAIN_CAND) != 0u16 || ((flags[anc_cur] & F_ART_OR_MAIN) != 0u16 && is_article_body_attr(raw, sdom, anc_nd)))
                         {
                             let anc_st: NodeStats = elem_stat(slot, elem_stats, anc_cur)
-                            let anc_tags: u32 = ns_tag_count(anc_st)
-                            if anc_tags > ns_tag_count(st3) {
+                            let anc_teff10: u32 = ns_teff10(anc_st)
+                            if anc_teff10 > ns_teff10(st3) {
                                 let anc_tc: u64 = anc_st.total_chars.to_u64()
                                 let anc_dens: f64 = node_text_density(
                                     anc_tc,
                                     anc_st.link_chars.to_u64(),
-                                    anc_tags.to_u64(),
+                                    anc_teff10.to_u64(),
                                 )
                                 if tc * 100 < anc_tc * 70 && anc_dens >= dens * 0.72 {
                                     let anc_is_article_wrap: bool = node_semantic_multiplier(raw, sdom, anc_nd) >= 1.65
@@ -10230,7 +10289,7 @@ priv fn run_pass3_select_root(
                     if sc > best_cmt_score {
                         better_cmt = true
                     } else if sc == best_cmt_score && best_cmt_score > 0.0 {
-                        if ns_tag_count(st3) < ns_tag_count(elem_stat(slot, elem_stats, best_cmt_idx)) {
+                        if ns_teff10(st3) < ns_teff10(elem_stat(slot, elem_stats, best_cmt_idx)) {
                             better_cmt = true
                         }
                     }
@@ -10254,7 +10313,7 @@ priv fn run_pass3_select_root(
                         better = true
                     } else if sc == best_score && best_score > 0.0 {
                         // Prefer tighter container on exact tie
-                        if ns_tag_count(st3) < ns_tag_count(elem_stat(slot, elem_stats, best_idx)) {
+                        if ns_teff10(st3) < ns_teff10(elem_stat(slot, elem_stats, best_idx)) {
                             better = true
                         }
                     }
@@ -10325,7 +10384,7 @@ priv fn run_pass3_select_root(
                     let anc_tc: u64 = anc_st.total_chars.to_u64()
                     let anc_lc: u64 = anc_st.link_chars.to_u64()
                     let anc_non_link: u64 = if anc_tc > anc_lc { anc_tc - anc_lc } else { 0 }
-                    let anc_dens: f64 = node_text_density(anc_tc, anc_lc, ns_tag_count(anc_st).to_u64())
+                    let anc_dens: f64 = node_text_density(anc_tc, anc_lc, ns_teff10(anc_st).to_u64())
                     let anc_sem: f64 = node_semantic_multiplier(raw, sdom, anc_nd)
                     let cur_small: bool = cur_st.p_count <= 4u16
                         || (cur_st.table_count >= 1u8 && cur_st.p_count <= 2u16)
@@ -10388,14 +10447,14 @@ priv fn run_pass3_select_root(
             let next_score: f64 = -1.0
             let cur_st: NodeStats = elem_stat(slot, elem_stats, cur)
             let cur_h1: u64 = ns_h1_count(cur_st).to_u64()
-            let cur_tags: u64 = ns_tag_count(cur_st).to_u64()
+            let cur_teff10: u64 = ns_teff10(cur_st).to_u64()
             let cur_tc: u64 = cur_st.total_chars.to_u64()
             let cur_lc: u64 = cur_st.link_chars.to_u64()
             let cur_non_link: u64 = if cur_tc > cur_lc { cur_tc - cur_lc } else { 0 }
             let cur_p: u64 = cur_st.p_count.to_u64()
             let cur_tbl: u64 = cur_st.table_count.to_u64()
             let cur_code: u64 = cur_st.code_count.to_u64()
-            let cur_dens: f64 = node_text_density(cur_tc, cur_lc, cur_tags)
+            let cur_dens: f64 = node_text_density(cur_tc, cur_lc, cur_teff10)
             let allow_hd_descent: bool = node_semantic_multiplier(raw, sdom, cnd) <= 1.0
             let threshold: f64 = cur_score * 0.92
             let hd_threshold: f64 = cur_score * 0.55
@@ -10408,9 +10467,9 @@ priv fn run_pass3_select_root(
                         && !(include_comments && (flags[ch] & F_COMMENT_BOX) != 0u16)
                     {
                         let ch_st: NodeStats = elem_stat(slot, elem_stats, ch)
-                        let ch_tags: u64 = ns_tag_count(ch_st).to_u64()
+                        let ch_teff10: u64 = ns_teff10(ch_st).to_u64()
                         let ch_tc: u64 = ch_st.total_chars.to_u64()
-                        let tighter: bool = ch_tags < cur_tags || ch_tc < cur_tc
+                        let tighter: bool = ch_teff10 < cur_teff10 || ch_tc < cur_tc
                         if tighter {
                             let ch_h1: u64 = ns_h1_count(ch_st).to_u64()
                             let ch_lc: u64 = ch_st.link_chars.to_u64()
@@ -10430,7 +10489,7 @@ priv fn run_pass3_select_root(
                             )
                             if ch_sc > next_score {
                                 let same_rich: bool = ch_tbl == cur_tbl && ch_code == cur_code
-                                let ch_dens: f64 = node_text_density(ch_tc, ch_lc, ch_tags)
+                                let ch_dens: f64 = node_text_density(ch_tc, ch_lc, ch_teff10)
                                 let keeps_h1: bool = ch_h1 > 0 || cur_h1 == 0
                                 let keeps_body: bool = ch_p >= 2
                                     && ch_p * 100 >= cur_p * 85

@@ -1890,3 +1890,178 @@ test "test_merkle_preserves_obfuscated_comments_when_include_comments_true" {
     assert res.markdown.contains("Dave Patel Profile Handle")
     assert res.markdown.contains("Fourth thoughtful reader comment verifying output parity.")
 }
+
+test "test_q3_arabic_tatweel_niqqud_bidi_invariance" {
+    let chrome: str = "<div class=\"x_ar_chrome\"><p>\u{2067}عــــــــــــــــــــــــــــــاجل\u{061C}\u{0610}؛ اشــــــــــــــــــــــــــــــترك\u{064E}\u{0651}\u{0650}\u{064F}\u{0652} الــــــــــــــــــــــــــــــآن\u{2069} \u{2066}تخفيضــــــــــــــــــــــــــــــات\u{0611} خــــــــــــــــــــــــــــــاصة\u{2068} للمشــــــــــــــــــــــــــــــتركين\u{2069}</p><p>\u{2067}تــــــــــــــــــــــــــــــابع\u{061C} آخــــــــــــــــــــــــــــــر\u{064E}\u{0650}\u{0651} الأخــــــــــــــــــــــــــــــبار\u{2069} <a href=\"https://example.org/ar/sub\">اشــــــــــترك</a> <a href=\"https://example.org/ar/more\">المــــــــــزيد</a></p></div>"
+
+    let plain_buf = std.bytes.Bytes.new()
+    plain_buf.push_str("<html><head><title>تحليل المحلل اللغوي</title></head><body><div class=\"x_ar_body\"><p>كيف يعالج المحلل اللغوي المستندات العربية الطويلة بسرعة وثبات، دون استهلاك مفرط للذاكرة؟ يعتمد التصميم الحتمي على تخصيص خطي محدود في ساحة متصلة؛ وهو ما يمنع تجزئة الذاكرة ويحفظ البنية الدلالية.</p><p>وتؤكد اختبارات الأداء عبر مجموعات متنوعة من الصفحات أن القياس الموحد للأحرف يميز المقالات الأصيلة عن القوالب المختصرة، مع إنتاج مخرجات متطابقة تماماً في كل تشغيل.</p></div>")
+    plain_buf.push_str(chrome)
+    plain_buf.push_str("</body></html>")
+    let html_plain: str = bytes_to_str_safe(plain_buf)
+
+    let out_plain: str = extract_plain_text(html_plain)
+    assert out_plain.contains("المحلل اللغوي")
+    assert out_plain.contains("تخصيص خطي محدود")
+    assert out_plain.contains("مخرجات متطابقة تماماً")
+    assert !out_plain.contains("تخفيض")
+    assert !out_plain.contains("للمش")
+    assert !out_plain.contains("اشــــــــــترك")
+
+    let res_plain: HtmlResult = extract_html(html_plain)
+    assert res_plain.markdown.contains("المحلل اللغوي")
+    assert res_plain.markdown.contains("تخصيص خطي محدود")
+    assert res_plain.markdown.contains("مخرجات متطابقة تماماً")
+    assert !res_plain.markdown.contains("تخفيض")
+    assert !res_plain.markdown.contains("للمش")
+    assert !res_plain.markdown.contains("اشــــــــــترك")
+
+    let voc_buf = std.bytes.Bytes.new()
+    voc_buf.push_str("<html><head><title>تَحْلِيلُ المُحَلِّلِ اللُّغَوِيِّ</title></head><body><div class=\"x_ar_body\"><p>كَيْفَ يُعَالِجُ المُحَلِّلُ اللُّغَوِيُّ المُسْتَنَدَاتِ العَرَبِيَّةَ الطَّوِيلَةَ بِسُرْعَةٍ وَثَبَاتٍ، دُونَ اسْتِهْلَاكٍ مُفْرِطٍ لِلذَّاكِرَةِ؟ يَعْتَمِدُ التَّصْمِيمُ الحَتْمِيُّ عَلَى تَخْصِيصٍ خَطِّيٍّ مَحْدُودٍ فِي سَاحَةٍ مُتَّصِلَةٍ؛ وَهُوَ مَا يَمْنَعُ تَجْزِئَةَ الذَّاكِرَةِ وَيَحْفَظُ البِنْيَةَ الدَّلَالِيَّةَ.</p><p>وَتُؤَكِّدُ اخْتِبَارَاتُ الأَدَاءِ عَبْرَ مَجْمُوعَاتٍ مُتَنَوِّعَةٍ مِنَ الصَّفَحَاتِ أَنَّ القِيَاسَ المُوَحَّدَ لِلأَحْرُفِ يَحْفَظُ الفَقَرَاتِ الكَامِلَةَ بِدِقَّةٍ وَتَطَابُقٍ تَامٍّ فِي كُلِّ تَشْغِيلٍ.</p></div>")
+    voc_buf.push_str(chrome)
+    voc_buf.push_str("</body></html>")
+    let html_voc: str = bytes_to_str_safe(voc_buf)
+
+    let out_voc: str = extract_plain_text(html_voc)
+    assert out_voc.contains("يُعَالِجُ المُحَلِّلُ اللُّغَوِيُّ")
+    assert out_voc.contains("تَخْصِيصٍ خَطِّيٍّ مَحْدُودٍ")
+    assert out_voc.contains("الفَقَرَاتِ الكَامِلَةَ")
+    assert !out_voc.contains("تخفيض")
+    assert !out_voc.contains("اشــــــــــترك")
+
+    let res_voc: HtmlResult = extract_html(html_voc)
+    assert res_voc.markdown.contains("يُعَالِجُ المُحَلِّلُ اللُّغَوِيُّ")
+    assert res_voc.markdown.contains("تَخْصِيصٍ خَطِّيٍّ مَحْدُودٍ")
+    assert res_voc.markdown.contains("الفَقَرَاتِ الكَامِلَةَ")
+    assert !res_voc.markdown.contains("تخفيض")
+    assert !res_voc.markdown.contains("اشــــــــــترك")
+}
+
+test "test_q3_cjk_kana_hangul_calibration" {
+    let ja_html: str = "<html><head><title>決定論的構文解析器の設計と検証</title></head><body><div class=\"x_kana_menu\"><p>メニュー・ナビゲーション</p><ul><li><a href=\"https://example.org/jp/news\">ニュース一覧</a></li><li><a href=\"https://example.org/jp/sports\">スポーツ</a></li><li><a href=\"https://example.org/jp/tech\">テクノロジー</a></li><li><a href=\"https://example.org/jp/culture\">カルチャー</a></li><li><a href=\"https://example.org/jp/info\">おしらせ</a></li><li><a href=\"https://example.org/jp/pick\">おすすめ</a></li><li><a href=\"https://example.org/jp/profile\">プロフィール</a></li><li><a href=\"https://example.org/jp/login\">ログイン</a></li></ul></div><article><h1>決定論的構文解析器の設計と検証</h1><p>現代の高速文書抽出基盤では、固定長領域配列を用いた線形時間解析により、膨大な電子文書から本文領域を正確に特定する。外部依存や動的確保を排除することで、実行遅延と消費記憶量を厳密に制御できる。</p><p>さらに漢字主体の技術解説記事と仮名中心の案内欄を比較する際、文字体系ごとの情報密度差を定量的に補正することで、短い専門記事でも欠落なく安定した抽出結果を得られる。</p></article></body></html>"
+
+    let ja_plain: str = extract_plain_text(ja_html)
+    assert ja_plain.contains("固定長領域配列を用いた線形時間解析")
+    assert ja_plain.contains("文字体系ごとの情報密度差を定量的に補正")
+    assert !ja_plain.contains("ニュース一覧")
+    assert !ja_plain.contains("おすすめ")
+    assert !ja_plain.contains("プロフィール")
+    assert !ja_plain.contains("ログイン")
+
+    let ja_res: HtmlResult = extract_html(ja_html)
+    assert ja_res.markdown.contains("# 決定論的構文解析器の設計と検証")
+    assert ja_res.markdown.contains("固定長領域配列を用いた線形時間解析")
+    assert ja_res.markdown.contains("文字体系ごとの情報密度差を定量的に補正")
+    assert !ja_res.markdown.contains("ニュース一覧")
+    assert !ja_res.markdown.contains("おすすめ")
+    assert !ja_res.markdown.contains("プロフィール")
+    assert !ja_res.markdown.contains("ログイン")
+
+    let ko_html: str = "<html><head><title>한글 단문 사설 추출 검증</title></head><body><aside class=\"sidebar\"><ul><li><a href=\"https://example.org/ko/home\">홈</a></li><li><a href=\"https://example.org/ko/politics\">정치</a></li><li><a href=\"https://example.org/ko/economy\">경제</a></li><li><a href=\"https://example.org/ko/culture\">문화</a></li><li><a href=\"https://example.org/ko/login\">로그인</a></li><li><a href=\"https://example.org/ko/sub\">구독하기</a></li></ul></aside><article><p>결정론적 HTML 추출기는 제한된 메모리 공간에서 문서를 단일 패스로 분석한다。짧은 한글 사설 문단에서도 구두점과 문자 밀도를 정확히 반영하여 본문을 보존한다！</p><p>특히 전각 문장부호인 쉼표，마침표。그리고 느낌표！가 포함된 기사에서도 불필요한 메뉴를 제외하고 핵심 문장을 깔끔하게 추출한다。</p></article></body></html>"
+
+    let ko_plain: str = extract_plain_text(ko_html)
+    assert ko_plain.contains("결정론적 HTML 추출기는")
+    assert ko_plain.contains("본문을 보존한다！")
+    assert ko_plain.contains("핵심 문장을 깔끔하게 추출한다。")
+    assert !ko_plain.contains("구독하기")
+    assert !ko_plain.contains("로그인")
+    assert !ko_plain.contains("정치")
+
+    let ko_res: HtmlResult = extract_html(ko_html)
+    assert ko_res.markdown.contains("결정론적 HTML 추출기는")
+    assert ko_res.markdown.contains("본문을 보존한다！")
+    assert ko_res.markdown.contains("핵심 문장을 깔끔하게 추출한다。")
+    assert !ko_res.markdown.contains("구독하기")
+    assert !ko_res.markdown.contains("로그인")
+    assert !ko_res.markdown.contains("정치")
+}
+
+test "test_teff_preserves_media_slideshow_captions" {
+    let html: str = "<html><head><title>Northern Viaduct Restoration Photo Essay</title></head><body><div class=\"story-slides\"><figure><picture><source srcset=\"https://example.org/s1.webp\"><source srcset=\"https://example.org/s1.avif\"><img src=\"https://example.org/s1.jpg\" alt=\"Slide 1\"></picture><figcaption>Slide one documents the restored northern viaduct span at dawn, where masonry engineers completed structural load testing after twelve months of fieldwork.</figcaption></figure><figure><picture><source srcset=\"https://example.org/s2.webp\"><source srcset=\"https://example.org/s2.avif\"><img src=\"https://example.org/s2.jpg\" alt=\"Slide 2\"></picture><figcaption>Slide two examines the original granite arch keystones, which inspectors mapped with laser interferometry before grouting micro-fractures across the central pier.</figcaption></figure><figure><picture><source srcset=\"https://example.org/s3.webp\"><source srcset=\"https://example.org/s3.avif\"><img src=\"https://example.org/s3.jpg\" alt=\"Slide 3\"></picture><figcaption>Slide three captures the temporary timber scaffolding erected above the river gorge, allowing crews to replace weathered iron drainage channels without halting freight.</figcaption></figure><figure><picture><source srcset=\"https://example.org/s4.webp\"><source srcset=\"https://example.org/s4.avif\"><img src=\"https://example.org/s4.jpg\" alt=\"Slide 4\"></picture><figcaption>Slide four shows acoustic strain gauges mounted along the eastern parapet, transmitting continuous vibration telemetry back to the regional monitoring station.</figcaption></figure><figure><picture><source srcset=\"https://example.org/s5.webp\"><source srcset=\"https://example.org/s5.avif\"><img src=\"https://example.org/s5.jpg\" alt=\"Slide 5\"></picture><figcaption>Slide five highlights the newly paved pedestrian promenade bordering the tracks, built with permeable basalt pavers to manage heavy autumn storm runoff.</figcaption></figure><figure><picture><source srcset=\"https://example.org/s6.webp\"><source srcset=\"https://example.org/s6.avif\"><img src=\"https://example.org/s6.jpg\" alt=\"Slide 6\"></picture><figcaption>Slide six records the inaugural morning express crossing the completed bridge, marking the full reopening of the coastal corridor ahead of winter schedules.</figcaption></figure></div><div><p>Short promo text.</p><a href=\"https://example.org/p1\">One</a> <a href=\"https://example.org/p2\">Two</a> <a href=\"https://example.org/p3\">Three</a></div></body></html>"
+
+    let opts: ExtractOptions = ExtractOptions {
+        include_h1: true,
+        include_figures: true,
+        include_comments: false,
+        max_input_bytes: 0,
+        max_nodes: 0,
+    }
+    let res: HtmlResult = extract_html_with(html, opts)
+    assert res.markdown.contains("Slide one documents the restored northern viaduct span at dawn")
+    assert res.markdown.contains("Slide two examines the original granite arch keystones")
+    assert res.markdown.contains("Slide three captures the temporary timber scaffolding erected above the river gorge")
+    assert res.markdown.contains("Slide four shows acoustic strain gauges mounted along the eastern parapet")
+    assert res.markdown.contains("Slide five highlights the newly paved pedestrian promenade bordering the tracks")
+    assert res.markdown.contains("Slide six records the inaugural morning express crossing the completed bridge")
+    assert !res.markdown.contains("Short promo text.")
+}
+
+test "test_teff_citation_anchors_preserve_encyclopedia_article" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><head><title>Deterministic Automata in Document Parsing</title></head><body><article><h1>Deterministic Automata in Document Parsing</h1>")
+    buf.push_str("<p>Deterministic finite automata<sup class=\"reference\"><a href=\"#cite_note-1\">[1]</a></sup> form the theoretical backbone of linear-time lexical scanners<sup class=\"reference\"><a href=\"#cite_note-2\">[2]</a></sup> and HTML tokenizers.<sup class=\"reference\"><a href=\"#cite_note-3\">[3]</a></sup> Early compiler textbooks formalized state minimization<sup class=\"reference\"><a href=\"#cite_note-4\">[4]</a></sup> to guarantee bounded transition tables<sup class=\"reference\"><a href=\"#cite_note-5\">[5]</a></sup> across arbitrary input streams.<sup class=\"reference\"><a href=\"#cite_note-6\">[6]</a></sup></p>")
+    buf.push_str("<p>Modern browser specifications<sup class=\"reference\"><a href=\"#cite_note-7\">[7]</a></sup> extended classical state machines with explicit tree-construction insertion modes<sup class=\"reference\"><a href=\"#cite_note-8\">[8]</a></sup> and error-recovery rules.<sup class=\"reference\"><a href=\"#cite_note-9\">[9]</a></sup> These deterministic transitions<sup class=\"reference\"><a href=\"#cite_note-10\">[10]</a></sup> prevent quadratic backtracking<sup class=\"reference\"><a href=\"#cite_note-11\">[11]</a></sup> when confronting malformed or adversarially nested markup.<sup class=\"reference\"><a href=\"#cite_note-12\">[12]</a></sup></p>")
+    buf.push_str("<p>Contiguous flat arena allocators<sup class=\"reference\"><a href=\"#cite_note-13\">[13]</a></sup> store parsed element records sequentially in memory<sup class=\"reference\"><a href=\"#cite_note-14\">[14]</a></sup> using compact integer offsets.<sup class=\"reference\"><a href=\"#cite_note-15\">[15]</a></sup> By avoiding per-node heap indirection,<sup class=\"reference\"><a href=\"#cite_note-16\">[16]</a></sup> bottom-up scoring passes achieve high cache locality<sup class=\"reference\"><a href=\"#cite_note-17\">[17]</a></sup> and strictly predictable teardown latency.<sup class=\"reference\"><a href=\"#cite_note-18\">[18]</a></sup></p>")
+    buf.push_str("<p>Encyclopedic documents frequently embed dense inline footnote references<sup class=\"reference\"><a href=\"#cite_note-19\">[19]</a></sup> throughout every paragraph.<sup class=\"reference\"><a href=\"#cite_note-20\">[20]</a></sup> Calibrating effective tag counts for fragment citation anchors<sup class=\"reference\"><a href=\"#cite_note-21\">[21]</a></sup> keeps prose density intact,<sup class=\"reference\"><a href=\"#cite_note-22\">[22]</a></sup> ensuring reliable separation from external navigation sidebars<sup class=\"reference\"><a href=\"#cite_note-23\">[23]</a></sup> across large reference corpora.<sup class=\"reference\"><a href=\"#cite_note-24\">[24]</a></sup></p>")
+    buf.push_str("</article><div class=\"rail\"><h3>Portal Navigation</h3><ul>")
+    let i: u64 = 1
+    while i <= 12 {
+        buf.push_str("<li><a href=\"https://example.org/portal/topic-")
+        buf.push_u64(i)
+        buf.push_str("\">External Portal Topic ")
+        buf.push_u64(i)
+        buf.push_str("</a></li>")
+        i += 1
+    }
+    buf.push_str("</ul></div></body></html>")
+    let html: str = bytes_to_str_safe(buf)
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Deterministic finite automata")
+    assert plain.contains("explicit tree-construction insertion modes")
+    assert plain.contains("Contiguous flat arena allocators")
+    assert plain.contains("Calibrating effective tag counts for fragment citation anchors")
+    assert !plain.contains("Portal Navigation")
+    assert !plain.contains("External Portal Topic 1")
+    assert !plain.contains("External Portal Topic 12")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("# Deterministic Automata in Document Parsing")
+    assert res.markdown.contains("Deterministic finite automata")
+    assert res.markdown.contains("explicit tree-construction insertion modes")
+    assert res.markdown.contains("Contiguous flat arena allocators")
+    assert res.markdown.contains("Calibrating effective tag counts for fragment citation anchors")
+    assert !res.markdown.contains("Portal Navigation")
+    assert !res.markdown.contains("External Portal Topic 1")
+    assert !res.markdown.contains("External Portal Topic 12")
+}
+
+test "test_teff_obfuscated_span_ticker_vs_article" {
+    let html: str = "<html><head><title>Obfuscated Ticker vs Editorial Body</title></head><body><div class=\"x0\"><div class=\"x1\"><span>ALPHA 4120.5 +1.2%</span> <span>BETA 1890.3 -0.4%</span> <span>GAMMA 930.1 +0.8%</span> <span>DELTA 512.7 -1.1%</span> <span>EPSILON 2245 +0.3%</span> <span>ZETA 684.9 +2.0%</span> <span>ETA 1310.4 -0.6%</span> <span>THETA 775.2 +0.5%</span> <span>IOTA 3480.8 +1.5%</span> <span>KAPPA 419.6 -0.2%</span> <span>LAMBDA 1590 +0.9%</span> <span>MU 2780.3 -0.7%</span> <span>NU 845.1 +1.1%</span> <span>XI 610.4 -0.3%</span></div><div class=\"x2\"><p>Deterministic HTML cleaners separate genuine narrative paragraphs from dense status strips by measuring effective text density across sibling containers.</p><p>When front-end build pipelines minify every class attribute into short opaque tokens, structural metrics such as paragraph mass and tag ratios stay reliable.</p><p>Preserving inline container tag counts prevents noisy badge strips from diluting article selection while keeping repeated runs bit-exact on every platform.</p></div></div></body></html>"
+
+    let p1: str = extract_plain_text(html)
+    let p2: str = extract_plain_text(html)
+    assert p1 == p2
+    assert p1.contains("Deterministic HTML cleaners separate genuine narrative paragraphs")
+    assert p1.contains("minify every class attribute into short opaque tokens")
+    assert p1.contains("keeping repeated runs bit-exact on every platform")
+    assert !p1.contains("ALPHA 4120.5")
+    assert !p1.contains("EPSILON 2245")
+    assert !p1.contains("XI 610.4")
+
+    let r1: HtmlResult = extract_html(html)
+    let r2: HtmlResult = extract_html(html)
+    assert r1.title == r2.title
+    assert r1.markdown == r2.markdown
+    assert r1.clean_bytes == r2.clean_bytes
+    assert r1.raw_bytes == r2.raw_bytes
+    assert r1.headings.len() == r2.headings.len()
+    assert r1.links.len() == r2.links.len()
+    assert r1.tables.len() == r2.tables.len()
+    assert r1.markdown.contains("Deterministic HTML cleaners separate genuine narrative paragraphs")
+    assert r1.markdown.contains("minify every class attribute into short opaque tokens")
+    assert r1.markdown.contains("keeping repeated runs bit-exact on every platform")
+    assert !r1.markdown.contains("ALPHA 4120.5")
+    assert !r1.markdown.contains("EPSILON 2245")
+    assert !r1.markdown.contains("XI 610.4")
+}

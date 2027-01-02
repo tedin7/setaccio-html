@@ -2383,3 +2383,91 @@ test "test_wave31c_empty_formatting_shell_rollback_safety" {
     assert !res.markdown.contains("<i>")
     assert !res.markdown.contains("<div>")
 }
+
+test "test_wave32a_wapo_comment_widget_shell_stripped_with_include_comments" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><head><title>Coastal Bridge Sensor Calibration Review</title></head><body>")
+    buf.push_str("<article><h1>Coastal Bridge Sensor Calibration Review</h1>")
+    buf.push_str("<p>Structural engineers calibrated fiber-Bragg strain gauges along the main suspension cables to track thermal expansion cycles during spring tidal swings.</p>")
+    buf.push_str("<p>Continuous baseline recordings revealed subtle deck oscillation damping improvements following the replacement of worn elastomeric expansion bearings.</p>")
+    buf.push_str("<p>Public inspection briefs hosted at example.org document each sensor offset so regional maintenance teams can audit structural health trends independently.</p>")
+    buf.push_str("</article>")
+    buf.push_str("<div id=\"comments\">")
+    buf.push_str("<h3>Comments</h3>")
+    buf.push_str("<p>Loading...</p>")
+    buf.push_str("<span class=\"weigh-in\">Add your comment</span>")
+    buf.push_str("<div class=\"comment-header\"><span class=\"others-saying\">Read what others are saying</span><span class=\"about-badges\"><a href=\"/badges\">About Badges</a></span></div>")
+    buf.push_str("<div class=\"badge-explainer\"><p>Comments our editors find particularly useful or relevant are displayed in Top Comments, as are comments by users with these badges.</p></div>")
+    buf.push_str("</div></body></html>")
+    let html: str = bytes_to_str_safe(buf)
+
+    let plain_cmt: str = extract_plain_text_with(html, extract_options_with_comments())
+    assert plain_cmt.contains("Structural engineers calibrated fiber-Bragg strain gauges")
+    assert plain_cmt.contains("Continuous baseline recordings revealed subtle deck oscillation damping improvements")
+    assert plain_cmt.contains("Public inspection briefs hosted at example.org document each sensor offset")
+    assert !plain_cmt.contains("Loading...")
+    assert !plain_cmt.contains("Add your comment")
+    assert !plain_cmt.contains("Read what others are saying")
+    assert !plain_cmt.contains("About Badges")
+    assert !plain_cmt.contains("displayed in Top Comments")
+
+    let md_opts: ExtractOptions = ExtractOptions {
+        include_h1: true,
+        include_figures: true,
+        include_comments: true,
+        max_input_bytes: 0,
+        max_nodes: 0,
+    }
+    let res_cmt: HtmlResult = extract_html_with(html, md_opts)
+    assert res_cmt.markdown.contains("# Coastal Bridge Sensor Calibration Review")
+    assert res_cmt.markdown.contains("Structural engineers calibrated fiber-Bragg strain gauges")
+    assert res_cmt.markdown.contains("Continuous baseline recordings revealed subtle deck oscillation damping improvements")
+    assert res_cmt.markdown.contains("Public inspection briefs hosted at example.org document each sensor offset")
+    assert !res_cmt.markdown.contains("Loading...")
+    assert !res_cmt.markdown.contains("Add your comment")
+    assert !res_cmt.markdown.contains("Read what others are saying")
+    assert !res_cmt.markdown.contains("About Badges")
+    assert !res_cmt.markdown.contains("displayed in Top Comments")
+}
+
+test "test_wave32a_real_reader_comments_preserved_when_widget_chrome_stripped" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><head><title>Substation Latency Curve Measurement Study</title></head><body>")
+    buf.push_str("<article><h1>Substation Latency Curve Measurement Study</h1>")
+    buf.push_str("<p>Grid telemetry engineers profiled end-to-end packet latency across twenty-four regional substations under synthetic peak switching loads.</p>")
+    buf.push_str("<p>Deterministic ring-buffer queuing eliminated tail jitter above four milliseconds, keeping protective relay trip windows well inside regulatory margins.</p>")
+    buf.push_str("<p>Full latency percentile tables published on example.org allow operators to verify timing budgets before upgrading legacy field controllers.</p>")
+    buf.push_str("</article>")
+    buf.push_str("<div id=\"comments\">")
+    buf.push_str("<div class=\"comment-header\"><h3>Comments</h3><p>Loading...</p><span class=\"weigh-in\">Add your comment</span><p><a href=\"/signin\">Sign in to comment</a></p></div>")
+    buf.push_str("<div class=\"comment\"><time>May 10, 2026</time><div class=\"comment-body\"><p>Great reporting! I tried to sign in to comment while it was loading, and I still agree with the core finding.</p></div></div>")
+    buf.push_str("<div class=\"comment\"><time>May 10, 2026</time><div class=\"comment-body\"><p>Totally agree with point two about the latency curve.</p></div></div>")
+    buf.push_str("</div></body></html>")
+    let html: str = bytes_to_str_safe(buf)
+
+    let plain_cmt: str = extract_plain_text_with(html, extract_options_with_comments())
+    assert plain_cmt.contains("Grid telemetry engineers profiled end-to-end packet latency")
+    assert plain_cmt.contains("Deterministic ring-buffer queuing eliminated tail jitter")
+    assert plain_cmt.contains("Full latency percentile tables published on example.org")
+    assert !plain_cmt.contains("Add your comment")
+    assert !plain_cmt.contains("Loading...")
+    assert !plain_cmt.contains("Sign in to comment")
+    assert plain_cmt.contains("Great reporting! I tried to sign in to comment while it was loading, and I still agree with the core finding.")
+    assert plain_cmt.contains("Totally agree with point two about the latency curve.")
+
+    let md_opts: ExtractOptions = ExtractOptions {
+        include_h1: true,
+        include_figures: true,
+        include_comments: true,
+        max_input_bytes: 0,
+        max_nodes: 0,
+    }
+    let res_cmt: HtmlResult = extract_html_with(html, md_opts)
+    assert res_cmt.markdown.contains("# Substation Latency Curve Measurement Study")
+    assert res_cmt.markdown.contains("Grid telemetry engineers profiled end-to-end packet latency")
+    assert !res_cmt.markdown.contains("Add your comment")
+    assert !res_cmt.markdown.contains("Loading...")
+    assert !res_cmt.markdown.contains("Sign in to comment")
+    assert res_cmt.markdown.contains("Great reporting! I tried to sign in to comment while it was loading, and I still agree with the core finding.")
+    assert res_cmt.markdown.contains("Totally agree with point two about the latency curve.")
+}

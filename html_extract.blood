@@ -15,6 +15,21 @@ priv struct PlainState {
 }
 
 @derive(Copy)
+priv struct PlainWalkFrame {
+    next_ch: u64
+    post_kind: u8
+    prev_in_code: bool
+    before_len: u64
+}
+
+@derive(Copy)
+priv struct MdWalkFrame {
+    next_ch: u64
+    is_tr: bool
+    before_len: u64
+}
+
+@derive(Copy)
 priv struct HeaderScan {
     p_count: u64
     found: bool
@@ -187,7 +202,7 @@ priv fn is_trim_empty(s: str) -> bool {
         if b > ' ' && b < 127u8 {
             return false
         }
-        if b != ' ' && b != '\t' && b != '\n' && b != '\r' {
+        if b != 0u8 && b != ' ' && b != '\t' && b != '\n' && b != '\r' {
             return s.trim().is_empty()
         }
         i += 1
@@ -477,9 +492,10 @@ priv fn collect_plain_text(
     idx: u64,
     br_as_nl: bool,
     in_pre: bool,
+    depth: u64,
     mut out: std.bytes.Bytes,
 ) {
-    if !keep[idx] {
+    if depth > 512 || !keep[idx] {
         return
     }
     let nd: SpanNode = span_node(sdom, idx)
@@ -511,12 +527,15 @@ priv fn collect_plain_text(
     let next_in_pre: bool = in_pre || (span_node_is_elem(nd) && span_node_tag_id(nd) == TAG_PRE)
     let ch: u64 = span_first_child(nd)
     while ch != 0 {
-        collect_plain_text(raw, sdom, keep, ch, br_as_nl, next_in_pre, mut out)
+        collect_plain_text(raw, sdom, keep, ch, br_as_nl, next_in_pre, depth + 1, mut out)
         ch = span_node(sdom, ch).next_sibling.to_u64()
     }
 }
 
-priv fn collect_plain_text_unmasked(raw: str, sdom: SpanDom, idx: u64, mut out: std.bytes.Bytes) {
+priv fn collect_plain_text_unmasked(raw: str, sdom: SpanDom, idx: u64, depth: u64, mut out: std.bytes.Bytes) {
+    if depth > 512 {
+        return
+    }
     let nd: SpanNode = span_node(sdom, idx)
     if span_node_is_text(nd) {
         let txt: view str = span_text_view(raw, sdom, nd)
@@ -525,14 +544,14 @@ priv fn collect_plain_text_unmasked(raw: str, sdom: SpanDom, idx: u64, mut out: 
     }
     let ch: u64 = span_first_child(nd)
     while ch != 0 {
-        collect_plain_text_unmasked(raw, sdom, ch, mut out)
+        collect_plain_text_unmasked(raw, sdom, ch, depth + 1, mut out)
         ch = span_node(sdom, ch).next_sibling.to_u64()
     }
 }
 
 priv fn extract_node_text(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> str {
     let buf = std.bytes.Bytes.with_capacity(64)
-    collect_plain_text(raw, sdom, keep, idx, false, false, mut buf)
+    collect_plain_text(raw, sdom, keep, idx, false, false, 0, mut buf)
     if buf.is_empty() {
         return ""
     }
@@ -546,7 +565,7 @@ priv fn extract_node_text(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> st
 
 priv fn extract_node_text_unmasked(raw: str, sdom: SpanDom, idx: u64) -> str {
     let buf = std.bytes.Bytes.with_capacity(64)
-    collect_plain_text_unmasked(raw, sdom, idx, mut buf)
+    collect_plain_text_unmasked(raw, sdom, idx, 0, mut buf)
     if buf.is_empty() {
         return ""
     }
@@ -577,7 +596,7 @@ priv fn scan_pre_text_bounds(v: [u8]) -> (u64, u64, u64) {
 
 priv fn extract_raw_pre_text(raw: str, sdom: SpanDom, keep: [bool], idx: u64) -> str {
     let buf = std.bytes.Bytes.with_capacity(128)
-    collect_plain_text(raw, sdom, keep, idx, true, true, mut buf)
+    collect_plain_text(raw, sdom, keep, idx, true, true, 0, mut buf)
     let orig_len: u64 = buf.len()
     if orig_len == 0 {
         return ""
@@ -803,27 +822,17 @@ priv fn make_str_vec(n: u64) -> Vec<str> {
     v
 }
 
-priv fn parse_span_attr(raw: str, sdom: SpanDom, nd: SpanNode, aid: u8) -> u64 {
-    let val: view str = span_get_attr_view(raw, sdom, nd, aid)
-    if !val.is_empty() {
-        let trimmed: str = val.trim()
-        let v: u64 = std.num.parse_u64(trimmed) catch {
-            std.Malformed { .. } => 1
-            std.Overflow => 32
-        }
-        if v < 1 {
-            return 1
-        }
-        if v > 32 {
-            return 32
-        }
-        return v
+priv fn parse_span_attr(nd: SpanNode, aid: u8) -> u64 {
+    let v: u64 = if aid == ATTR_COLSPAN {
+        span_cell_raw_colspan(nd).to_u64()
+    } else {
+        span_cell_raw_rowspan(nd).to_u64()
     }
-    1
+    if v < 2 { 1 } else if v > 32 { 32 } else { v }
 }
 
-priv fn scan_cell_link_text(raw: str, sdom: SpanDom, keep: [bool], idx: u64, in_link: bool) -> (bool, bool) {
-    if !keep[idx] {
+priv fn scan_cell_link_text(raw: str, sdom: SpanDom, keep: [bool], idx: u64, in_link: bool, depth: u64) -> (bool, bool) {
+    if depth > 256 || !keep[idx] {
         return (false, false)
     }
     let nd: SpanNode = span_node(sdom, idx)
@@ -847,7 +856,7 @@ priv fn scan_cell_link_text(raw: str, sdom: SpanDom, keep: [bool], idx: u64, in_
     let has_non_link: bool = false
     let ch: u64 = span_first_child(nd)
     while ch != 0 {
-        let sub = scan_cell_link_text(raw, sdom, keep, ch, next_in_link)
+        let sub = scan_cell_link_text(raw, sdom, keep, ch, next_in_link, depth + 1)
         if sub.0 { has_link = true }
         if sub.1 { has_non_link = true }
         if has_link && has_non_link {
@@ -859,7 +868,7 @@ priv fn scan_cell_link_text(raw: str, sdom: SpanDom, keep: [bool], idx: u64, in_
 }
 
 priv fn is_pure_link_cell(raw: str, sdom: SpanDom, keep: [bool], cell_idx: u64) -> bool {
-    let res = scan_cell_link_text(raw, sdom, keep, cell_idx, false)
+    let res = scan_cell_link_text(raw, sdom, keep, cell_idx, false, 0)
     res.0 && !res.1
 }
 
@@ -1199,8 +1208,8 @@ priv fn extract_table_row(
                 grid.pure_link_cells += 1
             }
         }
-        let cs: u64 = parse_span_attr(raw, sdom, cnd, ATTR_COLSPAN)
-        let rs: u64 = parse_span_attr(raw, sdom, cnd, ATTR_ROWSPAN)
+        let cs: u64 = parse_span_attr(cnd, ATTR_COLSPAN)
+        let rs: u64 = parse_span_attr(cnd, ATTR_ROWSPAN)
 
         let cap_cols: u64 = grid.cap_cols
         while c < cap_cols && grid.flat_occ[r * cap_cols + c] {
@@ -2206,140 +2215,143 @@ priv fn emit_plain_text_node(
     st: PlainState,
     mut out: std.bytes.Bytes,
 ) -> PlainState {
-    if !keep[idx] {
-        return st
-    }
-    let nd: SpanNode = span_node(sdom, idx)
-    if span_node_is_text(nd) {
-        let txt: view str = span_text_view(raw, sdom, nd)
-        if txt.is_empty() {
-            return st
-        }
-        if txt.contains("<") {
-            if is_leaked_html_tag_text(txt) {
-                return st
-            }
-            let clean: str = strip_embedded_danger_tags(txt)
-            if clean.is_empty() {
-                return st
-            }
-            if !in_code {
-                return emit_plain_text_collapsed(clean, st, mut out)
-            }
-            return emit_plain_code_text(clean, st, mut out)
-        }
-        if !in_code {
-            return emit_plain_text_collapsed(txt, st, mut out)
-        }
-        return emit_plain_code_text(txt, st, mut out)
-    }
-    let tid: u8 = if span_node_is_elem(nd) { span_node_tag_id(nd) } else { TAG_OTHER }
-    let tf: u16 = span_node_tag_flags(nd)
-    if tid == TAG_FIGURE {
-        if skip_figure && !subtree_has_rich_figure_content(sdom, keep, idx) {
-            return st
-        }
-        let cur: PlainState = emit_plain_nl(st, mut out)
-        let ch: u64 = span_first_child(nd)
-        while ch != 0 {
-            cur = emit_plain_text_node(raw, sdom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
-            ch = span_node(sdom, ch).next_sibling.to_u64()
-        }
-        return emit_plain_nl(cur, mut out)
-    }
-    if tid == TAG_FIGCAPTION {
-        if skip_figure {
-            return st
-        }
-        let cur: PlainState = emit_plain_nl(st, mut out)
-        let ch: u64 = span_first_child(nd)
-        while ch != 0 {
-            cur = emit_plain_text_node(raw, sdom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
-            ch = span_node(sdom, ch).next_sibling.to_u64()
-        }
-        return emit_plain_nl(cur, mut out)
-    }
-    if tid == TAG_HEADER {
-        if skip_h1 && !header_has_prose_body(raw, sdom, keep, idx) {
-            return st
-        }
-    }
-    if tid == TAG_BR {
-        return emit_plain_nl(st, mut out)
-    }
-    if tid == TAG_H1 {
-        if skip_h1 {
-            return st
-        }
-        let cur: PlainState = emit_plain_nl(st, mut out)
-        let ch: u64 = span_first_child(nd)
-        while ch != 0 {
-            cur = emit_plain_text_node(raw, sdom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
-            ch = span_node(sdom, ch).next_sibling.to_u64()
-        }
-        return emit_plain_nl(cur, mut out)
-    }
-    if tid == TAG_PRE {
-        let code: str = extract_raw_pre_text(raw, sdom, keep, idx)
-        if !is_trim_empty(code) {
-            let s1: PlainState = emit_plain_nl(st, mut out)
-            let _ = emit_plain_nl(s1, mut out)
-            push_slice_nbsp_as_space(code, 0, code.len(), mut out)
-            let s3: PlainState = PlainState {
-                nl_run: 0,
-                pending_space: false,
-                started: true,
-                at_line_start: code.byte(code.len() - 1) == '\n',
-            }
-            return emit_plain_nl(s3, mut out)
-        }
-        return st
-    }
-    if tid == TAG_TR || tid == TAG_LI {
-        let before: u64 = out.len()
-        let cur: PlainState = st
-        let ch: u64 = span_first_child(nd)
-        while ch != 0 {
-            cur = emit_plain_text_node(raw, sdom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
-            ch = span_node(sdom, ch).next_sibling.to_u64()
-        }
-        if out.len() > before {
-            return emit_plain_nl(cur, mut out)
-        }
-        return cur
-    }
-    if tid == TAG_TD || tid == TAG_TH {
-        if tid == TAG_TD && is_block_layout_cell(raw, sdom, keep, idx) {
-            let cur: PlainState = emit_plain_nl(st, mut out)
-            let ch: u64 = span_first_child(nd)
-            while ch != 0 {
-                cur = emit_plain_text_node(raw, sdom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
-                ch = span_node(sdom, ch).next_sibling.to_u64()
-            }
-            return emit_plain_nl(cur, mut out)
-        }
-        let cell: str = extract_node_text(raw, sdom, keep, idx)
-        if !cell.is_empty() {
-            return emit_plain_text_collapsed(cell, st, mut out)
-        }
-        return st
-    }
-    if (tf & TF_PLAIN_BLOCK) != 0u16 {
-        let cur: PlainState = emit_plain_nl(st, mut out)
-        let ch: u64 = span_first_child(nd)
-        while ch != 0 {
-            cur = emit_plain_text_node(raw, sdom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
-            ch = span_node(sdom, ch).next_sibling.to_u64()
-        }
-        return emit_plain_nl(cur, mut out)
-    }
-
-    let next_in_code: bool = in_code || tid == TAG_CODE
+    let stack: Vec<PlainWalkFrame> = Vec.with_capacity(32)
     let cur: PlainState = st
-    let ch: u64 = span_first_child(nd)
-    while ch != 0 {
-        cur = emit_plain_text_node(raw, sdom, keep, ch, skip_h1, skip_figure, next_in_code, cur, mut out)
-        ch = span_node(sdom, ch).next_sibling.to_u64()
+    let cur_in_code: bool = in_code
+    let cur_idx: u64 = idx
+    let has_cur: bool = true
+
+    while has_cur {
+        if keep[cur_idx] {
+            let nd: SpanNode = span_node(sdom, cur_idx)
+            if span_node_is_text(nd) {
+                let txt: view str = span_text_view(raw, sdom, nd)
+                if !txt.is_empty() {
+                    if txt.contains("<") {
+                        if !is_leaked_html_tag_text(txt) {
+                            let clean: str = strip_embedded_danger_tags(txt)
+                            if !clean.is_empty() {
+                                if !cur_in_code {
+                                    cur = emit_plain_text_collapsed(clean, cur, mut out)
+                                } else {
+                                    cur = emit_plain_code_text(clean, cur, mut out)
+                                }
+                            }
+                        }
+                    } else if !cur_in_code {
+                        cur = emit_plain_text_collapsed(txt, cur, mut out)
+                    } else {
+                        cur = emit_plain_code_text(txt, cur, mut out)
+                    }
+                }
+            } else {
+                let tid: u8 = if span_node_is_elem(nd) { span_node_tag_id(nd) } else { TAG_OTHER }
+                let tf: u16 = span_node_tag_flags(nd)
+                let descend: bool = false
+                let post_kind: u8 = 0u8
+                let next_in_code: bool = cur_in_code
+                let before_len: u64 = 0
+
+                if tid == TAG_FIGURE {
+                    if !skip_figure || subtree_has_rich_figure_content(sdom, keep, cur_idx) {
+                        cur = emit_plain_nl(cur, mut out)
+                        descend = true
+                        post_kind = 1u8
+                    }
+                } else if tid == TAG_FIGCAPTION {
+                    if !skip_figure {
+                        cur = emit_plain_nl(cur, mut out)
+                        descend = true
+                        post_kind = 1u8
+                    }
+                } else if tid == TAG_BR {
+                    cur = emit_plain_nl(cur, mut out)
+                } else if tid == TAG_H1 {
+                    if !skip_h1 {
+                        cur = emit_plain_nl(cur, mut out)
+                        descend = true
+                        post_kind = 1u8
+                    }
+                } else if tid == TAG_PRE {
+                    let code: str = extract_raw_pre_text(raw, sdom, keep, cur_idx)
+                    if !is_trim_empty(code) {
+                        let s1: PlainState = emit_plain_nl(cur, mut out)
+                        let _ = emit_plain_nl(s1, mut out)
+                        push_slice_nbsp_as_space(code, 0, code.len(), mut out)
+                        let s3: PlainState = PlainState {
+                            nl_run: 0,
+                            pending_space: false,
+                            started: true,
+                            at_line_start: code.byte(code.len() - 1) == '\n',
+                        }
+                        cur = emit_plain_nl(s3, mut out)
+                    }
+                } else if tid == TAG_TR || tid == TAG_LI {
+                    before_len = out.len()
+                    descend = true
+                    post_kind = 2u8
+                } else if tid == TAG_TD || tid == TAG_TH {
+                    if tid == TAG_TD && is_block_layout_cell(raw, sdom, keep, cur_idx) {
+                        cur = emit_plain_nl(cur, mut out)
+                        descend = true
+                        post_kind = 1u8
+                    } else {
+                        let cell: str = extract_node_text(raw, sdom, keep, cur_idx)
+                        if !cell.is_empty() {
+                            cur = emit_plain_text_collapsed(cell, cur, mut out)
+                        }
+                    }
+                } else if !(tid == TAG_HEADER && skip_h1 && !header_has_prose_body(raw, sdom, keep, cur_idx)) {
+                    if (tf & TF_PLAIN_BLOCK) != 0u16 {
+                        cur = emit_plain_nl(cur, mut out)
+                        descend = true
+                        post_kind = 1u8
+                    } else {
+                        next_in_code = cur_in_code || tid == TAG_CODE
+                        descend = true
+                        post_kind = 0u8
+                    }
+                }
+
+                if descend {
+                    let first_ch: u64 = span_first_child(nd)
+                    if first_ch != 0 {
+                        let next_sib: u64 = span_node(sdom, first_ch).next_sibling.to_u64()
+                        stack.push(PlainWalkFrame {
+                            next_ch: next_sib,
+                            post_kind: post_kind,
+                            prev_in_code: cur_in_code,
+                            before_len: before_len,
+                        })
+                        cur_in_code = next_in_code
+                        cur_idx = first_ch
+                        continue
+                    }
+                    if post_kind == 1u8 {
+                        cur = emit_plain_nl(cur, mut out)
+                    }
+                }
+            }
+        }
+
+        has_cur = false
+        while stack.len() > 0 {
+            let top_i: u64 = stack.len() - 1
+            let nxt: u64 = stack[top_i].next_ch
+            if nxt != 0 {
+                stack[top_i].next_ch = span_node(sdom, nxt).next_sibling.to_u64()
+                cur_idx = nxt
+                has_cur = true
+                break
+            }
+            let frame: PlainWalkFrame = stack.pop() catch { NotFound => break }
+            cur_in_code = frame.prev_in_code
+            if frame.post_kind == 1u8 {
+                cur = emit_plain_nl(cur, mut out)
+            } else if frame.post_kind == 2u8 && out.len() > frame.before_len {
+                cur = emit_plain_nl(cur, mut out)
+            }
+        }
     }
     cur
 }
@@ -2390,135 +2402,143 @@ priv fn emit_markdown_node(
     mut links: Vec<HtmlLink>,
     mut tables: Vec<HtmlTable>,
 ) {
-    if !keep[idx] {
-        return
-    }
-    let nd: SpanNode = span_node(sdom, idx)
-    if span_node_is_text(nd) {
-        let txt: view str = span_text_view(raw, sdom, nd)
-        if !in_pre {
-            if txt.contains("<") {
-                if is_leaked_html_tag_text(txt) {
-                    return
-                }
-                let clean: str = strip_embedded_danger_tags(txt)
-                let t: str = collapse_ws(clean)
-                if !t.is_empty() {
-                    out.push_str(t)
-                    out.push_str(" ")
-                }
-                return
-            }
-        }
-        let t: str = collapse_ws(txt)
-        if !t.is_empty() {
-            out.push_str(t)
-            out.push_str(" ")
-        }
-        return
-    }
-    let tid: u8 = if span_node_is_elem(nd) { span_node_tag_id(nd) } else { TAG_OTHER }
-    if !include_h1 && tid == TAG_H1 {
-        return
-    }
-    if !include_figures && tid == TAG_FIGCAPTION {
-        return
-    }
-    if tid == TAG_H1 || tid == TAG_H2 || tid == TAG_H3 || tid == TAG_H4 {
-        let txt: str = extract_node_text(raw, sdom, keep, idx)
-        if !txt.is_empty() {
-            out.push_str("\n\n")
-            if tid == TAG_H1 { out.push_str("# ") }
-            else if tid == TAG_H2 { out.push_str("## ") }
-            else if tid == TAG_H3 { out.push_str("### ") }
-            else { out.push_str("#### ") }
-            out.push_str(txt)
-            out.push_str("\n\n")
-            headings.push(move txt)
-        }
-        return
-    }
-    if tid == TAG_P {
-        let txt: str = extract_node_text(raw, sdom, keep, idx)
-        if !txt.is_empty() {
-            out.push_str("\n\n")
-            out.push_str(txt)
-            out.push_str("\n\n")
-        }
-        return
-    }
-    if tid == TAG_BLOCKQUOTE {
-        let txt: str = extract_node_text(raw, sdom, keep, idx)
-        if !txt.is_empty() {
-            out.push_str("\n\n> ")
-            out.push_str(txt)
-            out.push_str("\n\n")
-        }
-        return
-    }
-    if tid == TAG_PRE {
-        let code: str = extract_raw_pre_text(raw, sdom, keep, idx)
-        if !is_trim_empty(code) {
-            let lang: str = detect_pre_code_lang(raw, sdom, keep, idx)
-            let fence: str = make_code_fence(code)
-            out.push_str("\n\n")
-            out.push_str(fence)
-            if !lang.is_empty() {
-                out.push_str(lang)
-            }
-            out.push_str("\n")
-            out.push_str(code)
-            out.push_str("\n")
-            out.push_str(fence)
-            out.push_str("\n\n")
-        }
-        return
-    }
-    if tid == TAG_LI {
-        let txt: str = extract_node_text(raw, sdom, keep, idx)
-        if !txt.is_empty() {
-            out.push_str("\n- ")
-            out.push_str(txt)
-        }
-        return
-    }
-    if tid == TAG_TABLE {
-        if extract_table(raw, sdom, keep, idx) is .Some(tbl) {
-            emit_markdown_table(tbl, mut out)
-            tables.push(move tbl)
-            return
-        }
-    }
-    if tid == TAG_TR {
-        let before_len: u64 = out.len()
-        let ch: u64 = span_first_child(nd)
-        while ch != 0 {
-            emit_markdown_node(raw, sdom, keep, ch, in_pre, include_h1, include_figures, mut out, mut headings, mut links, mut tables)
-            ch = span_node(sdom, ch).next_sibling.to_u64()
-        }
-        if out.len() > before_len {
-            out.push_byte('\n')
-        }
-        return
-    }
-    if tid == TAG_A {
-        let txt: str = extract_node_text(raw, sdom, keep, idx)
-        if !txt.is_empty() {
-            out.push_str(txt)
-            out.push_str(" ")
-            let href: view str = span_get_attr_view(raw, sdom, nd, ATTR_HREF)
-            if !href.is_empty() {
-                links.push(HtmlLink { text: move txt, href: href.to_owned() })
-            }
-        }
-        return
-    }
+    let stack: Vec<MdWalkFrame> = Vec.with_capacity(32)
+    let cur_idx: u64 = idx
+    let has_cur: bool = true
 
-    let next_in_pre: bool = in_pre || tid == TAG_PRE
-    let ch: u64 = span_first_child(nd)
-    while ch != 0 {
-        emit_markdown_node(raw, sdom, keep, ch, next_in_pre, include_h1, include_figures, mut out, mut headings, mut links, mut tables)
-        ch = span_node(sdom, ch).next_sibling.to_u64()
+    while has_cur {
+        if keep[cur_idx] {
+            let nd: SpanNode = span_node(sdom, cur_idx)
+            if span_node_is_text(nd) {
+                let txt: view str = span_text_view(raw, sdom, nd)
+                if !in_pre && txt.contains("<") {
+                    if !is_leaked_html_tag_text(txt) {
+                        let clean: str = strip_embedded_danger_tags(txt)
+                        let t: str = collapse_ws(clean)
+                        if !t.is_empty() {
+                            out.push_str(t)
+                            out.push_str(" ")
+                        }
+                    }
+                } else {
+                    let t: str = collapse_ws(txt)
+                    if !t.is_empty() {
+                        out.push_str(t)
+                        out.push_str(" ")
+                    }
+                }
+            } else {
+                let tid: u8 = if span_node_is_elem(nd) { span_node_tag_id(nd) } else { TAG_OTHER }
+                let descend: bool = false
+                let is_tr: bool = false
+                let before_len: u64 = 0
+
+                if (include_h1 || tid != TAG_H1) && (include_figures || tid != TAG_FIGCAPTION) {
+                    if tid == TAG_H1 || tid == TAG_H2 || tid == TAG_H3 || tid == TAG_H4 {
+                        let txt: str = extract_node_text(raw, sdom, keep, cur_idx)
+                        if !txt.is_empty() {
+                            out.push_str("\n\n")
+                            if tid == TAG_H1 { out.push_str("# ") }
+                            else if tid == TAG_H2 { out.push_str("## ") }
+                            else if tid == TAG_H3 { out.push_str("### ") }
+                            else { out.push_str("#### ") }
+                            out.push_str(txt)
+                            out.push_str("\n\n")
+                            headings.push(move txt)
+                        }
+                    } else if tid == TAG_P {
+                        let txt: str = extract_node_text(raw, sdom, keep, cur_idx)
+                        if !txt.is_empty() {
+                            out.push_str("\n\n")
+                            out.push_str(txt)
+                            out.push_str("\n\n")
+                        }
+                    } else if tid == TAG_BLOCKQUOTE {
+                        let txt: str = extract_node_text(raw, sdom, keep, cur_idx)
+                        if !txt.is_empty() {
+                            out.push_str("\n\n> ")
+                            out.push_str(txt)
+                            out.push_str("\n\n")
+                        }
+                    } else if tid == TAG_PRE {
+                        let code: str = extract_raw_pre_text(raw, sdom, keep, cur_idx)
+                        if !is_trim_empty(code) {
+                            let lang: str = detect_pre_code_lang(raw, sdom, keep, cur_idx)
+                            let fence: str = make_code_fence(code)
+                            out.push_str("\n\n")
+                            out.push_str(fence)
+                            if !lang.is_empty() {
+                                out.push_str(lang)
+                            }
+                            out.push_str("\n")
+                            out.push_str(code)
+                            out.push_str("\n")
+                            out.push_str(fence)
+                            out.push_str("\n\n")
+                        }
+                    } else if tid == TAG_LI {
+                        let txt: str = extract_node_text(raw, sdom, keep, cur_idx)
+                        if !txt.is_empty() {
+                            out.push_str("\n- ")
+                            out.push_str(txt)
+                        }
+                    } else if tid == TAG_TABLE {
+                        if extract_table(raw, sdom, keep, cur_idx) is .Some(tbl) {
+                            emit_markdown_table(tbl, mut out)
+                            tables.push(move tbl)
+                        } else {
+                            descend = true
+                        }
+                    } else if tid == TAG_TR {
+                        is_tr = true
+                        before_len = out.len()
+                        descend = true
+                    } else if tid == TAG_A {
+                        let txt: str = extract_node_text(raw, sdom, keep, cur_idx)
+                        if !txt.is_empty() {
+                            out.push_str(txt)
+                            out.push_str(" ")
+                            let href: view str = span_get_attr_view(raw, sdom, nd, ATTR_HREF)
+                            if !href.is_empty() {
+                                links.push(HtmlLink { text: move txt, href: href.to_owned() })
+                            }
+                        }
+                    } else {
+                        descend = true
+                    }
+                }
+
+                if descend {
+                    let first_ch: u64 = span_first_child(nd)
+                    if first_ch != 0 {
+                        let next_sib: u64 = span_node(sdom, first_ch).next_sibling.to_u64()
+                        stack.push(MdWalkFrame {
+                            next_ch: next_sib,
+                            is_tr: is_tr,
+                            before_len: before_len,
+                        })
+                        cur_idx = first_ch
+                        continue
+                    }
+                }
+            }
+        }
+
+        has_cur = false
+        while stack.len() > 0 {
+            let top_i: u64 = stack.len() - 1
+            let nxt: u64 = stack[top_i].next_ch
+            if nxt != 0 {
+                stack[top_i].next_ch = span_node(sdom, nxt).next_sibling.to_u64()
+                cur_idx = nxt
+                has_cur = true
+                break
+            }
+            let frame: MdWalkFrame = stack.pop() catch { NotFound => break }
+            if frame.is_tr && out.len() > frame.before_len {
+                out.push_byte('\n')
+            }
+        }
     }
 }
 

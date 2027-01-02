@@ -1786,7 +1786,7 @@ priv fn count_non_ws_and_punct(s: str) -> (u64, u64) {
     while i < n {
         let b: u8 = bs[i]
         if b < 0x80u8 {
-            if b > ' ' {
+            if b > ' ' && b < 0x7Fu8 {
                 sneu8 += 8
                 if b <= '?' {
                     if b == ',' {
@@ -1808,8 +1808,6 @@ priv fn count_non_ws_and_punct(s: str) -> (u64, u64) {
                         punct += 1
                     }
                 }
-            } else if b != ' ' && b != '\t' && b != '\n' && b != '\r' && b != 12u8 {
-                sneu8 += 8
             }
             i += 1
         } else {
@@ -4609,7 +4607,10 @@ priv fn elem_stat_inline_slow(sdom: SpanDom, v: u32, idx: u64) -> NodeStats {
     let tc: u32 = v & SLOT_INLINE_TC_MASK
     let punc: u32 = (v >> SLOT_INLINE_PUNC_SHIFT) & SLOT_INLINE_PUNC_MASK
     let tcode: u32 = (v >> SLOT_INLINE_TEFF_SHIFT) & 3u32
-    let teff10: u32 = if tcode == 2u32 {
+    let tid: u8 = span_node_tag_id(span_node(sdom, idx))
+    let teff10: u32 = if tid == TAG_TR {
+        (tcode + 1u32) * 10u32
+    } else if tcode == 2u32 {
         10u32
     } else if tcode == 0u32 {
         1u32
@@ -4618,7 +4619,6 @@ priv fn elem_stat_inline_slow(sdom: SpanDom, v: u32, idx: u64) -> NodeStats {
     } else {
         20u32
     }
-    let tid: u8 = span_node_tag_id(span_node(sdom, idx))
     let lc: u32 = 0u32
     let lcnt: u16 = 0u16
     let pc: u16 = 0u16
@@ -9078,16 +9078,72 @@ priv fn run_pass1_mark_and_prune(
                         }
                     }
                 } else if span_node_is_elem(nd) {
-                    let is_tbl_struct: bool = tid1 == TAG_TABLE || tid1 == TAG_TR
+                    let is_non_tr_tbl_struct: bool = tid1 == TAG_TABLE
                         || tid1 == TAG_TBODY || tid1 == TAG_THEAD || tid1 == TAG_TFOOT
+                    let is_tr: bool = tid1 == TAG_TR
                     if (f1 & F_IS_BTN) != 0u16 {
-                        if !is_tbl_struct {
+                        if !is_non_tr_tbl_struct && !is_tr {
                             slot[i1] = SLOT_BTN
                         } else {
                             slot[i1] = next_elem_slot
                             next_elem_slot += 1u32
                         }
-                    } else if !is_tbl_struct {
+                    } else if is_tr {
+                        let tr_can_inline: bool = true
+                        let raw_sum: u64 = 0
+                        let td_count: u64 = 0
+                        let ch1: u64 = span_first_child(nd)
+                        while ch1 != 0 && ch1 < n {
+                            let cnd1: SpanNode = span_node(sdom, ch1)
+                            if ch1 > i1 {
+                                if span_node_is_text(cnd1) {
+                                    raw_sum += (cnd1.attr_or_tmeta & SPAN_TEXT_LEN_MASK).to_u64()
+                                    if raw_sum > SLOT_INLINE_MAX_RAW_BYTES {
+                                        tr_can_inline = false
+                                        break
+                                    }
+                                } else if span_node_is_elem(cnd1)
+                                    && (span_node_tag_id(cnd1) == TAG_TD || span_node_tag_id(cnd1) == TAG_TH)
+                                    && cnd1.attr_len == 0u8
+                                {
+                                    td_count += 1
+                                    if td_count > 3 {
+                                        tr_can_inline = false
+                                        break
+                                    }
+                                    let gch1: u64 = span_first_child(cnd1)
+                                    while gch1 != 0 && gch1 < n {
+                                        let gnd1: SpanNode = span_node(sdom, gch1)
+                                        if gch1 > ch1 {
+                                            if !span_node_is_text(gnd1) {
+                                                tr_can_inline = false
+                                                break
+                                            }
+                                            raw_sum += (gnd1.attr_or_tmeta & SPAN_TEXT_LEN_MASK).to_u64()
+                                            if raw_sum > SLOT_INLINE_MAX_RAW_BYTES {
+                                                tr_can_inline = false
+                                                break
+                                            }
+                                        }
+                                        gch1 = gnd1.next_sibling.to_u64()
+                                    }
+                                    if !tr_can_inline {
+                                        break
+                                    }
+                                } else {
+                                    tr_can_inline = false
+                                    break
+                                }
+                            }
+                            ch1 = cnd1.next_sibling.to_u64()
+                        }
+                        if tr_can_inline && raw_sum <= SLOT_INLINE_MAX_RAW_BYTES && (td_count <= 1 || raw_sum < 180) {
+                            slot[i1] = SLOT_INLINE_BIT
+                        } else {
+                            slot[i1] = next_elem_slot
+                            next_elem_slot += 1u32
+                        }
+                    } else if !is_non_tr_tbl_struct {
                         let inline_leaf: bool = true
                         let raw_sum: u64 = 0
                         let ch1: u64 = span_first_child(nd)
@@ -9292,7 +9348,8 @@ priv fn prune_layout_table_row(
 ) -> (NodeStats, bool) {
     let n: u64 = span_node_count(sdom)
     let tr_nd: SpanNode = span_node(sdom, tr_idx)
-    let tr_sl: u64 = slot[tr_idx].to_u64()
+    let tr_sl_raw: u32 = slot[tr_idx]
+    let tr_sl: u64 = if (tr_sl_raw & SLOT_INLINE_BIT) != 0u32 { 0 } else { tr_sl_raw.to_u64() }
     let row_pruned: NodeStats = empty_node_stats()
     let did_prune: bool = false
 
@@ -9384,7 +9441,7 @@ priv fn prune_layout_table_row(
 
     // Step B: Chrome <tr> header/footer banner pruning
     if tbl_dom_td_nl >= 300u32 {
-        let tr_st: NodeStats = elem_stats[tr_sl]
+        let tr_st: NodeStats = elem_stat(sdom, slot, elem_stats, tr_idx)
         let tr_f: u16 = flags[tr_idx]
         let tr_tc: u32 = tr_st.total_chars
         let tr_lc: u32 = tr_st.link_chars
@@ -9811,7 +9868,17 @@ priv fn run_pass2_bottom_up(
         let sl2_raw: u32 = slot[i2]
         let sl2: u64 = if (sl2_raw & SLOT_INLINE_BIT) != 0u32 { 0 } else { sl2_raw.to_u64() }
         if (sl2_raw & SLOT_INLINE_BIT) != 0u32 {
-            let tcode: u32 = if teff10 == 10u32 {
+            let tcode: u32 = if tid == TAG_TR {
+                if teff10 >= 40u32 {
+                    3u32
+                } else if teff10 >= 30u32 {
+                    2u32
+                } else if teff10 >= 20u32 {
+                    1u32
+                } else {
+                    0u32
+                }
+            } else if teff10 == 10u32 {
                 2u32
             } else if teff10 == 1u32 {
                 0u32

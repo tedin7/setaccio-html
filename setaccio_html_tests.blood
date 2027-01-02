@@ -2771,3 +2771,292 @@ test "test_wave32d_camelcase_articletext_short_descent_and_portal_fallback_prese
     assert res3.markdown.contains("Engineering Digest Item 15: Deterministic Arena Allocation and Zero-Copy Parsing")
     assert res3.clean_bytes > 800
 }
+
+test "test_wave32c_nul_byte_hijack_blocked_and_stripped" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><head><title>Safe")
+    buf.push_byte(0u8)
+    buf.push_str("Title</title></head><body><div>")
+    let n: u64 = 0
+    while n < 600 {
+        buf.push_byte(0u8)
+        n += 1
+    }
+    buf.push_str("</div><article><p>Real short article prose explaining deterministic parsing and memory safety across untrusted HTML inputs.</p><p>Second real sentence with valid ASCII punctuation. Hello")
+    buf.push_byte(0u8)
+    buf.push_str("World stays intact.</p></article></body></html>")
+    let html: str = bytes_to_str_safe(buf)
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Real short article prose explaining deterministic parsing and memory safety across untrusted HTML inputs.")
+    assert plain.contains("Second real sentence with valid ASCII punctuation.")
+    assert plain.contains("HelloWorld")
+    let pi: u64 = 0
+    while pi < plain.len() {
+        assert plain.byte(pi) != 0u8
+        pi += 1
+    }
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("Real short article prose explaining deterministic parsing and memory safety across untrusted HTML inputs.")
+    assert res.markdown.contains("Second real sentence with valid ASCII punctuation.")
+    assert res.markdown.contains("HelloWorld")
+    assert res.title.contains("Safe")
+    assert res.title.contains("Title")
+    let mi: u64 = 0
+    while mi < res.markdown.len() {
+        assert res.markdown.byte(mi) != 0u8
+        mi += 1
+    }
+    let ti: u64 = 0
+    while ti < res.title.len() {
+        assert res.title.byte(ti) != 0u8
+        ti += 1
+    }
+}
+
+test "test_wave32c_nul_byte_inside_attr_cannot_bypass_sidebar_pruning" {
+    let promo1: str = "Exclusive subscriber sidebar promo bundle offering seasonal merch discounts, weekly sponsor shoutouts, newsletter signup bonuses, curated partner offers, and limited-time regional coupon packs delivered straight to your inbox every single Friday morning. Sign up right now to unlock bonus member perks, promotional giveaways, featured advertiser spotlights, and recurring discount alerts across every category in our store catalog today."
+    let promo2: str = "Sponsored sidebar spotlight featuring community event promos, partner affiliate roundups, holiday gift guides, curated shopping deals, and trending widget highlights updated continuously across the network. Subscribe to our promotional digest for instant coupon codes, featured vendor announcements, loyalty reward multipliers, and exclusive seasonal marketing offers curated for returning site visitors throughout the year."
+
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><head><title>Verification Notes</title></head><body>")
+    buf.push_str("<div class=\"sidebar")
+    buf.push_byte(0u8)
+    buf.push_str("\"><p>")
+    buf.push_str(promo1)
+    buf.push_str("</p></div>")
+    buf.push_str("<div class=\"side")
+    buf.push_byte(0u8)
+    buf.push_str("bar\"><p>")
+    buf.push_str(promo2)
+    buf.push_str("</p></div>")
+    buf.push_str("<article><p>Genuine main article paragraph about deterministic verification and zero unsafe code.</p><p>Second substantive paragraph confirming full extraction.</p></article>")
+    buf.push_str("</body></html>")
+    let html: str = bytes_to_str_safe(buf)
+
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Genuine main article paragraph about deterministic verification and zero unsafe code.")
+    assert plain.contains("Second substantive paragraph confirming full extraction.")
+    assert !plain.contains("Exclusive subscriber sidebar promo bundle")
+    assert !plain.contains("Sponsored sidebar spotlight")
+    assert !plain.contains("loyalty reward multipliers")
+
+    let res: HtmlResult = extract_html(html)
+    assert res.markdown.contains("Genuine main article paragraph about deterministic verification and zero unsafe code.")
+    assert res.markdown.contains("Second substantive paragraph confirming full extraction.")
+    assert !res.markdown.contains("Exclusive subscriber sidebar promo bundle")
+    assert !res.markdown.contains("Sponsored sidebar spotlight")
+    assert !res.markdown.contains("loyalty reward multipliers")
+}
+
+test "test_wave32c_deep_520_nesting_blockquote_list_table_stack_safe" {
+    let bq_buf = std.bytes.Bytes.new()
+    bq_buf.push_str("<html><body><article>")
+    let i: u64 = 0
+    while i < 520 {
+        bq_buf.push_str("<blockquote>")
+        i += 1
+    }
+    bq_buf.push_str("<p>Deep blockquote prose surviving 520 nesting levels cleanly.</p>")
+    bq_buf.push_str("</article></body></html>")
+    let bq_html: str = bytes_to_str_safe(bq_buf)
+    assert bq_html.len() >= 4096 && bq_html.len() <= 8192
+    let bq_plain: str = extract_plain_text(bq_html)
+    assert bq_plain.contains("Deep blockquote prose surviving 520 nesting levels cleanly.")
+    let bq_res: HtmlResult = extract_html(bq_html)
+    assert bq_res.markdown.contains("Deep blockquote prose surviving 520 nesting levels cleanly.")
+
+    let list_buf = std.bytes.Bytes.new()
+    list_buf.push_str("<html><body><article>")
+    let j: u64 = 0
+    while j < 260 {
+        list_buf.push_str("<ul><li>")
+        j += 1
+    }
+    list_buf.push_str("<p>Deep list prose surviving 520 element levels cleanly.</p>")
+    let jc: u64 = 0
+    while jc < 260 {
+        list_buf.push_str("</li></ul>")
+        jc += 1
+    }
+    list_buf.push_str("</article></body></html>")
+    let list_html: str = bytes_to_str_safe(list_buf)
+    assert list_html.len() >= 4096 && list_html.len() <= 8192
+    let list_plain: str = extract_plain_text(list_html)
+    assert list_plain.contains("Deep list prose surviving 520 element levels cleanly.")
+    let list_res: HtmlResult = extract_html(list_html)
+    assert list_res.markdown.contains("Deep list prose surviving 520 element levels cleanly.")
+
+    let tbl_buf = std.bytes.Bytes.new()
+    tbl_buf.push_str("<html><body><article>")
+    let k: u64 = 0
+    while k < 170 {
+        tbl_buf.push_str("<table><tr><td>")
+        k += 1
+    }
+    tbl_buf.push_str("<p>Deep table prose surviving 510 element levels cleanly.</p>")
+    let kc: u64 = 0
+    while kc < 170 {
+        tbl_buf.push_str("</td></tr></table>")
+        kc += 1
+    }
+    tbl_buf.push_str("</article></body></html>")
+    let tbl_html: str = bytes_to_str_safe(tbl_buf)
+    assert tbl_html.len() >= 4096 && tbl_html.len() <= 8192
+    let tbl_plain: str = extract_plain_text(tbl_html)
+    assert tbl_plain.contains("Deep table prose surviving 510 element levels cleanly.")
+    let tbl_res: HtmlResult = extract_html(tbl_html)
+    assert tbl_res.markdown.contains("Deep table prose surviving 510 element levels cleanly.")
+}
+
+test "test_wave32c_packed_colspan_rowspan_preservation_and_contiguity" {
+    let dom_html: str = "<table><tr><th class=\"hdr\" colspan=\"999999\" rowspan=\"500\" colspan=\"2\">H</th><td colspan=\"3\" rowspan=\"2\">A</td><td colspan=\"0\" rowspan=\"1\">B</td></tr></table>"
+    let dom: HtmlDom = parse_html_dom(dom_html)
+    let saw_th: bool = false
+    let saw_td_a: bool = false
+    let saw_td_b: bool = false
+    let td_ordinal: u64 = 0
+    let i: u64 = 0
+    while i < dom.nodes.len() {
+        let nd: HtmlNode = dom.nodes[i]
+        if nd.kind == .Element {
+            if nd.text == "th" {
+                saw_th = true
+                assert nd.attr_len == 3u16
+                let st: u64 = nd.attr_start.to_u64()
+                let en: u64 = st + nd.attr_len.to_u64()
+                assert en <= dom.attrs_pool.len()
+                let seen_class: u64 = 0
+                let seen_colspan: u64 = 0
+                let seen_rowspan: u64 = 0
+                let ai: u64 = st
+                while ai < en {
+                    if dom.attrs_pool[ai].name == "class" {
+                        assert dom.attrs_pool[ai].value == "hdr"
+                        seen_class += 1
+                    } else if dom.attrs_pool[ai].name == "colspan" {
+                        assert dom.attrs_pool[ai].value == "64"
+                        seen_colspan += 1
+                    } else if dom.attrs_pool[ai].name == "rowspan" {
+                        assert dom.attrs_pool[ai].value == "64"
+                        seen_rowspan += 1
+                    } else {
+                        assert false
+                    }
+                    ai += 1
+                }
+                assert seen_class == 1
+                assert seen_colspan == 1
+                assert seen_rowspan == 1
+                if html_get_attr(dom, i, "class") is .Some(cls) {
+                    assert cls == "hdr"
+                } else {
+                    assert false
+                }
+                if html_get_attr(dom, i, "colspan") is .Some(cs) {
+                    assert cs == "64"
+                } else {
+                    assert false
+                }
+                if html_get_attr(dom, i, "rowspan") is .Some(rs) {
+                    assert rs == "64"
+                } else {
+                    assert false
+                }
+            } else if nd.text == "td" {
+                if td_ordinal == 0 {
+                    saw_td_a = true
+                    assert nd.attr_len == 2u16
+                    if html_get_attr(dom, i, "colspan") is .Some(cs) {
+                        assert cs == "3"
+                    } else {
+                        assert false
+                    }
+                    if html_get_attr(dom, i, "rowspan") is .Some(rs) {
+                        assert rs == "2"
+                    } else {
+                        assert false
+                    }
+                } else if td_ordinal == 1 {
+                    saw_td_b = true
+                    assert nd.attr_len == 0u16
+                    assert !html_has_attr(dom, i, "colspan")
+                    assert !html_has_attr(dom, i, "rowspan")
+                }
+                td_ordinal += 1
+            }
+        }
+        i += 1
+    }
+    assert saw_th
+    assert saw_td_a
+    assert saw_td_b
+    assert td_ordinal == 2
+
+    let md_html: str = "<html><body><main><p>Packed span attribute verification table with header and body rows.</p><table><tr><th class=\"hdr\" colspan=\"999999\" rowspan=\"500\" colspan=\"2\">H</th><td colspan=\"3\" rowspan=\"2\">A</td><td colspan=\"0\" rowspan=\"1\">B</td></tr><tr><td>C</td><td>D</td></tr></table></main></body></html>"
+    let res: HtmlResult = extract_html(md_html)
+    assert res.tables.len() == 1
+    assert res.markdown.contains("| H | A | B |")
+    assert res.markdown.contains("| --- |")
+    assert res.markdown.contains("C")
+    assert res.markdown.contains("D")
+}
+
+test "test_wave32c_simple_tr_inline_stats_and_layout_table_parity" {
+    let data_buf = std.bytes.Bytes.new()
+    data_buf.push_str("<html><head><title>Telemetry Benchmark Table</title></head><body><main><h1>Telemetry Benchmark Table</h1><p>Deterministic telemetry benchmark table across two hundred consecutive hardware measurement rows.</p><table><thead><tr><th colspan=\"2\">Entry</th><th>Metric</th></tr></thead><tbody>")
+    let r: u64 = 1
+    while r <= 200 {
+        data_buf.push_str("<tr><td colspan=\"2\">Row ")
+        data_buf.push_u64(r)
+        data_buf.push_str(" value</td><td>Metric ")
+        data_buf.push_u64(r)
+        data_buf.push_str("</td></tr>")
+        r += 1
+    }
+    data_buf.push_str("</tbody></table></main></body></html>")
+    let data_html: str = bytes_to_str_safe(data_buf)
+
+    let data_plain: str = extract_plain_text(data_html)
+    assert data_plain.contains("Row 1 value")
+    assert data_plain.contains("Metric 1")
+    assert data_plain.contains("Row 100 value")
+    assert data_plain.contains("Metric 100")
+    assert data_plain.contains("Row 200 value")
+    assert data_plain.contains("Metric 200")
+
+    let data_res: HtmlResult = extract_html(data_html)
+    assert data_res.tables.len() == 1
+    assert data_res.tables[0].rows.len() == 200
+    assert data_res.markdown.contains("Row 1 value")
+    assert data_res.markdown.contains("Metric 1")
+    assert data_res.markdown.contains("Row 200 value")
+    assert data_res.markdown.contains("Metric 200")
+
+    let layout_buf = std.bytes.Bytes.new()
+    layout_buf.push_str("<html><head><title>Layout Table Dispatch</title></head><body><table>")
+    layout_buf.push_str("<tr><td>Nav</td></tr>")
+    layout_buf.push_str("<tr>")
+    layout_buf.push_str("<td><a href=\"/home\">NavHome</a> <a href=\"/docs\">NavDocs</a> <a href=\"/archive\">NavArchive</a> <a href=\"/login\">NavLogin</a></td>")
+    layout_buf.push_str("<td><p>Deterministic arena compaction reduces per-row memory overhead across legacy layout tables while preserving every substantive paragraph verbatim. Engineers audited two-column documentation portals and confirmed that inline row statistics stay bit-exact without heap allocations or out-of-bounds slot indexing.</p><p>Secondary verification across archived engineering handbooks confirmed that thin link-heavy navigation columns are pruned cleanly while primary article prose remains completely intact in both plain-text and Markdown output modes.</p></td>")
+    layout_buf.push_str("</tr>")
+    layout_buf.push_str("</table></body></html>")
+    let layout_html: str = bytes_to_str_safe(layout_buf)
+
+    let layout_plain: str = extract_plain_text(layout_html)
+    assert layout_plain.contains("Deterministic arena compaction reduces per-row memory overhead across legacy layout tables")
+    assert layout_plain.contains("primary article prose remains completely intact in both plain-text and Markdown output modes.")
+    assert !layout_plain.contains("NavHome")
+    assert !layout_plain.contains("NavDocs")
+    assert !layout_plain.contains("NavArchive")
+    assert !layout_plain.contains("NavLogin")
+
+    let layout_res: HtmlResult = extract_html(layout_html)
+    assert layout_res.markdown.contains("Deterministic arena compaction reduces per-row memory overhead across legacy layout tables")
+    assert layout_res.markdown.contains("primary article prose remains completely intact in both plain-text and Markdown output modes.")
+    assert !layout_res.markdown.contains("NavHome")
+    assert !layout_res.markdown.contains("NavDocs")
+    assert !layout_res.markdown.contains("NavArchive")
+    assert !layout_res.markdown.contains("NavLogin")
+}

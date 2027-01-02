@@ -481,6 +481,16 @@ priv fn span_first_child(nd: SpanNode) -> u64 {
     if span_node_is_text(nd) { 0 } else { nd.first_or_tstart.to_u64() }
 }
 
+@inline
+priv fn span_cell_raw_colspan(nd: SpanNode) -> u8 {
+    (nd.other_tag_slot & 0xFFu16).to_u8()
+}
+
+@inline
+priv fn span_cell_raw_rowspan(nd: SpanNode) -> u8 {
+    ((nd.other_tag_slot >> 8u16) & 0xFFu16).to_u8()
+}
+
 priv fn span_attr_id(a: SpanAttr) -> u8 {
     ((a.meta >> SPAN_ATTR_ID_SHIFT) & 0x7Fu32).to_u8()
 }
@@ -1078,8 +1088,8 @@ priv fn slice_has_hide_style(bs: [u8], st: u64, en: u64) -> bool {
     false
 }
 
-/// Returns `(valid, val_start, is_clamped_64, len)` for `colspan`/`rowspan` attributes.
-priv fn parse_span_clamped_range(bs: [u8], st: u64, en: u64) -> (bool, u32, bool, u32) {
+/// Returns clamped `2u8..=64u8` for valid `colspan`/`rowspan` > 1, or `0u8` if invalid or <= 1.
+priv fn parse_span_clamped_u8(bs: [u8], st: u64, en: u64) -> u8 {
     let p: u64 = st
     while p < en && is_ws_byte(bs[p]) {
         p += 1
@@ -1097,24 +1107,23 @@ priv fn parse_span_clamped_range(bs: [u8], st: u64, en: u64) -> (bool, u32, bool
             break
         }
     }
-    let d_en: u64 = p
-    if d_en == d_st {
-        return (false, 0u32, false, 0u32)
+    if p == d_st {
+        return 0u8
     }
     while p < en && is_ws_byte(bs[p]) {
         p += 1
     }
     if p != en || v <= 1 {
-        return (false, 0u32, false, 0u32)
+        return 0u8
     }
     if v >= 64 {
-        return (true, 0u32, true, 2u32)
+        return 64u8
     }
-    (true, d_st.to_u32(), false, (d_en - d_st).to_u32())
+    v.to_u8()
 }
 
 priv fn is_ws_byte(b: u8) -> bool {
-    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 12u8
+    b <= ' ' && (b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 12u8 || b == 0u8)
 }
 
 priv fn is_tag_start_at(bs: [u8], pos: u64, n: u64) -> bool {
@@ -1381,6 +1390,97 @@ priv fn decode_html_entities_into(html: str, bs: [u8], st: u64, en: u64, first_a
     }
 }
 
+priv fn push_bytes_strip_nul(bs: [u8], st: u64, en: u64, mut out: std.bytes.Bytes) {
+    let p: u64 = st
+    while p < en {
+        let z: u64 = std.bytes.find_byte(bs, p, en, 0u8)
+        if z > p {
+            out.push_bytes(bs[p..z])
+        }
+        if z >= en {
+            break
+        }
+        p = z + 1
+    }
+}
+
+priv fn decode_html_entities_strip_nul_into(html: str, bs: [u8], st: u64, en: u64, first_amp: u64, mut out: std.bytes.Bytes) {
+    if first_amp > st {
+        push_bytes_strip_nul(bs, st, first_amp, mut out)
+    }
+    let i: u64 = first_amp
+    while i < en {
+        let semi: u64 = i + 1
+        let limit: u64 = if i + 12 < en { i + 12 } else { en }
+        while semi < limit && bs[semi] != ';' && bs[semi] != '&' && !is_ws_byte(bs[semi]) {
+            semi += 1
+        }
+        let handled: bool = false
+        if semi < en && bs[semi] == ';' && semi > i + 1 {
+            let ent: view str = html[i + 1..semi]
+            if bs[i + 1] == '#' {
+                if ent == "#39" {
+                    out.push_byte('\'')
+                    handled = true
+                } else if ent.starts_with("#x") || ent.starts_with("#X") {
+                    let hex_s: view str = ent[2..ent.len()]
+                    if parse_hex_u64(hex_s) is .Some(cp) {
+                        push_utf8_codepoint(mut out, cp)
+                        handled = true
+                    }
+                } else {
+                    let dec_s: view str = ent[1..ent.len()]
+                    let cp_opt: Option<u64> = try {
+                        .Some(std.num.parse_u64(dec_s)?)
+                    } catch {
+                        std.Malformed { .. } => .None
+                        std.Overflow => .None
+                    }
+                    if cp_opt is .Some(cp) {
+                        push_utf8_codepoint(mut out, cp)
+                        handled = true
+                    }
+                }
+            } else if ent == "shy" || ent == "zwnj" || ent == "zwj" {
+                handled = true
+            } else if decode_named_entity_cp(ent) is .Some(cp) {
+                push_utf8_codepoint(mut out, cp)
+                handled = true
+            }
+            if handled {
+                i = semi + 1
+            }
+        }
+        if !handled {
+            out.push_byte('&')
+            i += 1
+        }
+        if i < en {
+            let next_amp: u64 = std.bytes.find_byte(bs, i, en, '&')
+            if next_amp > i {
+                push_bytes_strip_nul(bs, i, next_amp, mut out)
+                i = next_amp
+            }
+        }
+    }
+}
+
+priv fn make_ascii_fallback_str(len: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(len)
+    let k: u64 = 0
+    while k < len {
+        out.push_byte(' ')
+        k += 1
+    }
+    std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => " " }
+}
+
+priv fn u8_decimal_str(v: u8) -> str {
+    let out = std.bytes.Bytes.with_capacity(3)
+    out.push_u64(v.to_u64())
+    std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => "1" }
+}
+
 priv fn decode_html_entities_from(html: str, bs: [u8], st: u64, en: u64, first_amp: u64) -> str {
     let out = std.bytes.Bytes.with_capacity(en - st)
     decode_html_entities_into(html, bs, st, en, first_amp, mut out)
@@ -1629,9 +1729,7 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
     let attr_len: u64 = 0
     let other_tags: Vec<SpanSlice> = []
     let decoded_buf = std.bytes.Bytes.with_capacity(n / 128 + 64)
-    // Pre-seed "64" at offset 0..2 for zero-alloc clamped colspan/rowspan values.
-    decoded_buf.push_byte('6')
-    decoded_buf.push_byte('4')
+    let next_nul: u64 = if n > 0 { std.bytes.find_byte(bs, 0, n, 0u8) } else { 0 }
 
     push_span_node_slab(mut node_slabs, mut node_len, SpanNode {
         parent: 0u32,
@@ -1780,6 +1878,8 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                     && (tid == TAG_DIV || tid == TAG_SPAN || tid == TAG_SECTION || (tflags & TF_ELIDED_FMT) != 0u16)
                 let skip_dead_attrs: bool = at_max_depth_elide || is_dead_attr_tag(tid, tflags)
                 let is_cell_tag: bool = tid == TAG_TD || tid == TAG_TH
+                let cell_cs: u8 = 0u8
+                let cell_rs: u8 = 0u8
                 let a_start: u32 = attr_len.to_u32()
                 let a_count: u8 = 0u8
                 let self_closing: bool = false
@@ -1870,8 +1970,118 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                         if want_attr {
                             if v_en - v_st > max_attr_value_bytes {
                                 val_too_large = true
-                            } else if is_style_attr {
-                                if slice_has_hide_style(bs, v_st, v_en) {
+                            } else {
+                                let attr_has_nul: bool = false
+                                if v_en > v_st {
+                                    if next_nul < v_st {
+                                        next_nul = std.bytes.find_byte(bs, v_st, n, 0u8)
+                                    }
+                                    attr_has_nul = next_nul < v_en
+                                }
+                                if attr_has_nul {
+                                    let tmp_nul = std.bytes.Bytes.with_capacity(v_en - v_st)
+                                    if val_first_amp < v_en {
+                                        decode_html_entities_strip_nul_into(html, bs, v_st, v_en, val_first_amp, mut tmp_nul)
+                                    } else {
+                                        push_bytes_strip_nul(bs, v_st, v_en, mut tmp_nul)
+                                    }
+                                    let tb: [u8] = tmp_nul.view_of()
+                                    let tlen: u64 = tb.len()
+                                    if is_style_attr {
+                                        if !slice_has_hide_style(tb, 0, tlen) {
+                                            skip_attr = true
+                                        }
+                                    } else if is_span_attr {
+                                        let sp_v: u8 = parse_span_clamped_u8(tb, 0, tlen)
+                                        if aid == ATTR_COLSPAN {
+                                            if cell_cs == 0u8 && sp_v >= 2u8 { cell_cs = sp_v }
+                                        } else {
+                                            if cell_rs == 0u8 && sp_v >= 2u8 { cell_rs = sp_v }
+                                        }
+                                        skip_attr = true
+                                    } else if is_bool_true_attr {
+                                        if !slice_eq_strip_ws_ci(tb, 0, tlen, "true") {
+                                            skip_attr = true
+                                        }
+                                    } else if is_role_attr {
+                                        if !slice_is_kept_role(tb, 0, tlen) {
+                                            skip_attr = true
+                                        }
+                                    } else if tlen == 0 && !is_presence_attr {
+                                        skip_attr = true
+                                    }
+                                    if !skip_attr && tlen > 0 {
+                                        let d_st: u64 = decoded_buf.len()
+                                        decoded_buf.push_bytes(tb)
+                                        aval_start = d_st.to_u32()
+                                        aval_meta = aval_meta | SPAN_DECODED_BIT | (tlen.to_u32() & SPAN_ATTR_LEN_MASK)
+                                    }
+                                } else if is_style_attr {
+                                    if slice_has_hide_style(bs, v_st, v_en) {
+                                        if val_first_amp >= v_en {
+                                            aval_start = v_st.to_u32()
+                                            aval_meta = aval_meta | ((v_en - v_st).to_u32() & SPAN_ATTR_LEN_MASK)
+                                        } else {
+                                            let d_st: u64 = decoded_buf.len()
+                                            decode_html_entities_into(html, bs, v_st, v_en, val_first_amp, mut decoded_buf)
+                                            let d_len: u64 = decoded_buf.len() - d_st
+                                            aval_start = d_st.to_u32()
+                                            aval_meta = aval_meta | SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_ATTR_LEN_MASK)
+                                        }
+                                    } else {
+                                        skip_attr = true
+                                    }
+                                } else if is_span_attr {
+                                    let sp_v: u8 = parse_span_clamped_u8(bs, v_st, v_en)
+                                    if aid == ATTR_COLSPAN {
+                                        if cell_cs == 0u8 && sp_v >= 2u8 { cell_cs = sp_v }
+                                    } else {
+                                        if cell_rs == 0u8 && sp_v >= 2u8 { cell_rs = sp_v }
+                                    }
+                                    skip_attr = true
+                                } else if is_bool_true_attr {
+                                    if v_en <= v_st {
+                                        skip_attr = true
+                                    } else if val_first_amp >= v_en {
+                                        if slice_eq_strip_ws_ci(bs, v_st, v_en, "true") {
+                                            aval_start = v_st.to_u32()
+                                            aval_meta = aval_meta | ((v_en - v_st).to_u32() & SPAN_ATTR_LEN_MASK)
+                                        } else {
+                                            skip_attr = true
+                                        }
+                                    } else {
+                                        let d_st: u64 = decoded_buf.len()
+                                        decode_html_entities_into(html, bs, v_st, v_en, val_first_amp, mut decoded_buf)
+                                        let d_len: u64 = decoded_buf.len() - d_st
+                                        if slice_eq_strip_ws_ci(decoded_buf.view_of(), d_st, d_st + d_len, "true") {
+                                            aval_start = d_st.to_u32()
+                                            aval_meta = aval_meta | SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_ATTR_LEN_MASK)
+                                        } else {
+                                            skip_attr = true
+                                        }
+                                    }
+                                } else if is_role_attr {
+                                    if v_en <= v_st {
+                                        skip_attr = true
+                                    } else if val_first_amp >= v_en {
+                                        if slice_is_kept_role(bs, v_st, v_en) {
+                                            aval_start = v_st.to_u32()
+                                            aval_meta = aval_meta | ((v_en - v_st).to_u32() & SPAN_ATTR_LEN_MASK)
+                                        } else {
+                                            skip_attr = true
+                                        }
+                                    } else {
+                                        let d_st: u64 = decoded_buf.len()
+                                        decode_html_entities_into(html, bs, v_st, v_en, val_first_amp, mut decoded_buf)
+                                        let d_len: u64 = decoded_buf.len() - d_st
+                                        if slice_is_kept_role(decoded_buf.view_of(), d_st, d_st + d_len) {
+                                            aval_start = d_st.to_u32()
+                                            aval_meta = aval_meta | SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_ATTR_LEN_MASK)
+                                        } else {
+                                            skip_attr = true
+                                        }
+                                    }
+                                } else if v_en > v_st {
                                     if val_first_amp >= v_en {
                                         aval_start = v_st.to_u32()
                                         aval_meta = aval_meta | ((v_en - v_st).to_u32() & SPAN_ATTR_LEN_MASK)
@@ -1879,83 +2089,16 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                                         let d_st: u64 = decoded_buf.len()
                                         decode_html_entities_into(html, bs, v_st, v_en, val_first_amp, mut decoded_buf)
                                         let d_len: u64 = decoded_buf.len() - d_st
-                                        aval_start = d_st.to_u32()
-                                        aval_meta = aval_meta | SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_ATTR_LEN_MASK)
+                                        if d_len == 0 && !is_presence_attr {
+                                            skip_attr = true
+                                        } else {
+                                            aval_start = d_st.to_u32()
+                                            aval_meta = aval_meta | SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_ATTR_LEN_MASK)
+                                        }
                                     }
-                                } else {
+                                } else if !is_presence_attr {
                                     skip_attr = true
                                 }
-                            } else if is_span_attr {
-                                let sp_r = parse_span_clamped_range(bs, v_st, v_en)
-                                if !sp_r.0 {
-                                    skip_attr = true
-                                } else if sp_r.2 {
-                                    // Points to pre-seeded "64" at decoded_buf[0..2]
-                                    aval_start = 0u32
-                                    aval_meta = aval_meta | SPAN_DECODED_BIT | 2u32
-                                } else {
-                                    aval_start = sp_r.1
-                                    aval_meta = aval_meta | (sp_r.3 & SPAN_ATTR_LEN_MASK)
-                                }
-                            } else if is_bool_true_attr {
-                                if v_en <= v_st {
-                                    skip_attr = true
-                                } else if val_first_amp >= v_en {
-                                    if slice_eq_strip_ws_ci(bs, v_st, v_en, "true") {
-                                        aval_start = v_st.to_u32()
-                                        aval_meta = aval_meta | ((v_en - v_st).to_u32() & SPAN_ATTR_LEN_MASK)
-                                    } else {
-                                        skip_attr = true
-                                    }
-                                } else {
-                                    let d_st: u64 = decoded_buf.len()
-                                    decode_html_entities_into(html, bs, v_st, v_en, val_first_amp, mut decoded_buf)
-                                    let d_len: u64 = decoded_buf.len() - d_st
-                                    if slice_eq_strip_ws_ci(decoded_buf.view_of(), d_st, d_st + d_len, "true") {
-                                        aval_start = d_st.to_u32()
-                                        aval_meta = aval_meta | SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_ATTR_LEN_MASK)
-                                    } else {
-                                        skip_attr = true
-                                    }
-                                }
-                            } else if is_role_attr {
-                                if v_en <= v_st {
-                                    skip_attr = true
-                                } else if val_first_amp >= v_en {
-                                    if slice_is_kept_role(bs, v_st, v_en) {
-                                        aval_start = v_st.to_u32()
-                                        aval_meta = aval_meta | ((v_en - v_st).to_u32() & SPAN_ATTR_LEN_MASK)
-                                    } else {
-                                        skip_attr = true
-                                    }
-                                } else {
-                                    let d_st: u64 = decoded_buf.len()
-                                    decode_html_entities_into(html, bs, v_st, v_en, val_first_amp, mut decoded_buf)
-                                    let d_len: u64 = decoded_buf.len() - d_st
-                                    if slice_is_kept_role(decoded_buf.view_of(), d_st, d_st + d_len) {
-                                        aval_start = d_st.to_u32()
-                                        aval_meta = aval_meta | SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_ATTR_LEN_MASK)
-                                    } else {
-                                        skip_attr = true
-                                    }
-                                }
-                            } else if v_en > v_st {
-                                if val_first_amp >= v_en {
-                                    aval_start = v_st.to_u32()
-                                    aval_meta = aval_meta | ((v_en - v_st).to_u32() & SPAN_ATTR_LEN_MASK)
-                                } else {
-                                    let d_st: u64 = decoded_buf.len()
-                                    decode_html_entities_into(html, bs, v_st, v_en, val_first_amp, mut decoded_buf)
-                                    let d_len: u64 = decoded_buf.len() - d_st
-                                    if d_len == 0 && !is_presence_attr {
-                                        skip_attr = true
-                                    } else {
-                                        aval_start = d_st.to_u32()
-                                        aval_meta = aval_meta | SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_ATTR_LEN_MASK)
-                                    }
-                                }
-                            } else if !is_presence_attr {
-                                skip_attr = true
                             }
                         }
                     } else if !is_presence_attr {
@@ -1993,7 +2136,9 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                 let is_textarea_tag: bool = tid == TAG_TEXTAREA
                 let is_svg_tag: bool = tid == TAG_SVG
                 let is_void: bool = (tflags & TF_VOID) != 0u16
-                let o_slot: u16 = if tid == TAG_OTHER && other_tags.len() < 65535 {
+                let o_slot: u16 = if is_cell_tag {
+                    cell_cs.to_u16() | (cell_rs.to_u16() << 8u16)
+                } else if tid == TAG_OTHER && other_tags.len() < 65535 {
                     let sl: SpanSlice = append_other_tag_span(bs, t_st, t_en, mut decoded_buf)
                     other_tags.push(sl)
                     other_tags.len().to_u16()
@@ -2019,29 +2164,64 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
                             trunc_reason = .MaxNodes
                             break
                         }
+                        if next_nul < i {
+                            next_nul = std.bytes.find_byte(bs, i, n, 0u8)
+                        }
+                        let raw_has_nul: bool = next_nul < close_pos
                         let rt_start: u32 = i.to_u32()
                         let rt_meta: u32 = (close_pos - i).to_u32() & SPAN_TEXT_LEN_MASK
+                        let emit_raw_txt: bool = true
                         if is_title_tag {
                             let fam: u64 = std.bytes.find_byte(bs, i, close_pos, '&')
                             if fam < close_pos {
                                 let d_st: u64 = decoded_buf.len()
-                                decode_html_entities_into(html, bs, i, close_pos, fam, mut decoded_buf)
+                                if raw_has_nul {
+                                    decode_html_entities_strip_nul_into(html, bs, i, close_pos, fam, mut decoded_buf)
+                                } else {
+                                    decode_html_entities_into(html, bs, i, close_pos, fam, mut decoded_buf)
+                                }
                                 let d_len: u64 = decoded_buf.len() - d_st
+                                if raw_has_nul && d_len == 0 {
+                                    emit_raw_txt = false
+                                } else {
+                                    rt_start = d_st.to_u32()
+                                    rt_meta = SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_TEXT_LEN_MASK)
+                                }
+                            } else if raw_has_nul {
+                                let d_st: u64 = decoded_buf.len()
+                                push_bytes_strip_nul(bs, i, close_pos, mut decoded_buf)
+                                let d_len: u64 = decoded_buf.len() - d_st
+                                if d_len == 0 {
+                                    emit_raw_txt = false
+                                } else {
+                                    rt_start = d_st.to_u32()
+                                    rt_meta = SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_TEXT_LEN_MASK)
+                                }
+                            }
+                        } else if raw_has_nul {
+                            let d_st: u64 = decoded_buf.len()
+                            push_bytes_strip_nul(bs, i, close_pos, mut decoded_buf)
+                            let d_len: u64 = decoded_buf.len() - d_st
+                            if d_len == 0 {
+                                emit_raw_txt = false
+                            } else {
                                 rt_start = d_st.to_u32()
                                 rt_meta = SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_TEXT_LEN_MASK)
                             }
                         }
-                        let t_idx_u32: u32 = node_len.to_u32()
-                        push_span_node_slab(mut node_slabs, mut node_len, SpanNode {
-                            parent: new_idx_u32,
-                            first_or_tstart: rt_start,
-                            next_sibling: 0u32,
-                            attr_or_tmeta: rt_meta,
-                            other_tag_slot: 0u16,
-                            attr_len: 0u8,
-                            kind_tag: SPAN_KIND_TEXT,
-                        })
-                        set_span_node_first_child(mut node_slabs, new_idx, t_idx_u32)
+                        if emit_raw_txt {
+                            let t_idx_u32: u32 = node_len.to_u32()
+                            push_span_node_slab(mut node_slabs, mut node_len, SpanNode {
+                                parent: new_idx_u32,
+                                first_or_tstart: rt_start,
+                                next_sibling: 0u32,
+                                attr_or_tmeta: rt_meta,
+                                other_tag_slot: 0u16,
+                                attr_len: 0u8,
+                                kind_tag: SPAN_KIND_TEXT,
+                            })
+                            set_span_node_first_child(mut node_slabs, new_idx, t_idx_u32)
+                        }
                     }
                     if close_pos < n {
                         let gt2: u64 = std.bytes.find_byte(bs, close_pos, n, '>')
@@ -2096,10 +2276,30 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
             }
             let t_start: u32 = txt_st.to_u32()
             let t_meta: u32 = (i - txt_st).to_u32() & SPAN_TEXT_LEN_MASK
+            if next_nul < txt_st {
+                next_nul = std.bytes.find_byte(bs, txt_st, n, 0u8)
+            }
+            let txt_has_nul: bool = next_nul < i
             if txt_first_amp < i {
                 let d_st: u64 = decoded_buf.len()
-                decode_html_entities_into(html, bs, txt_st, i, txt_first_amp, mut decoded_buf)
+                if txt_has_nul {
+                    decode_html_entities_strip_nul_into(html, bs, txt_st, i, txt_first_amp, mut decoded_buf)
+                } else {
+                    decode_html_entities_into(html, bs, txt_st, i, txt_first_amp, mut decoded_buf)
+                }
                 let d_len: u64 = decoded_buf.len() - d_st
+                if txt_has_nul && d_len == 0 {
+                    continue
+                }
+                t_start = d_st.to_u32()
+                t_meta = SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_TEXT_LEN_MASK)
+            } else if txt_has_nul {
+                let d_st: u64 = decoded_buf.len()
+                push_bytes_strip_nul(bs, txt_st, i, mut decoded_buf)
+                let d_len: u64 = decoded_buf.len() - d_st
+                if d_len == 0 {
+                    continue
+                }
                 t_start = d_st.to_u32()
                 t_meta = SPAN_DECODED_BIT | (d_len.to_u32() & SPAN_TEXT_LEN_MASK)
             }
@@ -2118,8 +2318,9 @@ priv fn parse_span_dom_limits(html: str, max_input_bytes: u64, max_nodes: u64) -
         }
     }
 
+    let dec_len: u64 = decoded_buf.len()
     let decoded_str: str = std.bytes.Bytes.into_str(move decoded_buf) catch {
-        std.Malformed { .. } => "64"
+        std.Malformed { .. } => make_ascii_fallback_str(dec_len)
     }
     SpanDom {
         node_slabs: move node_slabs,
@@ -2143,14 +2344,6 @@ priv fn html_dom_from_span_dom(raw_html: str, sdom: SpanDom) -> HtmlDom {
     let na: u64 = span_attr_count(sdom)
     let out_nodes: Vec<HtmlNode> = Vec.with_capacity(nn)
     let out_attrs: Vec<HtmlAttr> = Vec.with_capacity(na)
-    let ai: u64 = 0
-    while ai < na {
-        let a: SpanAttr = span_attr(sdom, ai)
-        let aname: str = attr_name_from_id(span_attr_id(a))
-        let aval: str = span_attr_val_view(raw_html, sdom, a).to_owned()
-        out_attrs.push(HtmlAttr { name: move aname, value: move aval })
-        ai += 1
-    }
     let ni: u64 = 0
     while ni < nn {
         let nd: SpanNode = span_node(sdom, ni)
@@ -2162,6 +2355,7 @@ priv fn html_dom_from_span_dom(raw_html: str, sdom: SpanDom) -> HtmlDom {
         }
         let is_txt: bool = span_node_is_text(nd)
         let is_elem: bool = span_node_is_elem(nd)
+        let tid: u8 = span_node_tag_id(nd)
         let txt: str = if is_txt {
             span_text_view(raw_html, sdom, nd).to_owned()
         } else if is_elem {
@@ -2177,17 +2371,44 @@ priv fn html_dom_from_span_dom(raw_html: str, sdom: SpanDom) -> HtmlDom {
             .Document
         }
         let fc: u32 = if is_txt { 0u32 } else { nd.first_or_tstart }
-        let ast: u32 = if is_elem { nd.attr_or_tmeta } else { 0u32 }
+        let ast: u32 = 0u32
+        let alen: u16 = 0u16
+        if is_elem {
+            ast = out_attrs.len().to_u32()
+            let s_st: u64 = nd.attr_or_tmeta.to_u64()
+            let s_en: u64 = s_st + nd.attr_len.to_u64()
+            let ai: u64 = s_st
+            while ai < s_en && ai < na {
+                let a: SpanAttr = span_attr(sdom, ai)
+                let aname: str = attr_name_from_id(span_attr_id(a))
+                let aval: str = span_attr_val_view(raw_html, sdom, a).to_owned()
+                out_attrs.push(HtmlAttr { name: move aname, value: move aval })
+                ai += 1
+            }
+            if (tid == TAG_TD || tid == TAG_TH) && nd.other_tag_slot != 0u16 {
+                let cs: u8 = span_cell_raw_colspan(nd)
+                if cs >= 2u8 {
+                    let cs_val: str = u8_decimal_str(cs)
+                    out_attrs.push(HtmlAttr { name: "colspan", value: move cs_val })
+                }
+                let rs: u8 = span_cell_raw_rowspan(nd)
+                if rs >= 2u8 {
+                    let rs_val: str = u8_decimal_str(rs)
+                    out_attrs.push(HtmlAttr { name: "rowspan", value: move rs_val })
+                }
+            }
+            alen = (out_attrs.len() - ast.to_u64()).to_u16()
+        }
         out_nodes.push(HtmlNode {
             text: move txt,
             parent: nd.parent,
             first_child: fc,
             next_sibling: nd.next_sibling,
             attr_start: ast,
-            attr_len: nd.attr_len.to_u16(),
+            attr_len: alen,
             depth: depth,
             kind: kind,
-            tag_id: span_node_tag_id(nd),
+            tag_id: tid,
             tag_flags: span_node_tag_flags(nd),
         })
         ni += 1

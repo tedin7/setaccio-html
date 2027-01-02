@@ -34,6 +34,23 @@ priv fn bytes_starts_with_ci_range(bs: [u8], st: u64, en: u64, lower: str) -> bo
     true
 }
 
+/// Zero-alloc exact prefix check on already-lowercased bytes `bs[0..n]`.
+priv fn bytes_starts_with_exact(bs: [u8], n: u64, pat: str) -> bool {
+    let plen: u64 = pat.len()
+    if n < plen {
+        return false
+    }
+    let pb: [u8] = pat
+    let j: u64 = 0
+    while j < plen {
+        if bs[j] != pb[j] {
+            return false
+        }
+        j += 1
+    }
+    true
+}
+
 /// Zero-alloc ASCII case-insensitive substring search in raw bytes `bs[0..n]`.
 priv fn bytes_contains_ci_raw(bs: [u8], n: u64, lower: str) -> bool {
     let m: u64 = lower.len()
@@ -2086,7 +2103,7 @@ priv fn bytes_is_comment_next_guard(bs: [u8], st: u64, en: u64) -> bool {
     (phf_lookup_ci(bs, st, en) & PHF_CMT_NEXT_GUARD) != 0u32
 }
 
-/// True when raw attribute bytes contain an unguarded `sidebar`
+/// True when raw attribute bytes contain an unguarded `sidebar` (or common variant)
 /// token and do not co-occur with page-wrapper tokens.
 priv fn bytes_has_sidebar_token(bs: [u8], n: u64) -> bool {
     if n < 7 || !bytes_contains_ci_raw(bs, n, "sidebar") {
@@ -2095,6 +2112,7 @@ priv fn bytes_has_sidebar_token(bs: [u8], n: u64) -> bool {
     let has_sidebar: bool = false
     let has_wrapper: bool = false
     let prev_is_guard: bool = false
+    let prev_was_sidebar: bool = false
     let i: u64 = 0
     while i < n {
         while i < n && is_attr_delim(bs[i]) {
@@ -2111,12 +2129,38 @@ priv fn bytes_has_sidebar_token(bs: [u8], n: u64) -> bool {
                 if (fl & PHF_TOK_SIDEBAR) != 0u32 {
                     if !prev_is_guard {
                         has_sidebar = true
+                        prev_was_sidebar = true
+                    } else {
+                        prev_was_sidebar = false
                     }
                 } else if (fl & PHF_PAGE_WRAPPER) != 0u32 {
-                    has_wrapper = true
+                    if !(prev_was_sidebar && tl == 7 && bytes_eq_ci_range(bs, st, i, "wrapper")) {
+                        has_wrapper = true
+                    }
+                    prev_was_sidebar = false
+                } else {
+                    prev_was_sidebar = false
                 }
                 prev_is_guard = (fl & PHF_SIDEBAR_PREV_GUARD) != 0u32
             } else {
+                if !prev_is_guard && tl >= 8 && tl <= 14 {
+                    let is_sb_var: bool = (tl == 8
+                            && ((bytes_starts_with_ci_range(bs, st, i, "sidebar")
+                                    && (to_lower_ascii(bs[st + 7]) == 's' || is_ascii_digit(bs[st + 7])))
+                                || bytes_eq_ci_range(bs, st, i, "lsidebar")
+                                || bytes_eq_ci_range(bs, st, i, "rsidebar")))
+                        || (tl == 11 && bytes_eq_ci_range(bs, st, i, "leftsidebar"))
+                        || (tl == 12 && bytes_eq_ci_range(bs, st, i, "rightsidebar"))
+                        || (tl == 14 && bytes_eq_ci_range(bs, st, i, "sidebarwrapper"))
+                    if is_sb_var {
+                        has_sidebar = true
+                        prev_was_sidebar = true
+                    } else {
+                        prev_was_sidebar = false
+                    }
+                } else {
+                    prev_was_sidebar = false
+                }
                 prev_is_guard = false
             }
         }
@@ -2749,6 +2793,453 @@ priv fn node_sidebar_or_widget_kind(raw: str, sdom: SpanDom, nd: SpanNode) -> u8
     }
 }
 
+/// True when `nd` carries a delimiter-bounded `profile` token in chrome-checked attrs.
+priv fn node_has_profile_delim_token(raw: str, sdom: SpanDom, nd: SpanNode) -> bool {
+    if !span_node_is_elem(nd) || nd.attr_len == 0u8 {
+        return false
+    }
+    let a_st: u64 = nd.attr_or_tmeta.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < span_attr_count(sdom) {
+        let a: SpanAttr = span_attr(sdom, ai)
+        let aid: u8 = span_attr_id(a)
+        if aid == ATTR_CLASS || aid == ATTR_ID || aid == ATTR_ARIA_LABEL || aid == ATTR_DATA_TESTID {
+            let val: view str = span_attr_val_view(raw, sdom, a)
+            let vn: u64 = val.len()
+            if vn >= 7 {
+                let bs: [u8] = val
+                if bytes_contains_ci_raw(bs, vn, "profile") {
+                    let li: u64 = 0
+                    while li < vn {
+                        while li < vn && is_attr_delim(bs[li]) {
+                            li += 1
+                        }
+                        let st: u64 = li
+                        while li < vn && !is_attr_delim(bs[li]) {
+                            li += 1
+                        }
+                        let tl: u64 = li - st
+                        if tl >= 4 && tl <= 10 && (phf_lookup_ci(bs, st, li) & PHF_TOK_PROFILE) != 0u32 {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        ai += 1
+    }
+    false
+}
+
+/// True when `nd` carries a sidebar or widget token in `class`/`id`.
+priv fn node_has_sidebar_or_widget_class_id(raw: str, sdom: SpanDom, nd: SpanNode) -> bool {
+    if !span_node_is_elem(nd) || nd.attr_len == 0u8 {
+        return false
+    }
+    let a_st: u64 = nd.attr_or_tmeta.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < span_attr_count(sdom) {
+        let a: SpanAttr = span_attr(sdom, ai)
+        let aid: u8 = span_attr_id(a)
+        if aid == ATTR_CLASS || aid == ATTR_ID {
+            let val: view str = span_attr_val_view(raw, sdom, a)
+            let vn: u64 = val.len()
+            if vn >= 6 {
+                let bs: [u8] = val
+                if bytes_has_sidebar_token(bs, vn) {
+                    return true
+                }
+                let li: u64 = 0
+                while li < vn {
+                    while li < vn && is_attr_delim(bs[li]) {
+                        li += 1
+                    }
+                    let st: u64 = li
+                    while li < vn && !is_attr_delim(bs[li]) {
+                        li += 1
+                    }
+                    let tl: u64 = li - st
+                    if tl >= 4 && tl <= 10 && (phf_lookup_ci(bs, st, li) & PHF_TOK_WIDGET) != 0u32 {
+                        return true
+                    }
+                }
+            }
+        }
+        ai += 1
+    }
+    false
+}
+
+/// Zero-alloc prefix matcher for explicit multilingual author-bio / profile headings.
+priv fn bytes_is_profile_or_bio_heading(bs: [u8]) -> bool {
+    let blen: u64 = bs.len()
+    if blen < 8 {
+        return false
+    }
+    let b0: u8 = bs[0]
+    if b0 == 'a' {
+        if (bytes_starts_with_exact(bs, blen, "about me") && (blen == 8 || !is_ascii_alpha(bs[8])))
+            || bytes_starts_with_exact(bs, blen, "about the author")
+            || bytes_starts_with_exact(bs, blen, "about author")
+            || bytes_starts_with_exact(bs, blen, "author bio")
+            || bytes_starts_with_exact(bs, blen, "author profile")
+            || bytes_starts_with_exact(bs, blen, "about the writer")
+            || bytes_starts_with_exact(bs, blen, "about the contributor")
+        {
+            return true
+        }
+    } else if b0 == 'm' {
+        if bytes_starts_with_exact(bs, blen, "my profile") {
+            return true
+        }
+    } else if b0 == 'w' {
+        if bytes_starts_with_exact(bs, blen, "written by") {
+            return true
+        }
+    } else if b0 == 's' {
+        if bytes_starts_with_exact(bs, blen, "sobre el autor")
+            || bytes_starts_with_exact(bs, blen, "sobre la autora")
+            || (blen >= 9 && bytes_starts_with_exact(bs, blen, "sobre m") && bs[7] == 0xC3u8 && bs[8] == 0xADu8)
+            || bytes_starts_with_exact(bs, blen, "sull'autore")
+        {
+            return true
+        }
+    } else if b0 == 'c' {
+        if blen >= 15
+            && bytes_starts_with_exact(bs, blen, "chi ")
+            && bs[4] == 0xC3u8
+            && bs[5] == 0xA8u8
+            && bytes_starts_with_ci_range(bs, 6, blen, " l'autore")
+        {
+            return true
+        }
+    } else if b0 == 0xC3u8 && blen >= 10 {
+        let b1: u8 = bs[1]
+        if b1 == 0xBCu8 {
+            if (blen >= 15 && bytes_starts_with_ci_range(bs, 2, blen, "ber den autor"))
+                || bytes_starts_with_ci_range(bs, 2, blen, "ber mich")
+            {
+                return true
+            }
+        } else if b1 == 0xA0u8 && blen >= 21 {
+            if bytes_starts_with_ci_range(bs, 2, blen, " propos de l'auteur") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Returns `2u8` for unambiguous author-bio containers, `1u8` for soft author/profile
+/// containers requiring child corroboration, or `0u8`.
+priv fn node_author_or_profile_attr_tier(raw: str, sdom: SpanDom, nd: SpanNode) -> u8 {
+    if !span_node_is_elem(nd) || nd.attr_len == 0u8 {
+        return 0u8
+    }
+    let best: u8 = 0u8
+    let a_st: u64 = nd.attr_or_tmeta.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < span_attr_count(sdom) {
+        let a: SpanAttr = span_attr(sdom, ai)
+        let aid: u8 = span_attr_id(a)
+        if aid == ATTR_CLASS || aid == ATTR_ID || aid == ATTR_ARIA_LABEL || aid == ATTR_DATA_TESTID {
+            let val: view str = span_attr_val_view(raw, sdom, a)
+            let vn: u64 = val.len()
+            if vn >= 7 {
+                let bs: [u8] = val
+                let has_author: bool = bytes_contains_ci_raw(bs, vn, "author")
+                let has_profile: bool = bytes_contains_ci_raw(bs, vn, "profile")
+                let has_bio: bool = bytes_contains_ci_raw(bs, vn, "bio")
+                if has_author || has_profile || has_bio {
+                    if has_author && vn >= 9 {
+                        if (has_bio && (bytes_contains_ci_raw(bs, vn, "author-bio")
+                                || bytes_contains_ci_raw(bs, vn, "author_bio")
+                                || bytes_contains_ci_raw(bs, vn, "authorbio")))
+                            || bytes_contains_ci_raw(bs, vn, "author-box")
+                            || bytes_contains_ci_raw(bs, vn, "author_box")
+                            || bytes_contains_ci_raw(bs, vn, "authorbox")
+                            || bytes_contains_ci_raw(bs, vn, "author-card")
+                            || bytes_contains_ci_raw(bs, vn, "author_card")
+                            || bytes_contains_ci_raw(bs, vn, "authorcard")
+                            || bytes_contains_ci_raw(bs, vn, "author-info")
+                            || bytes_contains_ci_raw(bs, vn, "author_info")
+                            || bytes_contains_ci_raw(bs, vn, "authorinfo")
+                            || (has_profile && (bytes_contains_ci_raw(bs, vn, "author-profile")
+                                || bytes_contains_ci_raw(bs, vn, "author_profile")
+                                || bytes_contains_ci_raw(bs, vn, "authorprofile")))
+                            || bytes_contains_ci_raw(bs, vn, "author-description")
+                            || bytes_contains_ci_raw(bs, vn, "author_description")
+                            || bytes_contains_ci_raw(bs, vn, "author-details")
+                            || bytes_contains_ci_raw(bs, vn, "author_details")
+                            || bytes_contains_ci_raw(bs, vn, "about-author")
+                            || bytes_contains_ci_raw(bs, vn, "about_author")
+                            || bytes_contains_ci_raw(bs, vn, "about-the-author")
+                            || bytes_contains_ci_raw(bs, vn, "about_the_author")
+                        {
+                            return 2u8
+                        }
+                    }
+                    if has_bio && vn >= 10 {
+                        if bytes_contains_ci_raw(bs, vn, "writer-bio")
+                            || bytes_contains_ci_raw(bs, vn, "writer_bio")
+                            || bytes_contains_ci_raw(bs, vn, "contributor-bio")
+                            || bytes_contains_ci_raw(bs, vn, "contributor_bio")
+                        {
+                            return 2u8
+                        }
+                    }
+                    if best < 1u8 {
+                        if has_author && vn >= 11 {
+                            if attr_has_ws_token_ci(val, "post-author")
+                                || attr_has_ws_token_ci(val, "post_author")
+                                || attr_has_ws_token_ci(val, "article-author")
+                                || attr_has_ws_token_ci(val, "article_author")
+                                || attr_has_ws_token_ci(val, "entry-author")
+                                || attr_has_ws_token_ci(val, "entry_author")
+                                || attr_has_ws_token_ci(val, "author-meta")
+                                || attr_has_ws_token_ci(val, "author_meta")
+                                || attr_has_ws_token_ci(val, "single-author")
+                                || attr_has_ws_token_ci(val, "blog-author")
+                            {
+                                best = 1u8
+                            }
+                        }
+                        if best < 1u8 && has_profile {
+                            let has_prof_tok: bool = false
+                            let has_wrapper_tok: bool = false
+                            let li: u64 = 0
+                            while li < vn {
+                                while li < vn && is_attr_delim(bs[li]) {
+                                    li += 1
+                                }
+                                let st: u64 = li
+                                while li < vn && !is_attr_delim(bs[li]) {
+                                    li += 1
+                                }
+                                let tl: u64 = li - st
+                                if tl >= 2 && tl <= 7 {
+                                    let fl: u32 = phf_lookup_ci(bs, st, li)
+                                    if (fl & PHF_TOK_PROFILE) != 0u32 {
+                                        has_prof_tok = true
+                                    } else if (fl & PHF_PAGE_WRAPPER) != 0u32 {
+                                        has_wrapper_tok = true
+                                    }
+                                }
+                            }
+                            if has_prof_tok && !has_wrapper_tok {
+                                best = 1u8
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ai += 1
+    }
+    best
+}
+
+/// Zero-alloc child corroboration for Tier 1 author/profile containers (first 6 kept element children).
+priv fn has_profile_or_bio_child_corroboration(
+    raw: str,
+    sdom: SpanDom,
+    keep: [bool],
+    slot: [u32],
+    elem_stats: [NodeStats],
+    text_ovf: [TextOvf],
+    idx: u64,
+) -> bool {
+    let n: u64 = span_node_count(sdom)
+    if idx >= n {
+        return false
+    }
+    let nd: SpanNode = span_node(sdom, idx)
+    let ch: u64 = span_first_child(nd)
+    let checked: u64 = 0
+    let buf: [u8; 96] = [0u8; 96]
+    let st_arr: [u32; 24] = [0u32; 24]
+    let tmp_ch: [u32; 16] = [0u32; 16]
+    while ch != 0 && ch < n && checked < 6 {
+        if ch > idx && keep[ch] {
+            let cnd: SpanNode = span_node(sdom, ch)
+            if span_node_is_elem(cnd) {
+                checked += 1
+                let ctid: u8 = span_node_tag_id(cnd)
+                if ctid == TAG_DL && node_has_profile_delim_token(raw, sdom, cnd) {
+                    return true
+                }
+                let is_lbl_tag: bool = ctid == TAG_H2 || ctid == TAG_H3 || ctid == TAG_H4
+                    || ctid == TAG_H5 || ctid == TAG_H6 || ctid == TAG_DIV
+                    || ctid == TAG_SPAN || ctid == TAG_P || ctid == TAG_DT || ctid == TAG_HEADER
+                if is_lbl_tag {
+                    let cst: NodeStats = elem_stat(sdom, slot, elem_stats, ch)
+                    if cst.total_chars <= 64u32 && ns_h1_count(cst) == 0u8 {
+                        if node_has_sidebar_or_widget_class_id(raw, sdom, cnd) {
+                            return true
+                        }
+                        if cst.total_chars > 0u32 {
+                            let blen: u64 = 0
+                            let last_was_ws: bool = true
+                            st_arr[0] = ch.to_u32()
+                            let sp: u64 = 1
+                            let visited: u64 = 0
+                            while sp > 0 && visited < 24 && blen < 96 {
+                                sp -= 1
+                                let cur: u64 = st_arr[sp].to_u64()
+                                if cur >= n || !keep[cur] {
+                                    continue
+                                }
+                                if node_total_chars(sdom, slot, elem_stats, text_ovf, cur) == 0u32 {
+                                    continue
+                                }
+                                visited += 1
+                                let xnd: SpanNode = span_node(sdom, cur)
+                                if span_node_is_text(xnd) {
+                                    let tv: view str = span_text_view(raw, sdom, xnd)
+                                    let tlen: u64 = tv.len()
+                                    if tlen > 0 && blen < 96 {
+                                        let tbs: [u8] = tv
+                                        let bi: u64 = 0
+                                        while bi < tlen && blen < 96 {
+                                            let b: u8 = tbs[bi]
+                                            if is_ascii_ws(b) {
+                                                if !last_was_ws {
+                                                    buf[blen] = ' '
+                                                    blen += 1
+                                                    last_was_ws = true
+                                                }
+                                                bi += 1
+                                            } else if b < 0x80u8 {
+                                                buf[blen] = to_lower_ascii(b)
+                                                blen += 1
+                                                last_was_ws = false
+                                                bi += 1
+                                            } else if b == 0xC3u8 && bi + 1 < tlen {
+                                                if blen + 2 <= 96 {
+                                                    buf[blen] = 0xC3u8
+                                                    buf[blen + 1] = latin1_lower_cont(tbs[bi + 1])
+                                                    blen += 2
+                                                    last_was_ws = false
+                                                }
+                                                bi += 2
+                                            } else if b == 0xE2u8 && bi + 2 < tlen && tbs[bi + 1] == 0x80u8 && tbs[bi + 2] == 0x99u8 {
+                                                buf[blen] = '\''
+                                                blen += 1
+                                                last_was_ws = false
+                                                bi += 3
+                                            } else if b == 0xC2u8 && bi + 1 < tlen && tbs[bi + 1] == 0xA0u8 {
+                                                if !last_was_ws {
+                                                    buf[blen] = ' '
+                                                    blen += 1
+                                                    last_was_ws = true
+                                                }
+                                                bi += 2
+                                            } else {
+                                                buf[blen] = b
+                                                blen += 1
+                                                last_was_ws = false
+                                                bi += 1
+                                            }
+                                        }
+                                    }
+                                    continue
+                                }
+                                if !span_node_is_elem(xnd) {
+                                    continue
+                                }
+                                let xtid: u8 = span_node_tag_id(xnd)
+                                if cur != ch && !last_was_ws && blen < 96 {
+                                    let is_inline: bool = xtid == TAG_SPAN || xtid == TAG_A || xtid == TAG_EM || xtid == TAG_I
+                                        || xtid == TAG_B || xtid == TAG_STRONG || xtid == TAG_SMALL || xtid == TAG_ABBR
+                                        || xtid == TAG_CITE || xtid == TAG_SUB || xtid == TAG_SUP || xtid == TAG_FONT
+                                        || xtid == TAG_U || xtid == TAG_S || xtid == TAG_DEL || xtid == TAG_INS
+                                    if !is_inline {
+                                        buf[blen] = ' '
+                                        blen += 1
+                                        last_was_ws = true
+                                    }
+                                }
+                                let avail: u64 = 24 - sp
+                                let max_push: u64 = if avail < 16 { avail } else { 16 }
+                                if max_push > 0 {
+                                    let rc: u64 = 0
+                                    let kch: u64 = span_first_child(xnd)
+                                    while kch != 0 && kch < n && rc < max_push {
+                                        if kch > cur && keep[kch] {
+                                            tmp_ch[rc] = kch.to_u32()
+                                            rc += 1
+                                        }
+                                        kch = span_node(sdom, kch).next_sibling.to_u64()
+                                    }
+                                    let ri: u64 = rc
+                                    while ri > 0 {
+                                        ri -= 1
+                                        st_arr[sp] = tmp_ch[ri]
+                                        sp += 1
+                                    }
+                                }
+                            }
+                            if blen > 0 && buf[blen - 1] == ' ' {
+                                blen -= 1
+                            }
+                            if blen >= 8 && bytes_is_profile_or_bio_heading(buf[0..blen]) {
+                                return true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ch = span_node(sdom, ch).next_sibling.to_u64()
+    }
+    false
+}
+
+/// True when `nd` carries a delimiter-bounded `post`/`entry`/`hentry`/`blogpost` token
+/// in `class`/`id` and has zero boilerplate attr level.
+priv fn node_has_post_or_entry_token(raw: str, sdom: SpanDom, nd: SpanNode) -> bool {
+    if !span_node_is_elem(nd) || nd.attr_len == 0u8 || node_boilerplate_attr_level(raw, sdom, nd) != 0 {
+        return false
+    }
+    let a_st: u64 = nd.attr_or_tmeta.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < span_attr_count(sdom) {
+        let a: SpanAttr = span_attr(sdom, ai)
+        let aid: u8 = span_attr_id(a)
+        if aid == ATTR_CLASS || aid == ATTR_ID {
+            let val: view str = span_attr_val_view(raw, sdom, a)
+            let vn: u64 = val.len()
+            if vn >= 4 {
+                let bs: [u8] = val
+                let li: u64 = 0
+                while li < vn {
+                    while li < vn && is_attr_delim(bs[li]) {
+                        li += 1
+                    }
+                    let st: u64 = li
+                    while li < vn && !is_attr_delim(bs[li]) {
+                        li += 1
+                    }
+                    let tl: u64 = li - st
+                    if (tl == 4 && bytes_eq_ci_range(bs, st, li, "post"))
+                        || (tl == 5 && bytes_eq_ci_range(bs, st, li, "entry"))
+                        || (tl == 6 && bytes_eq_ci_range(bs, st, li, "hentry"))
+                        || (tl == 8 && bytes_eq_ci_range(bs, st, li, "blogpost"))
+                    {
+                        return true
+                    }
+                }
+            }
+        }
+        ai += 1
+    }
+    false
+}
+
 @inline
 priv fn bytes_is_hidden_responsive_next(bs: [u8], st: u64, en: u64) -> bool {
     (phf_lookup_ci(bs, st, en) & PHF_HIDDEN_RESP) != 0u32
@@ -2906,6 +3397,18 @@ priv fn is_pass3_chrome_container(raw: str, sdom: SpanDom, nd: SpanNode, f: u16)
                 if vn >= 8 && bytes_pool_contains_norm_ci(bs, vn, POOL_PASS3_CHROME_ST, POOL_PASS3_CHROME_EN) {
                     is_chrome = true
                 }
+                if !is_chrome && vn >= 11 && bytes_contains_ci_raw(bs, vn, "author") {
+                    if attr_has_ws_token_ci(val, "post-author")
+                        || attr_has_ws_token_ci(val, "post_author")
+                        || attr_has_ws_token_ci(val, "article-author")
+                        || attr_has_ws_token_ci(val, "entry-author")
+                    {
+                        is_chrome = true
+                    }
+                }
+                if !is_chrome && vn >= 17 && bytes_contains_ci_raw(bs, vn, "profile-datablock") {
+                    is_chrome = true
+                }
                 let li: u64 = 0
                 let prev_is_guard: bool = false
                 while li < vn {
@@ -2951,7 +3454,10 @@ priv fn is_pass3_chrome_container(raw: str, sdom: SpanDom, nd: SpanNode, f: u16)
         }
         ai += 1
     }
-    if has_profile && (has_widget || has_profile_peer) {
+    if !is_chrome && has_profile && (has_widget || has_profile_peer) {
+        is_chrome = true
+    }
+    if !is_chrome && node_author_or_profile_attr_tier(raw, sdom, nd) == 2u8 {
         is_chrome = true
     }
     is_chrome
@@ -5972,7 +6478,11 @@ priv fn str_is_strong_article_body_cue(raw: str) -> bool {
         return false
     }
     let bs: [u8] = raw
-    (bytes_scan_hot_attr(bs, n, HOT_OUT_STRONG_ART_BODY) & HOT_OUT_STRONG_ART_BODY) != 0u8
+    if (bytes_scan_hot_attr(bs, n, HOT_OUT_STRONG_ART_BODY) & HOT_OUT_STRONG_ART_BODY) != 0u8 {
+        return true
+    }
+    (n >= 11 && bytes_contains_ci_raw(bs, n, "articletext"))
+        || (n >= 14 && bytes_contains_ci_raw(bs, n, "articlecontent"))
 }
 
 /// True when an element carries a strong unambiguous article-body `class`/`id` cue
@@ -6058,7 +6568,21 @@ priv fn str_has_article_body_cue(raw: str) -> bool {
         return false
     }
     let bs: [u8] = raw
-    (bytes_scan_hot_attr(bs, n, HOT_OUT_ART_BODY) & HOT_OUT_ART_BODY) != 0u8
+    if (bytes_scan_hot_attr(bs, n, HOT_OUT_ART_BODY) & HOT_OUT_ART_BODY) != 0u8 {
+        return true
+    }
+    if n >= 9 {
+        if bytes_contains_ci_raw(bs, n, "storybody")
+            || (n >= 11 && (bytes_contains_ci_raw(bs, n, "articletext")
+                || bytes_contains_ci_raw(bs, n, "postcontent")))
+            || (n >= 12 && (bytes_contains_ci_raw(bs, n, "entrycontent")
+                || bytes_contains_ci_raw(bs, n, "storycontent")))
+            || (n >= 14 && bytes_contains_ci_raw(bs, n, "articlecontent"))
+        {
+            return true
+        }
+    }
+    false
 }
 
 /// Semantic multiplier for Pass 3 root selection to prevent additive-parent `<body>` traps.
@@ -7299,6 +7823,14 @@ priv fn run_link_hub_prune(
                     prune_hub = true
                 } else if !hh1 && hc < half_raw
                     && (node_boilerplate_attr_level(raw, sdom, nd) >= 2 || has_chrome_class_token(raw, sdom, nd))
+                {
+                    prune_hub = true
+                } else if !hh1 && (flags[p1] & F_ART_OR_MAIN) == 0u16 && hc > 0 && raw_body_chars >= hc + 100
+                    && nd.attr_len > 0u8
+                    && !is_article_body_attr(raw, sdom, nd) && !has_positive_article_attr(raw, sdom, nd)
+                    && (node_sidebar_or_widget_kind(raw, sdom, nd) > 0u8
+                        || node_is_unambiguous_chrome(raw, sdom, nd)
+                        || node_author_or_profile_attr_tier(raw, sdom, nd) == 2u8)
                 {
                     prune_hub = true
                 } else if span_node_tag_id(nd) == TAG_HEADER && (!hh1 || hc < 160) {
@@ -9509,22 +10041,62 @@ priv fn run_pass2_bottom_up(
                         should_prune = true
                     }
                 }
-                // Rule D2: Sidebar / widget-profile / widget-text containers (even when pc >= 2 or tc in 420..1200)
-                if !should_prune && !is_cmt_box && h1c == 0u8 && (tid == TAG_DIV || tid == TAG_SECTION)
-                    && tc > 0u32 && raw_body_chars >= tc64 + 100
+                // Rule D2: Sidebar / widget-profile / widget-text containers (even when pc >= 2 or tc in 420..3600)
+                if !should_prune && !is_cmt_box && h1c == 0u8
+                    && (tid == TAG_DIV || tid == TAG_SECTION || tid == TAG_UL || tid == TAG_OL)
+                    && tc > 0u32 && raw_body_chars >= tc64 + 55
                 {
                     if pos_art_state == 0u8 {
                         pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
                     }
                     if pos_art_state != 2u8 {
                         let sw: u8 = node_sidebar_or_widget_kind(raw, sdom, nd)
-                        if sw == 2u8 || (sw == 1u8 && (lc64 * 100 >= tc64 * 20 || tc < 900u32)) {
+                        if sw == 2u8 || (sw == 1u8 && (lc64 * 100 >= tc64 * 15 || (!has_bq && pc <= 12u16 && tc < 3600u32))) {
                             should_prune = true
                             if (f2 & F_IN_HEADER) == 0u16 {
                                 cmp_pruned_chars += tc64
                             }
                         }
                     }
+                }
+                // Rule D2b: Unambiguous author-bio & corroborated profile containers
+                if !should_prune && !is_cmt_box && h1c == 0u8 && !has_bq
+                    && (tid == TAG_DIV || tid == TAG_SECTION || tid == TAG_DL)
+                    && tc > 0u32 && nd.attr_len > 0u8 && raw_body_chars >= tc64 + 120
+                    && !(include_comments && (out_f2 & F_HAS_TIME) != 0u16)
+                {
+                    if pos_art_state == 0u8 {
+                        pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
+                    }
+                    if pos_art_state != 2u8 {
+                        let ap_tier: u8 = node_author_or_profile_attr_tier(raw, sdom, nd)
+                        if ap_tier == 2u8
+                            || (ap_tier == 1u8
+                                && has_profile_or_bio_child_corroboration(
+                                    raw, sdom, keep, slot, elem_stats, text_ovf, i2,
+                                ))
+                        {
+                            should_prune = true
+                            if (f2 & F_IN_HEADER) == 0u16 {
+                                cmp_pruned_chars += tc64
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Rule D2 fast-path for sidebar/widget <li> containers (TAG_LI is not in TF_CONTAINER)
+        if !protect_semantic && !is_cmt_box && !should_prune && tid == TAG_LI
+            && tc > 0u32 && h1c == 0u8 && tblc == 0u8 && codec == 0u16 && !has_bq
+            && nd.attr_len > 0u8 && raw_body_chars >= tc64 + 55
+            && !has_positive_article_attr(raw, sdom, nd)
+        {
+            let sw_li: u8 = node_sidebar_or_widget_kind(raw, sdom, nd)
+            if sw_li == 2u8 || (sw_li == 1u8 && (lc64 * 100 >= tc64 * 15 || tc < 3600u32)) {
+                should_prune = true
+                if (f2 & F_IN_HEADER) == 0u16 {
+                    cmp_pruned_chars += tc64
                 }
             }
         }
@@ -11285,9 +11857,26 @@ priv fn run_pass3_select_root(
                                     && ch_non_link >= 250
                                     && same_rich
                                     && (ch_h1 > 0 || ch_p >= 2)
-                                if tight_ok || hd_ok || ab_stats_ok {
+                                let short_prose_base: bool = allow_hd_descent
+                                    && cur_non_link <= 900
+                                    && keeps_h1
+                                    && same_rich
+                                    && ch_non_link >= 120
+                                    && ch_non_link * 100 >= cur_non_link * 65
+                                    && ch_lc * 100 < ch_tc * 30
+                                    && (ch_p >= 1 || ch_h1 > 0)
+                                    && ns_punct_count(ch_st).to_u64() >= 2
+                                let short_dom_dense: bool = short_prose_base
+                                    && ch_p >= cur_p
+                                    && ch_dens >= cur_dens * 1.35
+                                if tight_ok || hd_ok || ab_stats_ok || short_prose_base {
                                     let is_ab: bool = is_article_body_attr(raw, sdom, ch_nd)
-                                    let descent_ok: bool = tight_ok || hd_ok || (ab_stats_ok && is_ab)
+                                    let short_dom_sem: bool = short_prose_base
+                                        && ch_dens >= cur_dens * 1.15
+                                        && (span_node_tag_id(ch_nd) == TAG_ARTICLE
+                                            || has_positive_article_attr(raw, sdom, ch_nd)
+                                            || node_semantic_multiplier(raw, sdom, ch_nd) >= 2.8)
+                                    let descent_ok: bool = tight_ok || hd_ok || (ab_stats_ok && is_ab) || short_dom_dense || short_dom_sem
                                     if descent_ok
                                         && (is_layout_descent_child(span_node_tag_id(cnd), ch_nd, flags[ch]) || is_ab)
                                         && !(!include_comments
@@ -12573,7 +13162,7 @@ priv fn run_pass3b_trim_envelope(
 /// Allocates `slot` (4 B/node), `text_ovf`, and element-only `elem_stats` (24 B/kept-element)
 /// inside this helper so all three are dropped and freed BEFORE `select_main_content_span_opts`
 /// considers `run_link_hub_fallback`.
-/// Returns `(cur, surviving_chars, eff_raw_body_chars)`.
+/// Returns `(cur, surviving_chars, eff_raw_body_chars, is_clean_short_post)`.
 priv fn run_clean_pipeline_main(
     raw: str,
     sdom: SpanDom,
@@ -12581,7 +13170,7 @@ priv fn run_clean_pipeline_main(
     skip_figures: bool,
     mut flags: Vec<u16>,
     mut keep: Vec<bool>,
-) -> (u64, u64, u64) {
+) -> (u64, u64, u64, bool) {
     let n: u64 = span_node_count(sdom)
     let slot: Vec<u32> = Vec.filled(n, 0u32)
     let text_ovf: Vec<TextOvf> = []
@@ -12622,12 +13211,41 @@ priv fn run_clean_pipeline_main(
     let p3b = run_pass3b_trim_envelope(
         raw, sdom, flags, slot, elem_stats, text_ovf, include_comments, mut keep, init_cur,
     )
+    let out_cur: u64 = p3b.0
+    let surviving_chars: u64 = p3b.1
     let eff_raw_body_chars: u64 = if raw_body_chars > cmp_pruned_chars {
         raw_body_chars - cmp_pruned_chars
     } else {
         0
     }
-    (p3b.0, p3b.1, eff_raw_body_chars)
+    let is_clean_short_post: bool = false
+    if surviving_chars >= 55 && surviving_chars < 220 && out_cur < n {
+        let cur_nd: SpanNode = span_node(sdom, out_cur)
+        if span_node_is_elem(cur_nd) {
+            let cur_tid: u8 = span_node_tag_id(cur_nd)
+            let cur_st: NodeStats = elem_stat(sdom, slot, elem_stats, out_cur)
+            let cur_tc: u64 = cur_st.total_chars.to_u64()
+            let cur_lc: u64 = cur_st.link_chars.to_u64()
+            let cur_nl: u64 = if cur_tc > cur_lc { cur_tc - cur_lc } else { 0 }
+            let cur_p: u64 = cur_st.p_count.to_u64()
+            let cur_h1: u64 = ns_h1_count(cur_st).to_u64()
+            let cur_punct: u64 = ns_punct_count(cur_st).to_u64()
+            let cur_is_chrome: bool = is_pass3_chrome_container(raw, sdom, cur_nd, flags[out_cur])
+                || node_boilerplate_attr_level(raw, sdom, cur_nd) > 0
+            let is_post_container: bool = cur_tid == TAG_ARTICLE
+                || (flags[out_cur] & F_IN_ARTICLE) != 0u16
+                || is_article_body_attr(raw, sdom, cur_nd)
+                || has_positive_article_attr(raw, sdom, cur_nd)
+                || node_semantic_multiplier(raw, sdom, cur_nd) >= 2.8
+                || node_has_post_or_entry_token(raw, sdom, cur_nd)
+            is_clean_short_post = !cur_is_chrome && cur_tid != TAG_BODY
+                && ((surviving_chars >= 120 && cur_nl >= 110 && cur_lc * 100 < cur_tc * 30
+                        && cur_p >= 1 && cur_punct >= 2 && eff_raw_body_chars <= surviving_chars * 8)
+                    || (is_post_container && cur_nl >= 45 && cur_lc * 100 < cur_tc * 35
+                        && (cur_p >= 1 || cur_h1 >= 1) && cur_punct >= 1))
+        }
+    }
+    (out_cur, surviving_chars, eff_raw_body_chars, is_clean_short_post)
 }
 
 /// Wave 1 O(N) DP boilerplate cleaner & main-content root selector with opt-in comment
@@ -12658,8 +13276,9 @@ priv fn select_main_content_span_opts(
     let cur: u64 = main_res.0
     let surviving_chars: u64 = main_res.1
     let eff_raw_body_chars: u64 = main_res.2
+    let is_clean_short_post: bool = main_res.3
 
-    if surviving_chars < 220 && eff_raw_body_chars >= 200 && eff_raw_body_chars > surviving_chars * 2 {
+    if !is_clean_short_post && surviving_chars < 220 && eff_raw_body_chars >= 200 && eff_raw_body_chars > surviving_chars * 2 {
         let hub_root: u64 = run_link_hub_fallback(raw, sdom, flags, eff_raw_body_chars, mut keep)
         return (hub_root, move keep)
     }

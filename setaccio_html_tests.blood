@@ -2471,3 +2471,303 @@ test "test_wave32a_real_reader_comments_preserved_when_widget_chrome_stripped" {
     assert res_cmt.markdown.contains("Great reporting! I tried to sign in to comment while it was loading, and I still agree with the core finding.")
     assert res_cmt.markdown.contains("Totally agree with point two about the latency curve.")
 }
+
+test "test_wave32d_sidebar_widget_text_vs_short_post_no_hub_resurrection" {
+    let widget_prose: str = "Hello stranger, let's connect and share stories about software craft, coastal hiking trails, and analog photography across the seasons. This personal sidebar corner collects casual travel postcards, weekend reading notes, favorite coffee roasters, and handwritten studio updates from friends around the region. Whenever I return from a long train trip through alpine valleys or quiet harbor towns, I drop a few informal reflections right here so regular visitors know what projects are currently on the workbench. Over the past several months I have been restoring vintage mechanical keyboards, cataloging small-press typography zines, and sketching compact garden layouts for sunny apartment balconies. If you enjoy slow correspondence, local bookshop recommendations, or conversations about durable everyday tools, feel free to send a postcard or wave hello anytime during the year. Thank you for stopping by this little notebook and exploring the archive today."
+
+    let buf1 = std.bytes.Bytes.new()
+    buf1.push_str("<html><head><title>Short Parser Dispatch</title></head><body>")
+    buf1.push_str("<div class=\"post\"><p>Short genuine blog post about building deterministic parsers cleanly. Every pass runs in strict linear time today.</p></div>")
+    buf1.push_str("<div id=\"sidebar\"><ul class=\"blogroll\">")
+    let i: u64 = 1
+    while i <= 12 {
+        buf1.push_str("<li><a href=\"https://example.org/blogroll/")
+        buf1.push_u64(i)
+        buf1.push_str("\">Independent Systems Journal Link ")
+        buf1.push_u64(i)
+        buf1.push_str("</a></li>")
+        i += 1
+    }
+    buf1.push_str("</ul><ul><li class=\"widget widget_text\">")
+    buf1.push_str(widget_prose)
+    buf1.push_str("</li></ul></div></body></html>")
+    let html1: str = bytes_to_str_safe(buf1)
+
+    let plain1: str = extract_plain_text(html1)
+    assert plain1.contains("Short genuine blog post about building deterministic parsers cleanly.")
+    assert plain1.contains("Every pass runs in strict linear time today.")
+    assert !plain1.contains("Hello stranger")
+    assert !plain1.contains("personal sidebar corner")
+    assert !plain1.contains("Independent Systems Journal Link")
+
+    let res1: HtmlResult = extract_html(html1)
+    assert res1.markdown.contains("Short genuine blog post about building deterministic parsers cleanly.")
+    assert res1.markdown.contains("Every pass runs in strict linear time today.")
+    assert !res1.markdown.contains("Hello stranger")
+    assert !res1.markdown.contains("personal sidebar corner")
+    assert !res1.markdown.contains("Independent Systems Journal Link")
+
+    let buf2 = std.bytes.Bytes.new()
+    buf2.push_str("<html><head><title>Patch Release Note</title></head><body>")
+    buf2.push_str("<article><p>Brief release note explaining the deterministic parser patch applied today.</p></article>")
+    buf2.push_str("<div id=\"sidebar\"><ul><li class=\"widget widget_text\">")
+    buf2.push_str(widget_prose)
+    buf2.push_str("</li></ul></div></body></html>")
+    let html2: str = bytes_to_str_safe(buf2)
+
+    let plain2: str = extract_plain_text(html2)
+    assert plain2.contains("Brief release note explaining the deterministic parser patch applied today.")
+    assert !plain2.contains("Hello stranger")
+    assert !plain2.contains("personal sidebar corner")
+
+    let res2: HtmlResult = extract_html(html2)
+    assert res2.markdown.contains("Brief release note explaining the deterministic parser patch applied today.")
+    assert !res2.markdown.contains("Hello stranger")
+    assert !res2.markdown.contains("personal sidebar corner")
+}
+
+test "test_wave32d_profile_container_sidebar_title_vs_short_post_and_standalone_guard" {
+    let buf1 = std.bytes.Bytes.new()
+    buf1.push_str("<html><head><title>Autumn Transit Schedule Update</title></head><body>")
+    buf1.push_str("<div class=\"post\">")
+    buf1.push_str("<p>Regional rail timetables shift to autumn service next Monday, adjusting morning commuter departures by four minutes across three suburban corridor lines.</p>")
+    buf1.push_str("<p>Platform displays, station boards, and printed pocket schedules have already been synchronized with the updated headway tables so daily riders can plan smooth transfers without unexpected delays.</p>")
+    buf1.push_str("</div>")
+    buf1.push_str("<div id=\"profile-container\"><h2 class=\"sidebar-title\">About Me</h2><dl class=\"profile-datablock\"><dt>Name:</dt><dd>")
+    buf1.push_str("Clara Vance is an independent illustrator, amateur botanist, and long-time notebook collector living near the northern coast with two rescue terriers and a crowded greenhouse of heirloom ferns. ")
+    buf1.push_str("Over the last decade she has maintained this personal journal to document seasonal watercolor studies, neighborhood bakery visits, second-hand bookshop discoveries, and slow bicycle tours along quiet canal towpaths. ")
+    buf1.push_str("Before setting up her home studio, she spent several years teaching printmaking workshops at community art centers and helping local libraries organize archival postcard exhibitions for visiting students. ")
+    buf1.push_str("Her favorite weekends revolve around brewing strong filter coffee at dawn, cataloging pressed autumn leaves in linen-bound albums, and trading long handwritten letters with friends scattered across four time zones. ")
+    buf1.push_str("Readers who stumble onto this sidebar profile can browse her favorite sketching supplies, annual reading lists, ceramic mug collections, and favorite rainy-day soup recipes collected from family notebooks. ")
+    buf1.push_str("She updates this profile blurb every solstice with fresh studio milestones, volunteer trail maintenance schedules, regional print fairs, and open-studio visitor hours for neighbors.")
+    buf1.push_str("</dd></dl></div></body></html>")
+    let html1: str = bytes_to_str_safe(buf1)
+
+    let plain1: str = extract_plain_text(html1)
+    assert plain1.contains("Regional rail timetables shift to autumn service next Monday")
+    assert plain1.contains("synchronized with the updated headway tables so daily riders can plan smooth transfers")
+    assert !plain1.contains("About Me")
+    assert !plain1.contains("Clara Vance is an independent illustrator")
+    assert !plain1.contains("heirloom ferns")
+
+    let res1: HtmlResult = extract_html(html1)
+    assert res1.markdown.contains("Regional rail timetables shift to autumn service next Monday")
+    assert res1.markdown.contains("synchronized with the updated headway tables so daily riders can plan smooth transfers")
+    assert !res1.markdown.contains("About Me")
+    assert !res1.markdown.contains("Clara Vance is an independent illustrator")
+    assert !res1.markdown.contains("heirloom ferns")
+
+    let html2: str = "<html><head><title>About Me</title></head><body><div id=\"profile-container\"><h2>About Me</h2><p>Elena Moretti is an acoustic engineer and cartographer who builds open telemetry instruments for alpine weather observatories and publishes calibration logs on example.org.</p><p>Her personal archive documents field deployments, seasonal drift measurements, and open hardware schematics designed to run deterministically on low-power microcontrollers.</p></div></body></html>"
+
+    let plain2: str = extract_plain_text(html2)
+    assert plain2.contains("About Me")
+    assert plain2.contains("Elena Moretti is an acoustic engineer and cartographer")
+    assert plain2.contains("Her personal archive documents field deployments, seasonal drift measurements")
+
+    let res2: HtmlResult = extract_html(html2)
+    assert res2.markdown.contains("About Me")
+    assert res2.markdown.contains("Elena Moretti is an acoustic engineer and cartographer")
+    assert res2.markdown.contains("Her personal archive documents field deployments, seasonal drift measurements")
+}
+
+test "test_wave32d_post_author_bio_vs_short_entry_content_and_wp_post_class_guard" {
+    let buf1 = std.bytes.Bytes.new()
+    buf1.push_str("<html><head><title>Arena Allocators for Archival HTML</title></head><body>")
+    buf1.push_str("<div class=\"entry-content\">")
+    buf1.push_str("<p>Deterministic arena allocators eliminate unpredictable garbage-collection pauses when processing untrusted archival HTML streams at scale. By laying out element headers and attribute slices in contiguous fixed-size slabs, traversal stays cache-friendly from the first byte to the closing tag across every platform.</p>")
+    buf1.push_str("<p>Measuring real-world throughput across diverse news, documentation, and forum snapshots shows that linear-time statistical pruning scales smoothly without regular expressions or backtracking. Reproducible byte-for-byte output also simplifies automated regression auditing, cross-compiler verification, and archival checksum comparisons across fleets.</p>")
+    buf1.push_str("</div>")
+    buf1.push_str("<div class=\"post-author\"><h3>About the author</h3>")
+    buf1.push_str("<p>Marcus Holloway is a veteran technology columnist, conference organizer, and author of four bestselling handbooks on distributed operations, team leadership, and resilient infrastructure management across global enterprises. Over a twenty-year career spanning telecom engineering, cloud advisory boards, and independent publishing, he has mentored dozens of engineering directors and spoken at industry summits across Europe, Asia, and North America.</p>")
+    buf1.push_str("<p>When he is not writing weekly commentary columns or hosting podcast interviews with open-source maintainers, Marcus spends his spare time restoring classic wooden sailboats, roasting small-batch espresso beans, and coaching youth robotics clubs in his hometown. He previously served as principal systems architect at two enterprise networking firms, where he led cross-functional reliability initiatives, authored internal operations playbooks, and reviewed quarterly capacity plans for regional data centers.</p>")
+    buf1.push_str("<p>His essays have appeared in numerous trade magazines, annual engineering anthologies, and university seminar syllabi covering organizational design, incident postmortems, and pragmatic software maintenance over multi-decade product lifecycles. In addition to his editorial work, Marcus curates an independent weekend reading list highlighting historical computing biographies, industrial design monographs, and maritime navigation manuals from the early twentieth century.</p>")
+    buf1.push_str("<p>Readers can follow his upcoming speaking calendar, workshop announcements, signed book tour dates, and archived podcast transcripts on his personal speaker bureau page or connect during regional community meetups throughout the year. He holds graduate degrees in electrical engineering and technical communication, sits on two non-profit STEM education advisory panels, and welcomes media inquiries regarding enterprise modernization, software sustainability, and leadership coaching. Outside of publishing and advisory commitments, he enjoys multi-day coastal kayaking expeditions, acoustic guitar luthiery, long-distance winter trail skiing, archival film restoration, and photographing historic lighthouses along rocky northern shorelines during late autumn storms.</p>")
+    buf1.push_str("</div></body></html>")
+    let html1: str = bytes_to_str_safe(buf1)
+
+    let plain1: str = extract_plain_text(html1)
+    assert plain1.contains("Deterministic arena allocators eliminate unpredictable garbage-collection pauses")
+    assert plain1.contains("Measuring real-world throughput across diverse news, documentation, and forum snapshots")
+    assert !plain1.contains("About the author")
+    assert !plain1.contains("Marcus Holloway is a veteran technology columnist")
+    assert !plain1.contains("photographing historic lighthouses")
+
+    let res1: HtmlResult = extract_html(html1)
+    assert res1.markdown.contains("Deterministic arena allocators eliminate unpredictable garbage-collection pauses")
+    assert res1.markdown.contains("Measuring real-world throughput across diverse news, documentation, and forum snapshots")
+    assert !res1.markdown.contains("About the author")
+    assert !res1.markdown.contains("Marcus Holloway is a veteran technology columnist")
+    assert !res1.markdown.contains("photographing historic lighthouses")
+
+    let buf2 = std.bytes.Bytes.new()
+    buf2.push_str("<html><head><title>Municipal Water Station Flow Telemetry</title></head><body>")
+    buf2.push_str("<div class=\"post type-post author-jane\">")
+    buf2.push_str("<p>Field trials across twelve municipal water stations confirmed that ultrasonic flow meters maintain sub-percent calibration accuracy even after eighteen months of continuous sediment exposure. Automated daily checksums caught two failing pressure transducers weeks before scheduled crew inspections and prevented silent billing drift.</p>")
+    buf2.push_str("<p>Operators exported the raw telemetry tables into plain archival spreadsheets so independent civil engineers could audit seasonal pumping efficiency and verify night-time leak reductions. The updated maintenance handbook published on example.org now standardizes sensor mounting clearances across every regional pumping house.</p>")
+    buf2.push_str("</div>")
+    buf2.push_str("<div id=\"sidebar\"><h3>Recent Archives</h3><ul>")
+    buf2.push_str("<li><a href=\"/a1\">January Archive Dispatch</a></li>")
+    buf2.push_str("<li><a href=\"/a2\">February Archive Dispatch</a></li>")
+    buf2.push_str("<li><a href=\"/a3\">March Archive Dispatch</a></li>")
+    buf2.push_str("<li><a href=\"/a4\">April Archive Dispatch</a></li>")
+    buf2.push_str("<li><a href=\"/a5\">May Archive Dispatch</a></li>")
+    buf2.push_str("</ul></div></body></html>")
+    let html2: str = bytes_to_str_safe(buf2)
+
+    let plain2: str = extract_plain_text(html2)
+    assert plain2.contains("Field trials across twelve municipal water stations confirmed")
+    assert plain2.contains("Operators exported the raw telemetry tables into plain archival spreadsheets")
+    assert !plain2.contains("Recent Archives")
+    assert !plain2.contains("January Archive Dispatch")
+
+    let res2: HtmlResult = extract_html(html2)
+    assert res2.markdown.contains("Field trials across twelve municipal water stations confirmed")
+    assert res2.markdown.contains("Operators exported the raw telemetry tables into plain archival spreadsheets")
+    assert !res2.markdown.contains("Recent Archives")
+    assert !res2.markdown.contains("January Archive Dispatch")
+}
+
+test "test_wave32d_large_sidebar_events_vs_medium_post_and_wrapper_guard" {
+    let buf1 = std.bytes.Bytes.new()
+    buf1.push_str("<html><head><title>Outer Estuary Sonar Survey Report</title></head><body>")
+    buf1.push_str("<div class=\"post\">")
+    buf1.push_str("<p>Marine hydrographers completed a three-week sonar survey along the outer estuary channel to map winter silt accumulation near commercial ferry berths and mooring buoys.</p>")
+    buf1.push_str("<p>Updated depth contours show stable navigation clearance across the primary shipping lane, though two shallow shoals near the eastern breakwater shifted slightly westward after February gales. Harbor pilots will receive revised digital chart overlays before the spring cargo schedule begins.</p>")
+    buf1.push_str("</div>")
+    buf1.push_str("<div id=\"sidebar-wrapper\"><h2>RSS Feed</h2><h2>Featured Events</h2>")
+    buf1.push_str("<p>Spring Community Workshop Series: Join regional volunteers at the civic pavilion every Saturday morning for hands-on bicycle repair clinics, seed swaps, and neighborhood tool-lending orientations open to residents of all ages. Harbor Lantern Festival Preview: Local musicians, culinary vendors, and waterfront historical societies gather along the promenade next Friday evening to showcase traditional boatbuilding crafts, acoustic sets, and guided twilight pier walks.</p>")
+    buf1.push_str("<p>Regional Makers Market and Print Fair: More than forty independent ceramicists, letterpress printers, woodworkers, and textile weavers return to the old freight depot for a two-day showcase featuring live demonstrations and youth sketching tables. Autumn Trail Stewardship Orientation: Park rangers and watershed stewards host an informational evening briefing covering footbridge maintenance, native meadow restoration, invasive vine clearing, and weekend volunteer carpools across county reserves.</p>")
+    buf1.push_str("<p>Public Library Archival Open House: Curators open the climate-controlled map room to display nineteenth-century railway atlases, hand-tinted municipal panoramas, and historic newspaper bindings digitized during the winter preservation grant. Winter Chamber Music Subscription Drive: Reserve seasonal seating passes for five intimate Sunday afternoon recitals performed by visiting string quartets inside the restored conservatory hall, complete with post-concert composer conversations and reception notes.</p>")
+    buf1.push_str("</div></body></html>")
+    let html1: str = bytes_to_str_safe(buf1)
+
+    let plain1: str = extract_plain_text(html1)
+    assert plain1.contains("Marine hydrographers completed a three-week sonar survey along the outer estuary channel")
+    assert plain1.contains("Harbor pilots will receive revised digital chart overlays before the spring cargo schedule begins.")
+    assert !plain1.contains("RSS Feed")
+    assert !plain1.contains("Featured Events")
+    assert !plain1.contains("Spring Community Workshop Series")
+    assert !plain1.contains("Winter Chamber Music Subscription Drive")
+
+    let res1: HtmlResult = extract_html(html1)
+    assert res1.markdown.contains("Marine hydrographers completed a three-week sonar survey along the outer estuary channel")
+    assert res1.markdown.contains("Harbor pilots will receive revised digital chart overlays before the spring cargo schedule begins.")
+    assert !res1.markdown.contains("RSS Feed")
+    assert !res1.markdown.contains("Featured Events")
+    assert !res1.markdown.contains("Spring Community Workshop Series")
+    assert !res1.markdown.contains("Winter Chamber Music Subscription Drive")
+
+    let nav_chrome: str = "<nav><a href=\"/\">Home</a> <a href=\"/docs\">Documentation Portal</a> <a href=\"/guides\">Engineering Guides</a> <a href=\"/status\">Cluster Status Dashboard</a> <a href=\"/about\">About the Platform</a></nav>"
+    let wrap_prose: str = "<p>Subsurface geothermal wells supply district heating loops with steady base-load thermal energy throughout extended winter cold snaps without relying on peak fossil fuel boilers.</p><p>Automated manifold sensors balance return-water temperatures across sixteen neighborhood heat exchangers while archiving hourly efficiency metrics on example.org for municipal auditors.</p>"
+
+    let buf2a = std.bytes.Bytes.new()
+    buf2a.push_str("<html><head><title>District Heating Loop Notes</title></head><body>")
+    buf2a.push_str(nav_chrome)
+    buf2a.push_str("<div class=\"page-wrapper has-sidebar\">")
+    buf2a.push_str(wrap_prose)
+    buf2a.push_str("</div></body></html>")
+    let html2a: str = bytes_to_str_safe(buf2a)
+
+    let plain2a: str = extract_plain_text(html2a)
+    assert plain2a.contains("Subsurface geothermal wells supply district heating loops")
+    assert plain2a.contains("Automated manifold sensors balance return-water temperatures")
+    assert !plain2a.contains("Cluster Status Dashboard")
+
+    let res2a: HtmlResult = extract_html(html2a)
+    assert res2a.markdown.contains("Subsurface geothermal wells supply district heating loops")
+    assert res2a.markdown.contains("Automated manifold sensors balance return-water temperatures")
+    assert !res2a.markdown.contains("Cluster Status Dashboard")
+
+    let buf2b = std.bytes.Bytes.new()
+    buf2b.push_str("<html><head><title>District Heating Loop Notes</title></head><body>")
+    buf2b.push_str(nav_chrome)
+    buf2b.push_str("<div class=\"wrapper sidebar-right\">")
+    buf2b.push_str(wrap_prose)
+    buf2b.push_str("</div></body></html>")
+    let html2b: str = bytes_to_str_safe(buf2b)
+
+    let plain2b: str = extract_plain_text(html2b)
+    assert plain2b.contains("Subsurface geothermal wells supply district heating loops")
+    assert plain2b.contains("Automated manifold sensors balance return-water temperatures")
+    assert !plain2b.contains("Cluster Status Dashboard")
+
+    let res2b: HtmlResult = extract_html(html2b)
+    assert res2b.markdown.contains("Subsurface geothermal wells supply district heating loops")
+    assert res2b.markdown.contains("Automated manifold sensors balance return-water temperatures")
+    assert !res2b.markdown.contains("Cluster Status Dashboard")
+}
+
+test "test_wave32d_camelcase_articletext_short_descent_and_portal_fallback_preserved" {
+    let buf1 = std.bytes.Bytes.new()
+    buf1.push_str("<html><head><title>Kernel Scheduler Notes</title></head><body>")
+    buf1.push_str("<div class=\"NavMenu\"><ul>")
+    buf1.push_str("<li><a href=\"/front\">Front Page</a></li>")
+    buf1.push_str("<li><a href=\"/kernel\">Kernel Index</a></li>")
+    buf1.push_str("<li><a href=\"/security\">Security Alerts</a></li>")
+    buf1.push_str("<li><a href=\"/archives\">Weekly Archives</a></li>")
+    buf1.push_str("<li><a href=\"/distros\">Distribution News</a></li>")
+    buf1.push_str("<li><a href=\"/devel\">Development Log</a></li>")
+    buf1.push_str("<li><a href=\"/calendar\">Calendar Events</a></li>")
+    buf1.push_str("<li><a href=\"/subscribe\">Subscribe Today</a></li>")
+    buf1.push_str("<li><a href=\"/faq\">Subscriber FAQ</a></li>")
+    buf1.push_str("</ul></div>")
+    buf1.push_str("<div class=\"MidCol\"><div class=\"PageHeadline\"><h1>Kernel Scheduler Notes</h1></div>")
+    buf1.push_str("<div class=\"ArticleText\"><p>The latest scheduler patchset refines wakeup placement heuristics on asymmetric multi-core processors by tracking recent cache-domain residence alongside per-task utilization averages. Early microbenchmarks indicate noticeably tighter tail latencies for short interactive tasks without penalizing sustained throughput on heavily loaded compilation workloads.</p></div>")
+    buf1.push_str("</div></body></html>")
+    let html1: str = bytes_to_str_safe(buf1)
+
+    let plain1: str = extract_plain_text(html1)
+    assert plain1.contains("The latest scheduler patchset refines wakeup placement heuristics")
+    assert plain1.contains("noticeably tighter tail latencies for short interactive tasks")
+    assert !plain1.contains("Front Page")
+    assert !plain1.contains("Kernel Index")
+    assert !plain1.contains("Subscribe Today")
+
+    let res1: HtmlResult = extract_html(html1)
+    assert res1.markdown.contains("The latest scheduler patchset refines wakeup placement heuristics")
+    assert res1.markdown.contains("noticeably tighter tail latencies for short interactive tasks")
+    assert !res1.markdown.contains("Front Page")
+    assert !res1.markdown.contains("Kernel Index")
+    assert !res1.markdown.contains("Subscribe Today")
+
+    let html2: str = "<html><head><title>Ring Buffer Note</title></head><body><div><div class=\"box\"><p>Compact ring buffers avoid heap fragmentation during bursty telemetry ingestion. When producers and consumers advance monotonic indices cleanly, cache-line contention drops sharply across every worker core.</p></div><div><span>Catalog:</span> <span>2026</span> <span>|</span> <span>Section:</span> <span>Systems</span> <span>|</span> <span>Tags:</span> <a href=\"/t1\">deterministic</a> <span>|</span> <span>Topic:</span> <a href=\"/t2\">html-parsers</a> <span>|</span> <span>Index</span></div></div></body></html>"
+
+    let plain2: str = extract_plain_text(html2)
+    assert plain2.contains("Compact ring buffers avoid heap fragmentation during bursty telemetry ingestion.")
+    assert plain2.contains("cache-line contention drops sharply across every worker core.")
+    assert !plain2.contains("Catalog:")
+    assert !plain2.contains("html-parsers")
+    assert !plain2.contains("deterministic")
+
+    let res2: HtmlResult = extract_html(html2)
+    assert res2.markdown.contains("Compact ring buffers avoid heap fragmentation during bursty telemetry ingestion.")
+    assert res2.markdown.contains("cache-line contention drops sharply across every worker core.")
+    assert !res2.markdown.contains("Catalog:")
+    assert !res2.markdown.contains("html-parsers")
+    assert !res2.markdown.contains("deterministic")
+
+    let buf3 = std.bytes.Bytes.new()
+    buf3.push_str("<html><head><title>Daily Engineering Link Digest</title></head><body><main>")
+    buf3.push_str("<p>Welcome to our daily engineering link digest.</p>")
+    buf3.push_str("<ul class=\"links\">")
+    let k: u64 = 1
+    while k <= 15 {
+        buf3.push_str("<li><a href=\"https://example.org/digest/")
+        buf3.push_u64(k)
+        buf3.push_str("\">Engineering Digest Item ")
+        buf3.push_u64(k)
+        buf3.push_str(": Deterministic Arena Allocation and Zero-Copy Parsing</a></li>")
+        k += 1
+    }
+    buf3.push_str("</ul></main></body></html>")
+    let html3: str = bytes_to_str_safe(buf3)
+
+    let plain3: str = extract_plain_text(html3)
+    assert plain3.contains("Engineering Digest Item 1: Deterministic Arena Allocation and Zero-Copy Parsing")
+    assert plain3.contains("Engineering Digest Item 15: Deterministic Arena Allocation and Zero-Copy Parsing")
+
+    let res3: HtmlResult = extract_html(html3)
+    assert res3.markdown.contains("Engineering Digest Item 1: Deterministic Arena Allocation and Zero-Copy Parsing")
+    assert res3.markdown.contains("Engineering Digest Item 15: Deterministic Arena Allocation and Zero-Copy Parsing")
+    assert res3.clean_bytes > 800
+}

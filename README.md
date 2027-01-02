@@ -17,7 +17,7 @@
   <a href="https://github.com/tedin7/setaccio-html/actions/workflows/ci.yml"><img src="https://github.com/tedin7/setaccio-html/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://bloodpkg.org/pkg/tedin7/setaccio-html/"><img src="https://img.shields.io/badge/BloodPkg-setaccio__html-c41e3a.svg" alt="BloodPkg"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
-  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/blood-0.0.28%20pre--alpha-e3142b.svg" alt="Blood"></a>
+  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/blood-0.0.30%20pre--alpha-e3142b.svg" alt="Blood"></a>
   <a href="#capabilities-memory--operational-guardrails"><img src="https://img.shields.io/badge/caps-%5B%5D%20zero%20I%2FO-2ea043.svg" alt="Capabilities"></a>
 </p>
 
@@ -32,14 +32,14 @@
 
 **Fast, 100% deterministic HTML-to-Markdown, plain-text, table, and metadata extractor written in pure [Blood](https://github.com/anomalyco/blood).**
 
-Zero neural networks, zero ML weights, zero external dependencies, zero `unsafe`, zero FFI, and **`caps: []`**. Compiles to a **`485.5 KiB` (x86_64)** / **`378.5 KiB` (aarch64)** stripped native binary designed for AI agents, crawlers, search indexing, and RAG pipelines.
+Zero neural networks, zero ML weights, zero external dependencies, zero `unsafe`, zero FFI, and **`caps: []`**. Compiles to a **`664.6 KiB` (x86_64, `blood 0.0.30`)** / **`662.5 KiB` (aarch64, `blood 0.0.28`)** stripped native benchmark binary designed for AI agents, crawlers, search indexing, and RAG pipelines.
 
 > **Independent project notice:** Not part of Blood (`anomalyco/blood`). Built and benchmarked with AI assistance.
 
 ## Install
 
 ```sh
-blood pkg add github:tedin7/setaccio-html@v0.4.0 --name setaccio_html
+blood pkg add github:tedin7/setaccio-html@v0.5.0 --name setaccio_html
 ```
 
 ## You need &nbsp;|&nbsp; You write
@@ -47,10 +47,12 @@ blood pkg add github:tedin7/setaccio-html@v0.4.0 --name setaccio_html
 | You need | You write |
 |---|---|
 | Fast plain article body text | `setaccio_html.extract_plain_text(raw_html)` |
+| Plain text including reader comments | `setaccio_html.extract_plain_text_with(raw_html, setaccio_html.extract_options_with_comments())` |
 | DoS-bounded extraction with reason | `setaccio_html.extract_plain_text_detailed(html, ExtractOptions { max_input_bytes: 2097152, max_nodes: 100000, .. })` |
 | Markdown, headings, tables, links & meta | `let res = setaccio_html.extract_html(raw_html)` |
+| Markdown with explicit options | `setaccio_html.extract_html_with(raw_html, setaccio_html.extract_options_for_markdown())` |
 | Full JSON payload for RAG / agents | `std.json.encode(setaccio_html.extract_html(raw_html))` |
-| Flat LCRS arena DOM access | `let dom = setaccio_html.parse_html_dom(raw_html)` |
+| Flat SpanDom arena DOM access | `let dom = setaccio_html.parse_html_dom(raw_html)` |
 
 ## Agent Skill
 
@@ -64,56 +66,64 @@ npx skills add tedin7/setaccio-html
 
 ---
 
-## Highlights (`v0.4.0`)
+## Highlights (`v0.5.0`)
 
-- **React 18/19 Fizz Streaming SSR Rescue (`{p}B:{k}` / `{p}S:{k}`):** Rescues hidden Suspense payloads with an orphan guard against post-hydration templates, WHATWG `hidden="until-found"`, safe `<noscript>` SSR fallback, and `aria-hidden="true"` prose/table/tabpanel preservation.
-- **Zero corpus-level F1 regressions** across all 9 academic corpora (`3,895` unique pages / `3,986` total evaluations): unique-page `W/L/T` (`|ΔF1| > 0.01`) is **`27W / 2L / 3,866T`** (`plain`) and **`28W / 4L / 3,863T`** (`markdown`).
-- **Deterministic Markdown & Code-Block Sanitization:** Post-concatenation danger-tag stripping outside `<pre>` (`dragnet` leaks `6 → 0`, `live_1000` leaks `7 → 0`), dynamic backtick fences, and a `65,536`-cell table grid DoS clamp.
-- **Near-Linear Adversarial Scaling up to `16 MiB` & `100k` Fuzzing:** `0` crashes, `0` leaks, `1.87 MB` Peak RSS (`1.38 MB` on `aarch64`), `1000/1000` bit-exact determinism.
+- **SpanDom Fixed-Slab Arena & 20B `SpanNode`:** Replaces heap-heavy per-node allocations with zero-copy slice spans, delivering **`+24.9%` to `+52.3%`** faster plain extraction and **`+44.4%` to `+61.6%`** faster materialized Markdown (`blood 0.0.30`, `taskset -c 0`, `N=7` interleaved), while slashing `16 MiB` adversarial Peak RSS by **`-58.7%` to `-89.1%`** (`34.2–67.1 MB`) with verified linear `O(N)` scaling to `32 MiB`.
+- **Compact DAAC + 8-Bit Pilot PHF & Structural Precision:** Static Double-Array Aho-Corasick + 8-bit pilot PHF matchers pair with a Merkle card-schema recirculation sieve, a 5-signal trailing author-bio discriminator, and Q3 UTF-8 SNEU + media-discounted `T_eff` scoring (`dragnet_content` `+2.13 pt` / macro `+3.20 pt`, `cetd700_na50c` `+2.46 pt`, `gt2017` `+1.80 pt`, `l3s621` `+1.54 pt`, `sh_obf91` `+0.89 pt`, `sh_hold91` `+0.75 pt`).
+- **Opt-In Comment Threads (`include_comments`):** New `ExtractOptions.include_comments`, `extract_options_with_comments()`, and `extract_options_for_markdown()` keep default article extraction clean while lifting comment-inclusive corpora (`dragnet` `0.8997` plain / `0.9018` md, `cetd700` `0.9368` / `0.9382`, `cleaneval` `0.9076` / `0.9086`).
+- **Bit-Exact Determinism & 4-Mode Fuzzing:** **`0 / 16,216`** determinism diffs across all 9 academic corpora + `blind68` × 4 modes on `blood 0.0.30` (`104/104` `--release` tests, `0` lint), plus **`20,000`** disjoint multi-size (`1–256 KiB`, `300.93 MB`) 4-mode fuzz cases with `0` crashes, `0` danger leaks, `0` NBSP leaks, and `0 / 4,000` determinism diffs.
 
-## Cross-Language Benchmarks
+## Benchmarks (`v0.4.0 → v0.5.0`)
 
-Full methodology and paired `P`/`R`/`F1`/`p10`/`W/L/T` tables live in [`bench/BENCHMARK.md`](bench/BENCHMARK.md).
+Full methodology, paired `P`/`R`/`F1`/`p10`/`W/L/T` tables, and cross-language baselines live in [`bench/BENCHMARK.md`](bench/BENCHMARK.md). All `v0.5.0` accuracy and determinism numbers are verified on `blood 0.0.30` (`0 / 16,216` diffs across all 9 academic corpora + `blind68` × 4 modes).
 
-| Corpus (`N`, `v0.4.0` Role) | `sp` `v0.3.0 → v0.4.0` F1 | `sm` `v0.3.0 → v0.4.0` F1 | `sp` W/L/T (`|Δ|>1%`) | `lk` (`sp / sm`) | Top Reference Rivals (`v0.3.0`) |
-|---|---:|---:|---:|---:|---|
-| `cleanportaleval` (`71`, `zero_inspected_v040`) | `0.9474 → 0.9474` | **`0.9485 → 0.9485`** | `0 / 0 / 71` | `0 / 0` | `pf 0.9350`, `ds 0.9345` |
-| `readability` (`115`, `zero_inspected_v040`) | `0.9526 → 0.9528` | `0.9613 → 0.9615` | `1 / 0 / 114` | `2* / 2*` | `ds 0.9966`, `go 0.9435` |
-| `cleaneval` (`738`, `zero_inspected_v040`) | `0.9044 → 0.9044` | **`0.9069 → 0.9069`** | `0 / 0 / 738` | `2* / 2*` | `ds 0.8900`, `py 0.8799` |
-| `sh_hold91` (`91`, post-hoc) | `0.9524 → 0.9627` | `0.9412 → 0.9514` | `1 / 0 / 90` | `0 / 0` | `gf 0.9623`, `pf 0.9613` |
-| `cetd` (`700`, post-hoc) | `0.9108 → 0.9115` | `0.9124 → 0.9131` | `6 / 1 / 693` | `0 / 0` | `py 0.9214`, `ds 0.9191` |
-| `l3s-gn1` (`621`, post-hoc) | `0.9016 → 0.9016` | `0.9031 → 0.9032` | `1 / 1 / 619` | `0 / 0` | `ds 0.9273`, `go 0.9056` |
-| `gt2017` (`180`, post-hoc) | **`0.8505 → 0.8505`** | `0.8434 → 0.8434` | `0 / 0 / 180` | **`0 / 0`** | `pf 0.8466`, `rs 0.8420` |
-| `dragnet` (`1,379`, post-hoc) | `0.8540 → 0.8582` | `0.8569 → 0.8610` | **`18 / 0 / 1361`** | **`0 / 0`** | `py 0.8972`, `go 0.8652` |
+| Corpus (`N`) | Plain `v0.4.0 → v0.5.0` F1 | Plain `Δ` (`W/L/T`) | Markdown `v0.5.0` F1 | `+comments` (`plain / md`) |
+|---|---:|---:|---:|---:|
+| `sh_hold91` (`91`) | `0.9627 → 0.9702` | **`+0.75 pt`** (`12/1/78`) | `0.9585` | `0.9584 / 0.9466` |
+| `sh_obf91` (`91`) | `0.9410 → 0.9499` | **`+0.89 pt`** (`24/3/64`) | `0.9356` | `0.9499 / 0.9356` |
+| `gt2017` (`180`) | `0.8505 → 0.8685` | **`+1.80 pt`** (`21/13/146`) | `0.8600` | `0.8569 / 0.8486` |
+| `l3s621` (`621`) | `0.9016 → 0.9170` | **`+1.54 pt`** (`184/53/384`) | `0.9182` | `0.9082 / 0.9092` |
+| `cetd700` (`700`) | `0.9115 → 0.9175` | **`+0.60 pt`** (`126/61/513`) | `0.9187` | **`0.9368 / 0.9382`** |
+| `cetd700_na50c` (`132`, non-ASCII) | `0.8919 → 0.9165` | **`+2.46 pt`** | — | — |
+| `read115` (`115`) | `0.9528 → 0.9550` | **`+0.22 pt`** (`7/7/101`) | `0.9634` | `0.9475 / 0.9545` |
+| `cleanportaleval` (`71`) | `0.9474 → 0.9447` | `-0.27 pt` (`4/5/62`) | `0.9481` | `0.9122 / 0.9156` |
+| `cleaneval` (`738`) | `0.9044 → 0.9037` | `-0.07 pt` (`237/117/384`) | `0.9047` | **`0.9076 / 0.9086`** |
+| `dragnet_content` (`1,379`, content-only GT) | `0.8760 → 0.8973` | **`+2.13 pt`** (`222/96/1061`, macro `+3.20 pt`) | `0.9000` | `0.8327 / 0.8353` |
+| `dragnet` (`1,379`, content+comments GT) | `0.8582 → 0.8404` | `-1.78 pt` (comments pruned by default) | `0.8433` | **`0.8997 / 0.9018`** |
 
-- **Throughput:** `live_1000` `108.33 MiB/s` plain / `93.08 MiB/s` markdown (`30.9×` vs `py-traf 1t` `3.57 MiB/s`); bare-metal `aarch64` `live_20` `91.21 MiB/s` plain / `6.75 MB` Peak RSS.
-- **Binary size:** `485.5 KiB` (x86_64) / `378.5 KiB` (aarch64) vs `dom_smoothie` (`2.16 MB`), `rs-trafilatura` (`5.35 MB`), `go-trafilatura` (`13.12 MB`).
+- **Single-core x86_64 throughput (`blood 0.0.30`, `taskset -c 0`, `N=7` interleaved):** **`+24.9%` to `+52.3%`** faster plain (`sh_hold91` **`105.91 MiB/s`**, `cetd700` **`60.78 MiB/s`**, `blind68` **`56.73 MiB/s`**, `dragnet` **`55.86 MiB/s`**) and **`+44.4%` to `+61.6%`** faster materialized Markdown (`sh_hold91` **`100.15 MiB/s`**, `cetd700` **`60.30 MiB/s`**, `blind68` **`56.26 MiB/s`**, `dragnet` **`52.44 MiB/s`**).
+- **ARM64 userspace Linux (`live_20`, `N=5` interleaved, `blood 0.0.28`):** **`90.96 MiB/s`** plain (`+52.5%`, `5.5 MB` Peak RSS) / **`79.08 MiB/s`** Markdown (`+52.1%`, `5.9 MB` Peak RSS).
+- **16–32 MiB Peak RSS & linear `O(N)` scaling (`blood 0.0.30`):** 16 MiB Peak RSS slashed `-58.7%` to `-89.1%` (`deep_nest 34.5 MB`, `attr_storm 34.2 MB`, `misnested_fmt 34.2 MB`, `card_grid 43.0 MB`, `misnested_txt 47.8 MB`, `colspan_bomb 67.1 MB`); 32 MiB scaling verified linear (`colspan_bomb 16→32M = 1.91×`, `misnested_fmt 16→32M = 1.47×`).
+- **Stripped binary size (`sh_runner.main`):** **`664.6 KiB`** (`680,504 B`, x86_64 on `blood 0.0.30`) / **`662.5 KiB`** (`678,408 B`, aarch64 on `blood 0.0.28`).
 
 ## Public API Reference
 
 - `extract_html(raw_html: str) -> HtmlResult` / `extract_html_with(raw_html: str, opts: ExtractOptions) -> HtmlResult`
 - `extract_plain_text(raw_html: str) -> str` / `extract_plain_text_with(...)` / `extract_plain_text_detailed(...) -> PlainTextResult`
+- Option constructors: `default_extract_options()`, `extract_options_for_markdown()`, `extract_options_with_comments()` (`ExtractOptions.include_comments: bool`)
 - Low-level: `parse_html_dom`, `parse_html_dom_with`, `select_main_content`, `html_node_tag`, `html_get_attr`, `html_has_attr`, `is_pruned_element`, `decode_html_entities`
 - Types (`@derive(std.Json)`): `PlainTextResult`, `HtmlResult`, `HtmlTable`, `HtmlLink`, `HtmlMeta`, plus `ExtractOptions`, `TruncationReason`, `HtmlDom`.
 
 ## Capabilities, Memory & Operational Guardrails
 
 - **`caps: []`**, zero `unsafe`, zero FFI, zero third-party packages.
-- Multi-MiB dense inputs expand `~7×–25×` Peak RSS; multi-tenant services should always set explicit `ExtractOptions { max_input_bytes, max_nodes, .. }`.
+- SpanDom keeps 16 MiB adversarial inputs to `34.2–67.1 MB` Peak RSS (`-58.7%` to `-89.1%` vs `v0.4.0`), but multi-tenant services should still set explicit `ExtractOptions { max_input_bytes, max_nodes, .. }`.
 - `elapsed_us` stays `0` inside `extract_html` so callers never have to grant `.Clock`.
 
-## Known Limitations (`v0.4.0`)
+## Known Limitations (`v0.5.0`)
 
 - Static/SSR HTML input only (no JS execution); UTF-8 input expected.
-- No blind modern-SSR holdout yet (planned for `v0.5.0`).
-- `cetd.non_ascii_sub` (`0.8913`) and `dragnet` (`0.8582`) trail heavier multi-pass rivals on some slices.
-- Built and verified with Blood `0.0.28` (`46/46` tests passing).
+- Opt-in `md+cmt` (`include_comments: true` with Markdown) incurs **`-13.4%` to `-33.9%`** throughput overhead and up to **`+36.8%`** Peak RSS vs default Markdown; comment recovery relies primarily on unobfuscated DOM comment class/id tokens and can retain small comment-widget chrome shells on some publisher templates.
+- Static boilerplate/comment matcher tables contain legacy CMS, third-party CMP/ad/comment widget, and platform CSS tokens (e.g., MediaWiki, GitHub, WordPress, Blogger, MailOnline CMP/ad classes, OneTrust, Cookiebot, Disqus, Coral, Outbrain, Taboola); there are zero publisher/benchmark domain URL rules (only generic social/author-profile URL patterns).
+- Multi-size 4-mode fuzzing (`20,000` cases, `300.93 MB`) uses a structured template-combinatorial grammar over valid UTF-8 (omits the `4–8 KiB` band and checks 2-run determinism on `4,000/20,000` cases), rather than coverage-guided mutation over arbitrary raw bytes.
+- `blind_modern_holdout` (`68` pages, `20.40 MiB`) was frozen prior to `v0.5.0` extraction changes but evaluated post-hoc against a `trafilatura 2.4.0` silver reference (not human ground truth; plain macro-F1 `0.8690 → 0.8807`, 95% bootstrap CI `[-0.0039, +0.0336]`, spans zero).
+- Built and verified with Blood `0.0.30` (`104/104` `--release` tests passing, `0` lint findings).
 
 ## Reproducing Verification & Benchmarks
 
 ```sh
 blood load . && blood check --all-errors && blood lint && blood test --release
-python3 bench/run_benchmark.py --fetch --html-dir /tmp/setaccio_bench_pages --iters 5
+python3 bench/run_benchmark.py --fetch --html-dir ./bench_pages --iters 5
 ```
 
 ## License

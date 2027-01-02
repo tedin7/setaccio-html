@@ -5,31 +5,38 @@
 ## Package
 
 - Repo: https://github.com/tedin7/setaccio-html
-- Package name: `setaccio_html` (`v0.4.0`)
+- Package name: `setaccio_html` (`v0.5.0`)
 - Capabilities: `caps: []` (zero filesystem, network, process, FFI, or `unsafe`)
-- Dependencies: none (Blood stdlib only)
+- Dependencies: none (Blood stdlib only, zero ML)
 - License: MIT
-- Toolchain: Blood `0.0.28`
+- Toolchain: Blood `0.0.30` (`104/104` `--release` tests, `0` lint findings)
+- Stripped benchmark binary (`sh_runner.main`): `664.6 KiB` (`680,504 B`, x86_64 on `blood 0.0.30`) / `662.5 KiB` (`678,408 B`, aarch64 on `blood 0.0.28`)
 
 ## Install
 
 ```sh
-blood pkg add github:tedin7/setaccio-html@v0.4.0 --name setaccio_html
+blood pkg add github:tedin7/setaccio-html@v0.5.0 --name setaccio_html
 ```
 
 ## Key API
 
-- `types.blood`: `HtmlResult`, `PlainTextResult`, `HtmlMeta`, `HtmlTable`, `HtmlLink`, `ExtractOptions`, `TruncationReason`, `default_extract_options()`, `extract_options_for_markdown()`, `truncation_reason_str(r)`
+- `types.blood`: `HtmlResult`, `PlainTextResult`, `HtmlMeta`, `HtmlTable`, `HtmlLink`, `ExtractOptions` (with `include_comments: bool`), `TruncationReason`, `default_extract_options()`, `extract_options_for_markdown()`, `extract_options_with_comments()`, `truncation_reason_str(r)`
 - `html_dom.blood`: `parse_html_dom(html)`, `parse_html_dom_with(html, max_input_bytes, max_nodes)`, `decode_html_entities(s)`, `html_node_tag(node)`, `html_get_attr(dom, node_idx, attr_name)`, `html_has_attr(dom, node_idx, attr_name)`, `extract_safe_noscript_html(raw_html, max_input_bytes)`
 - `html_clean.blood`: `is_pruned_element(dom, node_idx)`, `select_main_content(dom)`
 - `html_extract.blood`: `extract_plain_text(raw_html)`, `extract_plain_text_with(raw_html, opts)`, `extract_plain_text_detailed(raw_html, opts)`, `extract_html(raw_html)`, `extract_html_with(raw_html, opts)`
 
+## Architecture & Verified `v0.5.0` Characteristics
+
+- SpanDom fixed-slab arena & 20B `SpanNode` (`-58.7%` to `-89.1%` 16 MiB Peak RSS vs `v0.4.0`; linear `O(N)` scaling verified to `32 MiB`).
+- Compact DAAC + 8-bit pilot PHF static matchers, Merkle card-schema recirculation sieve, 5-signal trailing author-bio discriminator, Q3 UTF-8 SNEU & media-discounted `T_eff` scoring, and opt-in `include_comments` mode.
+- Single-core x86_64 (`blood 0.0.30`, `taskset -c 0`, `N=7` interleaved): `+24.9%` to `+52.3%` faster plain (`sh_hold91 105.91 MiB/s`, `dragnet 55.86 MiB/s`, `cetd700 60.78 MiB/s`, `blind68 56.73 MiB/s`), `+44.4%` to `+61.6%` faster materialized Markdown (`sh_hold91 100.15 MiB/s`, `dragnet 52.44 MiB/s`). ARM64 userspace Linux (`live_20`, `blood 0.0.28`): `90.96 MiB/s` plain (`5.5 MB` RSS) / `79.08 MiB/s` Markdown (`5.9 MB` RSS).
+- Determinism & fuzzing: `0 / 16,216` diffs across 9 academic corpora + `blind68` × 4 modes; `20,000` disjoint multi-size (`1–256 KiB`, `300.93 MB`) template-combinatorial 4-mode fuzz cases (`0` crashes, `0` danger leaks, `0` NBSP leaks, `0 / 4,000` determinism diffs).
+- Known caveats: `md+cmt` (`include_comments: true` with Markdown) incurs `-13.4%` to `-33.9%` speed and up to `+36.8%` Peak RSS vs default Markdown; static tables include legacy CMS/ad-widget/platform CSS tokens (zero publisher/benchmark domain URL rules); `blind_modern_holdout` (`68` pages) is a post-hoc silver-reference evaluation (`trafilatura 2.4.0`), not human ground truth.
+
 ## Development
 
 ```sh
-blood check --all-errors
-blood lint
-BLOOD_NO_VERDICT_CACHE=1 blood test
+blood load . && blood check --all-errors && blood lint && blood test --release
 ```
 
 ## Docs

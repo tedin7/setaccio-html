@@ -1592,6 +1592,88 @@ priv fn header_has_prose_body(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
     res.found
 }
 
+priv fn is_block_layout_cell(dom: HtmlDom, keep: [bool], td_idx: u64) -> bool {
+    let stack: Vec<u64> = []
+    let tmp_ch: Vec<u64> = []
+    let rch: u64 = dom.nodes[td_idx].first_child.to_u64()
+    while rch != 0 && tmp_ch.len() < 128 {
+        if keep[rch] {
+            tmp_ch.push(rch)
+        }
+        rch = dom.nodes[rch].next_sibling.to_u64()
+    }
+    let k: u64 = tmp_ch.len()
+    while k > 0 {
+        k -= 1
+        stack.push(tmp_ch[k])
+    }
+    let br_count: u64 = 0
+    let has_div: bool = false
+    let visited: u64 = 0
+    while stack.len() > 0 && visited < 128 {
+        let cur: u64 = stack.pop() catch { NotFound => break }
+        if !keep[cur] {
+            continue
+        }
+        visited += 1
+        let nd: HtmlNode = dom.nodes[cur]
+        if nd.kind != .Element {
+            continue
+        }
+        let tag: str = nd.text
+        if tag == "p" || tag == "h1" || tag == "h2" || tag == "h3"
+            || tag == "h4" || tag == "h5" || tag == "h6"
+            || tag == "ul" || tag == "ol" || tag == "blockquote"
+            || tag == "pre" || tag == "table" || tag == "figure"
+            || tag == "section" || tag == "article"
+        {
+            return true
+        }
+        if tag == "br" {
+            br_count += 1
+            if br_count >= 2 {
+                return true
+            }
+            continue
+        }
+        if tag == "div" {
+            has_div = true
+        }
+        let rem: u64 = if stack.len() < 128 { 128 - stack.len() } else { 0 }
+        if rem == 0 {
+            continue
+        }
+        tmp_ch.clear()
+        let ch: u64 = nd.first_child.to_u64()
+        while ch != 0 && tmp_ch.len() < rem {
+            if keep[ch] {
+                tmp_ch.push(ch)
+            }
+            ch = dom.nodes[ch].next_sibling.to_u64()
+        }
+        let ci: u64 = tmp_ch.len()
+        while ci > 0 {
+            ci -= 1
+            stack.push(tmp_ch[ci])
+        }
+    }
+    if !has_div {
+        return false
+    }
+    let p: u64 = dom.nodes[td_idx].parent.to_u64()
+    let steps: u64 = 0
+    while p != 0 && steps < 3 {
+        let pnd: HtmlNode = dom.nodes[p]
+        if pnd.kind == .Element && pnd.text == "table" {
+            let tbl_chars: u64 = count_node_non_ws_bounded(dom, keep, p, 400, 0, false)
+            return is_structural_layout_table(dom, p, tbl_chars)
+        }
+        p = pnd.parent.to_u64()
+        steps += 1
+    }
+    false
+}
+
 priv fn emit_plain_text_node(
     dom: HtmlDom,
     keep: [bool],
@@ -1703,6 +1785,15 @@ priv fn emit_plain_text_node(
         return cur
     }
     if tag == "td" || tag == "th" {
+        if tag == "td" && is_block_layout_cell(dom, keep, idx) {
+            let cur: PlainState = emit_plain_nl(st, mut out)
+            let ch: u64 = nd.first_child.to_u64()
+            while ch != 0 {
+                cur = emit_plain_text_node(dom, keep, ch, skip_h1, skip_figure, in_code, cur, mut out)
+                ch = dom.nodes[ch].next_sibling.to_u64()
+            }
+            return emit_plain_nl(cur, mut out)
+        }
         let cell: str = extract_node_text(dom, keep, idx)
         if !cell.is_empty() {
             return emit_plain_text_collapsed(cell, st, mut out)

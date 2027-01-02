@@ -1258,3 +1258,98 @@ test "v050_gallery_caption_chrome_pruned_when_figures_disabled_and_kept_in_markd
     assert res.markdown.contains("autonomous ocean gliders")
     assert res.markdown.contains("Expedition vessel moored")
 }
+
+test "v050_obfuscated_div_p_article_not_pruned_as_comments" {
+    let block: str = "<div><p>Substantive article paragraph examining regional rail electrification milestones, station accessibility upgrades, and long-term maintenance funding commitments across coastal transit corridors with full <a href=\"https://example.org/docs/guide\">reference guide</a> documentation.</p></div>"
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<div class=\"x_a1b2\">")
+    let i: u64 = 0
+    while i < 5 {
+        buf.push_str(block)
+        i += 1
+    }
+    buf.push_str("</div>")
+    let html: str = bytes_to_str_safe(buf)
+    let plain: str = extract_plain_text(html)
+
+    let needle: str = "Substantive article paragraph"
+    let nlen: u64 = needle.len()
+    let hlen: u64 = plain.len()
+    let count: u64 = 0
+    if hlen >= nlen {
+        let limit: u64 = hlen - nlen
+        let pos: u64 = 0
+        while pos <= limit {
+            let k: u64 = 0
+            let matched: bool = true
+            while k < nlen && matched {
+                if plain.byte(pos + k) != needle.byte(k) {
+                    matched = false
+                }
+                k += 1
+            }
+            if matched {
+                count += 1
+                pos += nlen
+            } else {
+                pos += 1
+            }
+        }
+    }
+    assert count == 5
+}
+
+test "v050_obfuscated_structural_comment_section_pruned_in_default" {
+    let html: str = "<div class=\"x_main\"><div class=\"x_body\"><p>Core investigative article explaining infrastructure upgrades across coastal transit lines, modernized signaling controls, and regional commuter schedules.</p><p>Second substantive paragraph confirming multi-year project funding, engineering milestones, and independent safety audits across twelve coastal stations.</p><p>Third substantive paragraph summarizing passenger capacity forecasts and timetable reliability improvements expected next autumn.</p></div><div class=\"x_c999\"><h2>Top Rated Comments</h2><div class=\"x_item\"><span>User1</span><a href=\"https://forums.example.org/thread/1#comment-101\">Permalink</a><p>Comment one discussing transit timelines in detail with several observations about weekend commuter frequencies, platform crowding, and fare integration across neighboring municipalities.</p></div><div class=\"x_item\"><span>User2</span><a href=\"https://forums.example.org/thread/1#comment-102\">Permalink</a><p>Comment two discussing station capacity in detail with personal notes on bicycle storage racks, elevator reliability, and shelter coverage during heavy winter storms.</p></div><div class=\"x_item\"><span>User3</span><a href=\"https://forums.example.org/thread/1#comment-103\">Permalink</a><p>Comment three discussing rail speeds in detail with comparisons to older diesel locomotives, electrification overhead clearances, and acoustic barriers along residential corridors.</p></div><div class=\"x_item\"><span>User4</span><a href=\"https://forums.example.org/thread/1#comment-104\">Permalink</a><p>Comment four discussing ticket fares in detail with feedback on monthly commuter passes, off-peak family discounts, and contactless gate validation times.</p></div></div></div>"
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Core investigative article")
+    assert !plain.contains("Comment one discussing")
+    assert !plain.contains("Top Rated Comments")
+}
+
+test "v050_obfuscated_newsletter_email_form_wrapper_and_share_links_pruned" {
+    let html: str = "<article><p>Detailed report on semiconductor supply chain resilience across Asia and Europe.</p><p>Second paragraph reviewing capital expenditure plans through 2030.</p><div class=\"x_nl\"><p>Sign up for our daily morning briefing delivered straight to your inbox.</p><form class=\"x_f\"><input type=\"email\" placeholder=\"Email\"><button>Subscribe</button></form></div><ul class=\"x_sh\"><li><a href=\"https://twitter.com/intent/tweet?url=x\">Twitter</a></li><li><a href=\"https://www.facebook.com/sharer/sharer.php?u=x\">Facebook</a></li></ul></article>"
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("semiconductor supply chain resilience")
+    assert !plain.contains("daily morning briefing")
+    assert !plain.contains("Twitter")
+
+    let webforms_html: str = "<form id=\"aspnetForm\"><article><h1>Page</h1><p>Real prose paragraph inside webforms page wrapper.</p><p>Second paragraph.</p><p>Third paragraph.</p><p>Fourth paragraph.</p><p>Fifth paragraph.</p><input type=\"email\" name=\"footer_email\"></article></form>"
+    let webforms_plain: str = extract_plain_text(webforms_html)
+    assert webforms_plain.contains("Real prose paragraph inside webforms")
+}
+
+test "v050_non_body_microdata_span_stripped_while_articlebody_span_kept" {
+    let html: str = "<article><span itemprop=\"articleBody\"><p>Body text inside schema articleBody span must survive cleanly.</p><p>Second substantive paragraph confirming retention.</p></span><span itemprop=\"url\">https://example.org/canonical-raw-url</span><span itemprop=\"datePublished\">2026-01-01T12:00:00Z</span></article>"
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Body text inside schema articleBody")
+    assert !plain.contains("canonical-raw-url")
+    assert !plain.contains("2026-01-01T12:00:00Z")
+}
+
+test "v050_html4_layout_table_descends_and_preserves_newlines_while_data_table_stays_intact" {
+    let layout_html: str = "<table><tr><td id=\"left\"><p>First paragraph of the main news story inside a legacy HTML4 layout table.</p><p>Second paragraph proving block newlines are preserved inside layout cells.</p></td><td id=\"right\"><h3>Related Stories</h3><ul><li><a href=\"/a\">Story A</a></li><li><a href=\"/b\">Story B</a></li><li><a href=\"/c\">Story C</a></li></ul></td></tr></table>"
+    let layout_plain: str = extract_plain_text(layout_html)
+    assert layout_plain.contains("First paragraph of the main news story")
+    assert layout_plain.contains("\n")
+    assert !layout_plain.contains("Story A")
+
+    let data_html: str = "<article><h1>Benchmarks</h1><p>Performance measurements across three configurations are summarized below.</p><table><tr><td><div>Config A</div></td><td><div>42</div></td></tr><tr><td><div>Config B</div></td><td><div>84</div></td></tr></table></article>"
+    let data_plain: str = extract_plain_text(data_html)
+    assert data_plain.contains("Config A")
+    assert data_plain.contains("42")
+    assert data_plain.contains("Config B")
+    assert data_plain.contains("84")
+}
+
+test "v050_dl_link_farm_pruned_and_substantive_glossary_dl_kept" {
+    let farm_html: str = "<div id=\"page\"><div class=\"story\"><p>Main news article describing municipal fiber optic broadband rollout across twelve districts.</p><p>Second paragraph reporting completion timelines and subscriber speeds.</p></div><div class=\"rail\"><h4>Related Links</h4><dl><dt><a href=\"/r1\">Related Link One</a></dt><dt><a href=\"/r2\">Related Link Two</a></dt><dt><a href=\"/r3\">Related Link Three</a></dt><dt><a href=\"/r4\">Related Link Four</a></dt></dl></div></div>"
+    let farm_plain: str = extract_plain_text(farm_html)
+    assert farm_plain.contains("municipal fiber optic")
+    assert !farm_plain.contains("Related Link One")
+
+    let glossary_html: str = "<main><h1>Glossary</h1><dl><dt>Arena Allocation</dt><dd>A contiguous memory layout that stores parsed DOM nodes, attributes, and sibling indices inside flat vectors; it avoids cyclic references, eliminates per-node fragmentation, and keeps traversal strictly deterministic.</dd><dt>Bounded Recursion</dt><dd>An explicit depth guard capping structural tree nesting during tokenization, pruning, and rendering; when input exceeds the threshold, excess elements flatten safely, preventing stack exhaustion and denial-of-service risks.</dd><dt>Deterministic Hashing</dt><dd>A reproducible signature computed over canonical token streams and normalized whitespace; identical input bytes always yield identical rankings, identical table structures, and identical markdown output across platforms.</dd><dt>Entity Decoding</dt><dd>A single-pass scanner converting named, decimal, and hexadecimal HTML5 character references into valid UTF-8 scalars; malformed sequences, bare ampersands, and invalid code points pass through unchanged without panicking.</dd><dt>Structural Pruning</dt><dd>A heuristic pass removing boilerplate chrome, navigation rails, social widgets, and comment lists; it preserves substantive prose, semantic headings, code fences, and data tables even inside obfuscated class names.</dd><dt>Zero-Copy Slicing</dt><dd>A borrowing discipline referencing byte spans directly inside the original input buffer whenever normalization is unnecessary; it minimizes allocations, preserves cache locality, and sustains predictable linear latency.</dd></dl></main>"
+    let glossary_plain: str = extract_plain_text(glossary_html)
+    assert glossary_plain.contains("Arena Allocation")
+    assert glossary_plain.contains("Zero-Copy Slicing")
+}

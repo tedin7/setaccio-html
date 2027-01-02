@@ -388,8 +388,259 @@ priv fn is_main_candidate_tag(tag: str) -> bool {
     tag == "article" || tag == "main" || tag == "div" || tag == "section" || tag == "body"
 }
 
+/// Block-level prose/layout tags checked when classifying legacy structural layout tables.
+priv fn is_layout_block_tag(tag: str) -> bool {
+    tag == "p" || tag == "div" || tag == "h1" || tag == "h2" || tag == "h3"
+        || tag == "h4" || tag == "blockquote" || tag == "pre" || tag == "ul"
+        || tag == "ol" || tag == "section" || tag == "article" || tag == "main"
+}
+
+/// Class-agnostic detector for legacy HTML4/CSS-less layout `<table>` wrappers.
+/// Protects data tables with `role="table"|"grid"|"treegrid"`, `<thead>`, or `>= 2` `<th>`.
+priv fn is_structural_layout_table(dom: HtmlDom, tbl_idx: u64, tbl_chars: u64) -> bool {
+    let n: u64 = dom.nodes.len()
+    if tbl_idx >= n {
+        return false
+    }
+    let tnd: HtmlNode = dom.nodes[tbl_idx]
+    if tnd.kind != .Element || tnd.text != "table" {
+        return false
+    }
+    // 1. Explicit layout ARIA role
+    if is_layout_role(dom, tnd) {
+        return true
+    }
+    // 2. Explicit data-table ARIA role
+    if tnd.attr_len > 0u16 {
+        let a_st: u64 = tnd.attr_start.to_u64()
+        let a_en: u64 = a_st + tnd.attr_len.to_u64()
+        let ai: u64 = a_st
+        while ai < a_en && ai < dom.attrs_pool.len() {
+            if dom.attrs_pool[ai].name == "role" {
+                let rlow: str = strip_ws_lower(dom.attrs_pool[ai].value)
+                if rlow == "table" || rlow == "grid" || rlow == "treegrid" {
+                    return false
+                }
+            }
+            ai += 1
+        }
+    }
+
+    let has_thead: bool = false
+    let th_count: u64 = 0
+    let tr_count: u64 = 0
+    let max_row_cols: u64 = 0
+    let has_any_block_tag: bool = false
+    let td_with_h1_h4: u64 = 0
+    let max_p_in_single_td: u64 = 0
+    let max_br_in_single_td: u64 = 0
+    let visited: u64 = 0
+    let truncated: bool = false
+
+    let stack: Vec<u64> = []
+    let td_stack: Vec<u64> = []
+    let tmp_ch: Vec<u64> = []
+    stack.push(tbl_idx)
+
+    while stack.len() > 0 {
+        if visited >= 512 {
+            truncated = true
+            break
+        }
+        let cur: u64 = stack.pop() catch { NotFound => break }
+        if cur >= n {
+            continue
+        }
+        let cnd: HtmlNode = dom.nodes[cur]
+        if cnd.kind != .Element {
+            continue
+        }
+        let ctag: str = cnd.text
+        if cur != tbl_idx && is_raw_skip_tag(ctag) {
+            continue
+        }
+        // 3. Nested <table> element immediately signals an outer layout wrapper
+        if cur != tbl_idx && ctag == "table" {
+            return true
+        }
+        visited += 1
+        if ctag == "thead" {
+            has_thead = true
+        } else if ctag == "th" {
+            th_count += 1
+        } else if ctag == "tr" {
+            tr_count += 1
+            let cols: u64 = 0
+            let rch: u64 = cnd.first_child.to_u64()
+            let rscan: u64 = 0
+            while rch != 0 && rch < n && rscan < 2048 {
+                rscan += 1
+                let rnd: HtmlNode = dom.nodes[rch]
+                if rnd.kind == .Element && !is_raw_skip_tag(rnd.text) {
+                    if rnd.text == "td" || rnd.text == "th" {
+                        cols += 1
+                    }
+                }
+                rch = rnd.next_sibling.to_u64()
+            }
+            if cols > max_row_cols {
+                max_row_cols = cols
+            }
+        } else if ctag == "td" {
+            let p_in_td: u64 = 0
+            let br_in_td: u64 = 0
+            let h_in_td: bool = false
+            td_stack.clear()
+            tmp_ch.clear()
+            let tch: u64 = cnd.first_child.to_u64()
+            let tscan: u64 = 0
+            while tch != 0 && tch < n && tscan < 2048 {
+                tscan += 1
+                if dom.nodes[tch].kind == .Element {
+                    tmp_ch.push(tch)
+                }
+                tch = dom.nodes[tch].next_sibling.to_u64()
+            }
+            let tk: u64 = tmp_ch.len()
+            while tk > 0 {
+                tk -= 1
+                td_stack.push(tmp_ch[tk])
+            }
+            while td_stack.len() > 0 {
+                if visited >= 512 {
+                    truncated = true
+                    break
+                }
+                let gcur: u64 = td_stack.pop() catch { NotFound => break }
+                if gcur >= n {
+                    continue
+                }
+                let gnd: HtmlNode = dom.nodes[gcur]
+                if gnd.kind != .Element {
+                    continue
+                }
+                let gtag: str = gnd.text
+                if is_raw_skip_tag(gtag) {
+                    continue
+                }
+                if gtag == "table" {
+                    return true
+                }
+                visited += 1
+                if gtag == "thead" {
+                    has_thead = true
+                } else if gtag == "th" {
+                    th_count += 1
+                } else if gtag == "tr" {
+                    tr_count += 1
+                    let gcols: u64 = 0
+                    let grch: u64 = gnd.first_child.to_u64()
+                    let grscan: u64 = 0
+                    while grch != 0 && grch < n && grscan < 2048 {
+                        grscan += 1
+                        let grnd: HtmlNode = dom.nodes[grch]
+                        if grnd.kind == .Element && !is_raw_skip_tag(grnd.text) {
+                            if grnd.text == "td" || grnd.text == "th" {
+                                gcols += 1
+                            }
+                        }
+                        grch = grnd.next_sibling.to_u64()
+                    }
+                    if gcols > max_row_cols {
+                        max_row_cols = gcols
+                    }
+                } else if gtag == "p" {
+                    p_in_td += 1
+                    has_any_block_tag = true
+                } else if gtag == "br" {
+                    br_in_td += 1
+                } else if gtag == "h1" || gtag == "h2" || gtag == "h3" || gtag == "h4" {
+                    h_in_td = true
+                    has_any_block_tag = true
+                } else if is_layout_block_tag(gtag) {
+                    has_any_block_tag = true
+                }
+                tmp_ch.clear()
+                let gch: u64 = gnd.first_child.to_u64()
+                let gscan: u64 = 0
+                while gch != 0 && gch < n && gscan < 2048 {
+                    gscan += 1
+                    if dom.nodes[gch].kind == .Element {
+                        tmp_ch.push(gch)
+                    }
+                    gch = dom.nodes[gch].next_sibling.to_u64()
+                }
+                let gtk: u64 = tmp_ch.len()
+                while gtk > 0 {
+                    gtk -= 1
+                    td_stack.push(tmp_ch[gtk])
+                }
+            }
+            if p_in_td > max_p_in_single_td {
+                max_p_in_single_td = p_in_td
+            }
+            if br_in_td > max_br_in_single_td {
+                max_br_in_single_td = br_in_td
+            }
+            if h_in_td {
+                td_with_h1_h4 += 1
+            }
+            if truncated {
+                break
+            }
+            continue
+        } else if is_layout_block_tag(ctag) {
+            has_any_block_tag = true
+        }
+
+        tmp_ch.clear()
+        let ch: u64 = cnd.first_child.to_u64()
+        let ch_scanned: u64 = 0
+        while ch != 0 && ch < n && ch_scanned < 2048 {
+            ch_scanned += 1
+            if dom.nodes[ch].kind == .Element {
+                tmp_ch.push(ch)
+            }
+            ch = dom.nodes[ch].next_sibling.to_u64()
+        }
+        let ck: u64 = tmp_ch.len()
+        while ck > 0 {
+            ck -= 1
+            stack.push(tmp_ch[ck])
+        }
+    }
+
+    // 4. Truncated scan fallback
+    if truncated {
+        return max_p_in_single_td >= 2 || td_with_h1_h4 >= 1
+    }
+    // 5. Degenerate table with no rows or columns
+    if tr_count == 0 || max_row_cols == 0 {
+        return true
+    }
+    // 6. Data table fortress
+    if has_thead || th_count >= 2 {
+        return false
+    }
+    // 7. Single-row or single-column wrapper
+    if (tr_count <= 1 || max_row_cols <= 1)
+        && (has_any_block_tag || max_br_in_single_td >= 1 || tbl_chars >= 120)
+    {
+        return true
+    }
+    // 8. Multi-row/col layout with prose blocks
+    if max_p_in_single_td >= 2
+        || td_with_h1_h4 >= 1
+        || (max_br_in_single_td >= 3 && tr_count <= 5 && max_row_cols <= 4)
+    {
+        return true
+    }
+    // 9. Default: preserve as DATA table
+    false
+}
+
 /// Allow Pass 3 descent into main candidates and through layout tables (`table`/`tbody`/`tr`/`td`).
-priv fn is_layout_descent_child(dom: HtmlDom, cur_tag: str, ch_nd: HtmlNode) -> bool {
+priv fn is_layout_descent_child(dom: HtmlDom, cur_tag: str, ch_idx: u64, ch_tc: u64, ch_nd: HtmlNode) -> bool {
     if ch_nd.kind != .Element {
         return false
     }
@@ -397,7 +648,7 @@ priv fn is_layout_descent_child(dom: HtmlDom, cur_tag: str, ch_nd: HtmlNode) -> 
     if is_main_candidate_tag(ch_tag) {
         return true
     }
-    if ch_tag == "table" && is_layout_role(dom, ch_nd) {
+    if ch_tag == "table" && (is_layout_role(dom, ch_nd) || is_structural_layout_table(dom, ch_idx, ch_tc)) {
         return true
     }
     if ch_tag == "tbody" || ch_tag == "tr" || ch_tag == "td" {
@@ -2007,6 +2258,7 @@ priv struct NodeStats {
 
 priv const F_ART_OR_MAIN: u16 = 1u16
 priv const F_TBL_OR_H1: u16 = 2u16
+priv const F_P2_NL_FORM: u16 = 2u16
 priv const F_RAW_SKIP: u16 = 4u16
 priv const F_IS_BTN: u16 = 8u16
 priv const F_IN_HEADER: u16 = 16u16
@@ -3241,6 +3493,99 @@ priv fn is_leading_meta_credit_text(low: str) -> bool {
         || low.contains("shutterstock")
 }
 
+priv fn str_ends_with(s: str, suffix: str) -> bool {
+    let sn: u64 = s.len()
+    let pn: u64 = suffix.len()
+    if sn < pn {
+        return false
+    }
+    let off: u64 = sn - pn
+    let i: u64 = 0
+    while i < pn {
+        if s.byte(off + i) != suffix.byte(i) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// True for exact comment-section headings, `<digits> comment(s)`, or `comments (<digits>)`.
+/// Deliberately excludes bare `"discussion"` and `"responses"`.
+priv fn is_comment_section_heading(low_t: str) -> bool {
+    let s: str = low_t.trim()
+    if s.is_empty() {
+        return false
+    }
+    if s.byte(s.len() - 1) == ':' {
+        s = s[0..s.len() - 1].trim()
+    }
+    let n: u64 = s.len()
+    if n == 0 || n > 40 {
+        return false
+    }
+    if s == "comments" || s == "comment" || s == "no comments" || s == "no comments yet"
+        || s == "reader comments" || s == "user comments" || s == "all comments"
+        || s == "comments section" || s == "latest comments" || s == "recent comments"
+        || s == "view comments" || s == "show comments"
+        || s == "leave a comment" || s == "leave a reply"
+        || s == "post a comment" || s == "add a comment"
+        || s == "join the discussion"
+        || s == "commenti" || s == "commentaires" || s == "comentarios"
+        || s == "comentários" || s == "kommentare" || s == "комментарии"
+        || s == "コメント" || s == "评论" || s == "留言"
+    {
+        return true
+    }
+    // `<digits> comment(s)`
+    if n >= 9 && is_ascii_digit(s.byte(0)) {
+        let p: u64 = 0
+        while p < n && is_ascii_digit(s.byte(p)) {
+            p += 1
+        }
+        while p < n && is_ascii_ws(s.byte(p)) {
+            p += 1
+        }
+        let w: str = s[p..n]
+        if w == "comment" || w == "comments" {
+            return true
+        }
+    }
+    // `comment(s) (<digits>)`
+    let tail_st: u64 = if s.starts_with("comments") {
+        8
+    } else if s.starts_with("comment") {
+        7
+    } else {
+        0
+    }
+    if tail_st > 0 && tail_st < n {
+        let p: u64 = tail_st
+        while p < n && is_ascii_ws(s.byte(p)) {
+            p += 1
+        }
+        if p < n && s.byte(p) == '(' {
+            p += 1
+            while p < n && is_ascii_ws(s.byte(p)) {
+                p += 1
+            }
+            let ds: u64 = p
+            while p < n && is_ascii_digit(s.byte(p)) {
+                p += 1
+            }
+            if p > ds {
+                while p < n && is_ascii_ws(s.byte(p)) {
+                    p += 1
+                }
+                if p < n && s.byte(p) == ')' && p + 1 == n {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
 priv fn is_tail_cutoff_marker(low_t: str, p_c: u64) -> bool {
     if low_t.is_empty() {
         return false
@@ -3279,6 +3624,7 @@ priv fn is_tail_cutoff_marker(low_t: str, p_c: u64) -> bool {
         if low_t.starts_with("comments:") || low_t.starts_with("newsletter:")
             || low_t.starts_with("follow us:") || low_t.starts_with("tags:")
             || low_t.starts_with("disclaimer:")
+            || (low_t.len() <= 40 && is_comment_section_heading(low_t))
         {
             return true
         }
@@ -3380,7 +3726,7 @@ priv fn is_substantive_reference_list(
     if non_link < 600u32 || punc < 20u32 || lc.to_u64() * 100 >= tc.to_u64() * 70 {
         return false
     }
-    if tag == "ol" || tag == "ul" {
+    if tag == "ol" || tag == "ul" || tag == "dl" {
         return non_link.to_u64() >= lcnt.to_u64() * 14 && node_boilerplate_attr_level(dom, nd) == 0
     }
     if tag == "div" || tag == "section" {
@@ -3433,9 +3779,22 @@ priv fn is_citation_fragment_anchor(dom: HtmlDom, nd: HtmlNode, tc: u32) -> bool
 /// tag signature, each containing at least one surviving <a> link.
 priv fn has_repeated_link_cards(dom: HtmlDom, keep: [bool], stats: [NodeStats], parent_idx: u64) -> bool {
     let pnd: HtmlNode = dom.nodes[parent_idx]
+    let n: u64 = dom.nodes.len()
+    let pre_cnt: u64 = 0
+    let pre_scan: u64 = 0
+    let pch: u64 = pnd.first_child.to_u64()
+    while pch != 0 && pch < n && pre_scan < 256 && pre_cnt < 4 {
+        pre_scan += 1
+        if pch > parent_idx && keep[pch] && dom.nodes[pch].kind == .Element && stats[pch].link_count >= 1u16 {
+            pre_cnt += 1
+        }
+        pch = dom.nodes[pch].next_sibling.to_u64()
+    }
+    if pre_cnt < 4 {
+        return false
+    }
     let sigs: Vec<str> = []
     let counts: Vec<u64> = []
-    let n: u64 = dom.nodes.len()
     let scanned: u64 = 0
     let ch: u64 = pnd.first_child.to_u64()
     while ch != 0 && ch < n && scanned < 256 {
@@ -4007,6 +4366,681 @@ priv fn starts_with_related_heading(
         || pref.contains("相关文章")
 }
 
+/// True when an element is a non-body Schema.org microdata `<span>`/`<meta>` field.
+priv fn is_non_body_microdata_span(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.kind != .Element || (nd.text != "span" && nd.text != "meta") || nd.attr_len == 0u16 {
+        return false
+    }
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        if dom.attrs_pool[ai].name == "itemprop" {
+            let val: str = strip_ws_lower(dom.attrs_pool[ai].value)
+            if val == "url" || val == "datepublished" || val == "datemodified"
+                || val == "mainentityofpage" || val == "width" || val == "height"
+            {
+                return true
+            }
+        }
+        ai += 1
+    }
+    false
+}
+
+/// Bounded DFS (max 128 elements) detecting newsletter/subscription email inputs inside a `<form>`.
+priv fn form_has_email_input(dom: HtmlDom, form_idx: u64, p_count: u16) -> bool {
+    let n: u64 = dom.nodes.len()
+    if form_idx >= n {
+        return false
+    }
+    let stack: Vec<u64> = []
+    let visited: u64 = 0
+    stack.push(form_idx)
+    while stack.len() > 0 && visited < 128 {
+        let cur: u64 = stack.pop() catch { NotFound => break }
+        if cur >= n {
+            continue
+        }
+        let cnd: HtmlNode = dom.nodes[cur]
+        if cnd.kind != .Element {
+            continue
+        }
+        let ctag: str = cnd.text
+        if is_raw_skip_tag(ctag) {
+            continue
+        }
+        visited += 1
+        if ctag == "input" && cnd.attr_len > 0u16 {
+            let has_type: bool = false
+            let is_text_type: bool = false
+            let has_email_name_or_id: bool = false
+            let a_st: u64 = cnd.attr_start.to_u64()
+            let a_en: u64 = a_st + cnd.attr_len.to_u64()
+            let ai: u64 = a_st
+            while ai < a_en && ai < dom.attrs_pool.len() {
+                let an: str = dom.attrs_pool[ai].name
+                let av: str = dom.attrs_pool[ai].value
+                if an == "type" {
+                    has_type = true
+                    let tlow: str = strip_ws_lower(av)
+                    if tlow == "email" {
+                        return true
+                    }
+                    if tlow == "text" {
+                        is_text_type = true
+                    }
+                } else if (an == "name" || an == "id") && eq_strip_ws_lower(av, "email") {
+                    has_email_name_or_id = true
+                }
+                ai += 1
+            }
+            if p_count <= 2u16 && (!has_type || is_text_type) && has_email_name_or_id {
+                return true
+            }
+        }
+        let ch: u64 = cnd.first_child.to_u64()
+        let scanned: u64 = 0
+        while ch != 0 && ch < n && scanned < 512 {
+            scanned += 1
+            if dom.nodes[ch].kind == .Element {
+                stack.push(ch)
+            }
+            ch = dom.nodes[ch].next_sibling.to_u64()
+        }
+    }
+    false
+}
+
+/// Bounded DFS (max 128 elements) returning true when >= 2 surviving `<a>` tags target share intents.
+priv fn has_share_link_cluster(dom: HtmlDom, keep: [bool], root_idx: u64) -> bool {
+    let n: u64 = dom.nodes.len()
+    if root_idx >= n || !keep[root_idx] {
+        return false
+    }
+    let stack: Vec<u64> = []
+    let visited: u64 = 0
+    let share_count: u64 = 0
+    stack.push(root_idx)
+    while stack.len() > 0 && visited < 128 {
+        let cur: u64 = stack.pop() catch { NotFound => break }
+        if cur >= n || !keep[cur] {
+            continue
+        }
+        let cnd: HtmlNode = dom.nodes[cur]
+        if cnd.kind != .Element {
+            continue
+        }
+        visited += 1
+        if cnd.text == "a" {
+            if cnd.attr_len > 0u16 {
+                let a_st: u64 = cnd.attr_start.to_u64()
+                let a_en: u64 = a_st + cnd.attr_len.to_u64()
+                let ai: u64 = a_st
+                while ai < a_en && ai < dom.attrs_pool.len() {
+                    if dom.attrs_pool[ai].name == "href" {
+                        let av: str = dom.attrs_pool[ai].value
+                        if av.len() >= 7 {
+                            let hlow: str = ascii_lower(av)
+                            if hlow.contains("?share=") || hlow.contains("&share=")
+                                || hlow.contains("twitter.com/intent") || hlow.contains("x.com/intent")
+                                || hlow.contains("facebook.com/sharer") || hlow.contains("linkedin.com/share")
+                                || hlow.contains("mailto:?subject=") || hlow.contains("reddit.com/submit")
+                            {
+                                share_count += 1
+                                if share_count >= 2 {
+                                    return true
+                                }
+                            }
+                        }
+                        break
+                    }
+                    ai += 1
+                }
+            }
+            continue
+        }
+        let ch: u64 = cnd.first_child.to_u64()
+        let scanned: u64 = 0
+        while ch != 0 && ch < n && scanned < 512 {
+            scanned += 1
+            if keep[ch] && dom.nodes[ch].kind == .Element {
+                stack.push(ch)
+            }
+            ch = dom.nodes[ch].next_sibling.to_u64()
+        }
+    }
+    false
+}
+
+/// True when a lowercased `href` targets a comment, reply, or forum anchor/endpoint.
+priv fn is_comment_or_forum_href(href_low: str) -> bool {
+    href_low.contains("#comment")
+        || href_low.contains("replytocom=")
+        || href_low.contains("comment-page-")
+        || href_low.contains("comment_id=")
+        || href_low.contains("commentid=")
+        || href_low.contains("showcomment=")
+        || href_low.contains("comment.g?")
+        || href_low.contains("#respond")
+        || href_low.contains("#reply")
+        || href_low.contains("?reply=")
+        || href_low.contains("&reply=")
+        || href_low.contains("action=reply")
+        || href_low.contains("do=reply")
+        || href_low.contains("javascript:reply")
+        || href_low.contains("/comment/")
+        || href_low.contains("/comments/")
+        || href_low.contains("#disqus")
+        || href_low.contains("disqus.com")
+        || href_low.contains("/forum/")
+        || href_low.contains("/forums/")
+}
+
+/// Bounded DFS (max 512 elements) counting comment/forum links; early-returns at 4.
+priv fn count_comment_hrefs_bounded(dom: HtmlDom, keep: [bool], root_idx: u64) -> u64 {
+    let n: u64 = dom.nodes.len()
+    if root_idx >= n || !keep[root_idx] {
+        return 0
+    }
+    let stack: Vec<u64> = []
+    let visited: u64 = 0
+    let count: u64 = 0
+    stack.push(root_idx)
+    while stack.len() > 0 && visited < 512 {
+        let cur: u64 = stack.pop() catch { NotFound => break }
+        if cur >= n || !keep[cur] {
+            continue
+        }
+        let cnd: HtmlNode = dom.nodes[cur]
+        if cnd.kind != .Element {
+            continue
+        }
+        visited += 1
+        if cnd.text == "a" {
+            if cnd.attr_len > 0u16 {
+                let a_st: u64 = cnd.attr_start.to_u64()
+                let a_en: u64 = a_st + cnd.attr_len.to_u64()
+                let ai: u64 = a_st
+                while ai < a_en && ai < dom.attrs_pool.len() {
+                    if dom.attrs_pool[ai].name == "href" {
+                        let av: str = dom.attrs_pool[ai].value
+                        if av.len() >= 6 && is_comment_or_forum_href(ascii_lower(av)) {
+                            count += 1
+                            if count >= 4 {
+                                return 4
+                            }
+                        }
+                        break
+                    }
+                    ai += 1
+                }
+            }
+            continue
+        }
+        let ch: u64 = cnd.first_child.to_u64()
+        let scanned: u64 = 0
+        while ch != 0 && ch < n && scanned < 2048 {
+            scanned += 1
+            if keep[ch] && dom.nodes[ch].kind == .Element {
+                stack.push(ch)
+            }
+            ch = dom.nodes[ch].next_sibling.to_u64()
+        }
+    }
+    count
+}
+
+/// Detect >= 4 identical `child_struct_sig` among direct surviving `<li>`/`<div>` children.
+/// Returns `(same4, rich_sig)` where `rich_sig` is true only for `<li>` or a `<div>`
+/// signature containing `','` (preventing obfuscated `div>p` article bodies from matching).
+priv fn has_repeated_comment_items(
+    dom: HtmlDom,
+    keep: [bool],
+    stats: [NodeStats],
+    parent_idx: u64,
+) -> (bool, bool) {
+    let n: u64 = dom.nodes.len()
+    if parent_idx >= n {
+        return (false, false)
+    }
+    let pnd: HtmlNode = dom.nodes[parent_idx]
+    let pre_cnt: u64 = 0
+    let pre_scan: u64 = 0
+    let pch: u64 = pnd.first_child.to_u64()
+    while pch != 0 && pch < n && pre_scan < 256 && pre_cnt < 4 {
+        pre_scan += 1
+        if pch > parent_idx && keep[pch] && stats[pch].total_chars > 0u32 {
+            let pcnd: HtmlNode = dom.nodes[pch]
+            if pcnd.kind == .Element && (pcnd.text == "li" || pcnd.text == "div") {
+                pre_cnt += 1
+            }
+        }
+        pch = dom.nodes[pch].next_sibling.to_u64()
+    }
+    if pre_cnt < 4 {
+        return (false, false)
+    }
+    let sigs: Vec<str> = []
+    let counts: Vec<u64> = []
+    let found_any: bool = false
+    let scanned: u64 = 0
+    let ch: u64 = pnd.first_child.to_u64()
+    while ch != 0 && ch < n && scanned < 256 {
+        scanned += 1
+        if ch > parent_idx && keep[ch] && stats[ch].total_chars > 0u32 {
+            let cnd: HtmlNode = dom.nodes[ch]
+            if cnd.kind == .Element && (cnd.text == "li" || cnd.text == "div") {
+                let sig: str = child_struct_sig(dom, keep, ch)
+                let rich: bool = cnd.text == "li" || sig.contains(",")
+                let found: bool = false
+                let si: u64 = 0
+                while si < sigs.len() {
+                    if sigs[si] == sig {
+                        let nc: u64 = counts[si] + 1
+                        if nc >= 4 {
+                            found_any = true
+                            if rich {
+                                return (true, true)
+                            }
+                        }
+                        counts[si] = nc
+                        found = true
+                        break
+                    }
+                    si += 1
+                }
+                if !found && sigs.len() < 64 {
+                    sigs.push(move sig)
+                    counts.push(1)
+                }
+            }
+        }
+        ch = dom.nodes[ch].next_sibling.to_u64()
+    }
+    (found_any, false)
+}
+
+priv fn is_comment_heading_node(
+    dom: HtmlDom,
+    keep: [bool],
+    stats: [NodeStats],
+    h_idx: u64,
+) -> bool {
+    let n: u64 = dom.nodes.len()
+    if h_idx == 0 || h_idx >= n || h_idx >= stats.len() || !keep[h_idx] {
+        return false
+    }
+    let hnd: HtmlNode = dom.nodes[h_idx]
+    if hnd.kind != .Element {
+        return false
+    }
+    let htag: str = hnd.text
+    if htag != "h2" && htag != "h3" && htag != "h4" && htag != "h5" && htag != "h6"
+        && htag != "p" && htag != "div" && htag != "span"
+        && htag != "strong" && htag != "b" && htag != "legend"
+    {
+        return false
+    }
+    let htc: u32 = stats[h_idx].total_chars
+    if htc < 4u32 || htc > 48u32 || stats[h_idx].tag_count > 6u32 {
+        return false
+    }
+    let fc: u64 = hnd.first_child.to_u64()
+    let raw_t: str = if fc != 0 && fc < n && keep[fc]
+        && dom.nodes[fc].kind == .Text
+        && dom.nodes[fc].next_sibling == 0u32
+    {
+        dom.nodes[fc].text
+    } else {
+        collect_node_text_bounded(dom, keep, stats, h_idx, 60)
+    }
+    let low_raw: str = ascii_lower(raw_t)
+    is_comment_section_heading(low_raw.trim())
+}
+
+priv fn starts_with_comment_heading(
+    dom: HtmlDom,
+    keep: [bool],
+    stats: [NodeStats],
+    idx: u64,
+) -> bool {
+    let n: u64 = dom.nodes.len()
+    if idx >= n {
+        return false
+    }
+    let ch: u64 = dom.nodes[idx].first_child.to_u64()
+    while ch != 0 && ch < n {
+        if keep[ch] {
+            let cnd: HtmlNode = dom.nodes[ch]
+            if cnd.kind == .Text {
+                if !is_whitespace_only(cnd.text) {
+                    return false
+                }
+            } else if cnd.kind == .Element {
+                return is_comment_heading_node(dom, keep, stats, ch)
+            }
+        }
+        ch = dom.nodes[ch].next_sibling.to_u64()
+    }
+    false
+}
+
+priv fn has_preceding_comment_heading(
+    dom: HtmlDom,
+    keep: [bool],
+    stats: [NodeStats],
+    idx: u64,
+) -> bool {
+    let n: u64 = dom.nodes.len()
+    if idx == 0 || idx >= n {
+        return false
+    }
+    let par: u64 = dom.nodes[idx].parent.to_u64()
+    if par >= idx || par >= n {
+        return false
+    }
+    let last_el: u64 = 0
+    let sib: u64 = dom.nodes[par].first_child.to_u64()
+    let scanned: u64 = 0
+    while sib != 0 && sib < n && sib != idx && scanned < 64 {
+        scanned += 1
+        if keep[sib] {
+            let snd: HtmlNode = dom.nodes[sib]
+            if snd.kind == .Text {
+                if !is_whitespace_only(snd.text) {
+                    last_el = 0
+                }
+            } else if snd.kind == .Element && snd.text != "hr" && stats[sib].total_chars > 0u32 {
+                last_el = sib
+            }
+        }
+        sib = dom.nodes[sib].next_sibling.to_u64()
+    }
+    sib == idx && last_el != 0 && is_comment_heading_node(dom, keep, stats, last_el)
+}
+
+priv fn has_direct_img_child(dom: HtmlDom, nd: HtmlNode) -> bool {
+    let n: u64 = dom.nodes.len()
+    let ch: u64 = nd.first_child.to_u64()
+    let scanned: u64 = 0
+    while ch != 0 && ch < n && scanned < 32 {
+        scanned += 1
+        let cnd: HtmlNode = dom.nodes[ch]
+        if cnd.kind == .Element && cnd.text == "img" {
+            return true
+        }
+        ch = cnd.next_sibling.to_u64()
+    }
+    false
+}
+
+priv fn str_may_be_gallery_or_credit(s: str, skip_figures: bool) -> bool {
+    let n: u64 = s.len()
+    let i: u64 = 0
+    while i < n {
+        let lb: u8 = to_lower_ascii(s.byte(i))
+        let rem: u64 = n - i
+        if lb == 'b' && rem >= 15 && eq_bytes_ci_at(s, i, "back to gallery") {
+            return true
+        } else if lb == 'i' && rem >= 6 && eq_bytes_ci_at(s, i, "image ") {
+            return true
+        } else if lb == 'p' && rem >= 6 && eq_bytes_ci_at(s, i, "photo ") {
+            return true
+        } else if lb == 's' {
+            if rem >= 6 && eq_bytes_ci_at(s, i, "slide ") {
+                return true
+            }
+            if skip_figures && rem >= 12 && eq_bytes_ci_at(s, i, "shutterstock") {
+                return true
+            }
+        } else if skip_figures {
+            if lb == 'a' {
+                if (rem >= 3 && eq_bytes_ci_at(s, i, "afp"))
+                    || (rem >= 5 && eq_bytes_ci_at(s, i, "alamy"))
+                    || (rem >= 8 && eq_bytes_ci_at(s, i, "ap photo"))
+                    || (rem >= 16 && eq_bytes_ci_at(s, i, "associated press"))
+                {
+                    return true
+                }
+            } else if lb == 'g' && rem >= 12 && eq_bytes_ci_at(s, i, "getty images") {
+                return true
+            } else if lb == 'r' && rem >= 7 && eq_bytes_ci_at(s, i, "reuters") {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn node_may_be_gallery_or_credit(dom: HtmlDom, keep: [bool], idx: u64, skip_figures: bool) -> bool {
+    let n: u64 = dom.nodes.len()
+    let scanned: u64 = 0
+    let ch: u64 = dom.nodes[idx].first_child.to_u64()
+    while ch != 0 && ch < n && scanned < 16 {
+        scanned += 1
+        if ch > idx && keep[ch] {
+            let cnd: HtmlNode = dom.nodes[ch]
+            if cnd.kind == .Text {
+                if str_may_be_gallery_or_credit(cnd.text, skip_figures) {
+                    return true
+                }
+            } else if cnd.kind == .Element
+                && (cnd.text == "a" || cnd.text == "span" || cnd.text == "em"
+                    || cnd.text == "i" || cnd.text == "strong" || cnd.text == "b"
+                    || cnd.text == "small" || cnd.text == "cite" || cnd.text == "p")
+            {
+                let gc: u64 = cnd.first_child.to_u64()
+                let gscan: u64 = 0
+                while gc != 0 && gc < n && gscan < 8 {
+                    gscan += 1
+                    if gc > ch && keep[gc] && dom.nodes[gc].kind == .Text
+                        && str_may_be_gallery_or_credit(dom.nodes[gc].text, skip_figures)
+                    {
+                        return true
+                    }
+                    gc = dom.nodes[gc].next_sibling.to_u64()
+                }
+            }
+        }
+        ch = dom.nodes[ch].next_sibling.to_u64()
+    }
+    false
+}
+
+priv fn is_gallery_chrome_text(low_trim: str) -> bool {
+    let s: str = low_trim
+    let changed: bool = true
+    while changed && !s.is_empty() {
+        changed = false
+        let sn: u64 = s.len()
+        let b0: u8 = s.byte(0)
+        if is_ascii_ws(b0) || b0 == '<' || b0 == '>' {
+            s = s[1..sn]
+            changed = true
+        } else if sn >= 2 && b0 == 0xC2u8 && (s.byte(1) == 0xABu8 || s.byte(1) == 0xBBu8) {
+            s = s[2..sn]
+            changed = true
+        } else if sn >= 3 && b0 == 0xE2u8
+            && ((s.byte(1) == 0x86u8 && (s.byte(2) == 0x90u8 || s.byte(2) == 0x92u8))
+                || (s.byte(1) == 0x80u8 && (s.byte(2) == 0xB9u8 || s.byte(2) == 0xBAu8)))
+        {
+            s = s[3..sn]
+            changed = true
+        }
+    }
+    changed = true
+    while changed && !s.is_empty() {
+        changed = false
+        let sn: u64 = s.len()
+        let be: u8 = s.byte(sn - 1)
+        if is_ascii_ws(be) || be == '<' || be == '>' {
+            s = s[0..sn - 1]
+            changed = true
+        } else if sn >= 2 && s.byte(sn - 2) == 0xC2u8 && (be == 0xABu8 || be == 0xBBu8) {
+            s = s[0..sn - 2]
+            changed = true
+        } else if sn >= 3 && s.byte(sn - 3) == 0xE2u8
+            && ((s.byte(sn - 2) == 0x86u8 && (be == 0x90u8 || be == 0x92u8))
+                || (s.byte(sn - 2) == 0x80u8 && (be == 0xB9u8 || be == 0xBAu8)))
+        {
+            s = s[0..sn - 3]
+            changed = true
+        }
+    }
+    if s == "back to gallery" {
+        return true
+    }
+    let rest_st: u64 = if s.starts_with("image ") || s.starts_with("photo ") || s.starts_with("slide ") {
+        6
+    } else {
+        0
+    }
+    if rest_st == 0 {
+        return false
+    }
+    let sn: u64 = s.len()
+    let p: u64 = rest_st
+    while p < sn && is_ascii_ws(s.byte(p)) {
+        p += 1
+    }
+    let d1_st: u64 = p
+    while p < sn && is_ascii_digit(s.byte(p)) {
+        p += 1
+    }
+    if p == d1_st || p + 4 > sn {
+        return false
+    }
+    if s.byte(p) != ' ' || s.byte(p + 1) != 'o' || s.byte(p + 2) != 'f' || s.byte(p + 3) != ' ' {
+        return false
+    }
+    p += 4
+    let d2_st: u64 = p
+    while p < sn && is_ascii_digit(s.byte(p)) {
+        p += 1
+    }
+    p > d2_st && p == sn
+}
+
+priv fn ends_with_credit_agency(s: str, agency: str) -> bool {
+    if !str_ends_with(s, agency) {
+        return false
+    }
+    let sn: u64 = s.len()
+    let an: u64 = agency.len()
+    if sn == an {
+        return true
+    }
+    let p: u64 = sn - an
+    while p > 0 && is_ascii_ws(s.byte(p - 1)) {
+        p -= 1
+    }
+    if p == 0 {
+        return true
+    }
+    let b: u8 = s.byte(p - 1)
+    if b == '/' || b == ':' || b == '(' || b == '[' || b == '-' || b == '|' || b == ',' {
+        return true
+    }
+    if p >= 3 && s.byte(p - 3) == 0xE2u8 && s.byte(p - 2) == 0x80u8
+        && (b == 0x93u8 || b == 0x94u8)
+    {
+        return true
+    }
+    let prefix: str = s[0..p]
+    str_ends_with(prefix, "via") || str_ends_with(prefix, "photo")
+        || str_ends_with(prefix, "credit") || str_ends_with(prefix, "image")
+        || str_ends_with(prefix, "source")
+}
+
+priv fn starts_with_credit_agency(s: str, agency: str, is_photo_only: bool, tc: u32, punc: u32) -> bool {
+    if !s.starts_with(agency) {
+        return false
+    }
+    let sn: u64 = s.len()
+    let an: u64 = agency.len()
+    if sn == an {
+        return true
+    }
+    if is_photo_only && punc <= 1u32 && tc < 80u32 {
+        return true
+    }
+    let p: u64 = an
+    while p < sn && is_ascii_ws(s.byte(p)) {
+        p += 1
+    }
+    if p >= sn {
+        return true
+    }
+    let b: u8 = s.byte(p)
+    if b == '/' || b == ':' || b == '-' || b == '|' || b == ',' || b == ')' {
+        return true
+    }
+    p + 3 <= sn && b == 0xE2u8 && s.byte(p + 1) == 0x80u8
+        && (s.byte(p + 2) == 0x93u8 || s.byte(p + 2) == 0x94u8)
+}
+
+priv fn is_standalone_photo_credit(low_trim: str, tc: u32, has_img: bool, punc: u32) -> bool {
+    let s: str = low_trim
+    while !s.is_empty() && (s.byte(0) == '(' || s.byte(0) == '[' || is_ascii_ws(s.byte(0))) {
+        s = s[1..s.len()]
+    }
+    while !s.is_empty() {
+        let e: u8 = s.byte(s.len() - 1)
+        if e == ')' || e == ']' || e == '.' || is_ascii_ws(e) {
+            s = s[0..s.len() - 1]
+        } else {
+            break
+        }
+    }
+    if s.is_empty() {
+        return false
+    }
+    let has_agency: bool = s.contains("associated press")
+        || s.contains("getty images")
+        || s.contains("reuters")
+        || s.contains("afp")
+        || s.contains("shutterstock")
+        || s.contains("alamy")
+        || s.contains("ap photo")
+    if !has_agency {
+        return false
+    }
+    if has_img {
+        return true
+    }
+    if tc >= 180u32 || punc > 2u32 {
+        return false
+    }
+    if s.starts_with("ap photo") {
+        return true
+    }
+    if s.starts_with("photo:") || s.starts_with("photo by ")
+        || s.starts_with("image:") || s.starts_with("credit:")
+        || s.starts_with("source:") || s.starts_with("file photo")
+        || s.starts_with("via ")
+    {
+        return true
+    }
+    if starts_with_credit_agency(s, "getty images", true, tc, punc)
+        || starts_with_credit_agency(s, "shutterstock", true, tc, punc)
+        || starts_with_credit_agency(s, "alamy", true, tc, punc)
+        || starts_with_credit_agency(s, "associated press", false, tc, punc)
+        || starts_with_credit_agency(s, "reuters", false, tc, punc)
+        || starts_with_credit_agency(s, "afp", false, tc, punc)
+    {
+        return true
+    }
+    ends_with_credit_agency(s, "associated press")
+        || ends_with_credit_agency(s, "getty images")
+        || ends_with_credit_agency(s, "reuters")
+        || ends_with_credit_agency(s, "afp")
+        || ends_with_credit_agency(s, "shutterstock")
+        || ends_with_credit_agency(s, "alamy")
+        || ends_with_credit_agency(s, "ap photo")
+}
+
 /// Pre-Pass 0 + Pass 1: Bottom-up semantic wrapper detection, top-down hard pruning,
 /// button/raw-skip flags, and raw non-header body text snapshot for link-hub fallback.
 priv fn run_pass1_mark_and_prune(
@@ -4147,9 +5181,22 @@ priv fn run_pass1_mark_and_prune(
         let allow_aside: bool = nd.kind == .Element && nd.text == "aside"
             && ((f1 & F_ART_OR_MAIN) != 0u16 || is_positive_article_aside(dom, nd)
                 || (include_comments && (f1 & F_COMMENT_BOX) != 0u16))
+        let is_page_form: bool = (f1 & F_ART_OR_MAIN) != 0u16
+            || ((f1 & F_TBL_OR_H1) != 0u16 && stats[i1].p_count >= 4u16)
+            || stats[i1].p_count >= 5u16
+        let is_boil_form: bool = nd.kind == .Element && nd.text == "form"
+            && (f1 & (F_ART_OR_MAIN | F_TBL_OR_H1)) == 0u16
+            && is_boilerplate_form(dom, nd)
+        let is_nl_form: bool = is_boil_form
+            || (nd.kind == .Element && nd.text == "form" && !is_page_form
+                && form_has_email_input(dom, i1, stats[i1].p_count))
         let allow_form: bool = nd.kind == .Element && nd.text == "form"
-            && ((f1 & (F_ART_OR_MAIN | F_TBL_OR_H1)) != 0u16
-                || (stats[i1].p_count >= 2u16 && !is_boilerplate_form(dom, nd)))
+            && !is_nl_form
+            && ((f1 & (F_ART_OR_MAIN | F_TBL_OR_H1)) != 0u16 || stats[i1].p_count >= 2u16)
+        f1 = f1 & (65535u16 ^ F_TBL_OR_H1)
+        if is_nl_form {
+            f1 = f1 | F_P2_NL_FORM
+        }
         if stats[i1].p_count != 0u16 {
             stats[i1] = empty_node_stats()
         }
@@ -4507,6 +5554,7 @@ priv fn run_pass2_bottom_up(
         let pruned_wrapper_btnc: u16 = 0u16
         let punc: u32 = 0u32
         let child_dense_list: bool = false
+        let child_nl_form: bool = false
         let direct_cta_a: bool = false
         let child_has_time: bool = false
         let child_ref_list: bool = false
@@ -4559,11 +5607,14 @@ priv fn run_pass2_bottom_up(
                     } else if cst.p_count == 0u16 && cst.heading_count == 0u16 {
                         pruned_wrapper_btnc = sat_add_u16(pruned_wrapper_btnc, cst.btn_count)
                     }
-                    // Propagate dense list marker out of pruned <ul>/<ol> or pure wrapper
-                    if (cf & F_DENSE_LIST) != 0u16 && ((dom.nodes[ch].kind == .Element && (dom.nodes[ch].text == "ul" || dom.nodes[ch].text == "ol"))
+                    // Propagate dense list marker out of pruned <ul>/<ol>/<dl> or pure wrapper
+                    if (cf & F_DENSE_LIST) != 0u16 && ((dom.nodes[ch].kind == .Element && (dom.nodes[ch].text == "ul" || dom.nodes[ch].text == "ol" || dom.nodes[ch].text == "dl"))
                         || (cst.p_count == 0u16 && cst.heading_count == 0u16))
                     {
                         child_dense_list = true
+                    }
+                    if (cf & F_P2_NL_FORM) != 0u16 {
+                        child_nl_form = true
                     }
                     if (cf & F_CTA_LINK_BOX) != 0u16 {
                         direct_cta_a = true
@@ -4642,11 +5693,11 @@ priv fn run_pass2_bottom_up(
         let lc64: u64 = lc.to_u64()
 
         // Structural / density boilerplate pruning (class-name & language agnostic)
-        let is_pres_table: bool = tag == "table" && is_layout_role(dom, nd)
+        let is_pres_table: bool = tag == "table" && (is_layout_role(dom, nd) || is_structural_layout_table(dom, i2, tc64))
         let protect_semantic: bool = (f2 & F_ART_OR_MAIN) != 0u16
             && (tag != "header" || is_article_body_attr(dom, nd))
         let protect_ref_list: bool = !protect_semantic
-            && (tag == "ol" || tag == "ul" || (child_ref_list && (tag == "div" || tag == "section")))
+            && (tag == "ol" || tag == "ul" || tag == "dl" || (child_ref_list && (tag == "div" || tag == "section")))
             && non_link >= 600u32 && punc >= 20u32 && lc64 * 100 < tc64 * 70
             && is_substantive_reference_list(dom, nd, tag, child_ref_list, tc, lc, lcnt, punc)
         if protect_ref_list {
@@ -4657,8 +5708,9 @@ priv fn run_pass2_bottom_up(
             if tag == "table" {
                 // Prune navbox/link-layout tables; protect data & API reference tables
                 if is_pres_table {
-                    if h1c == 0u16 && codec == 0u16 && tblc == 0u16 && pc == 0u16
-                        && lcnt >= 2u16 && tc > 0u32 && lc64 * 100 >= tc64 * 55
+                    if h1c == 0u16 && codec == 0u16 && tblc == 0u16 && pc == 0u16 && tc > 0u32
+                        && ((lcnt >= 2u16 && lc64 * 100 >= tc64 * 55)
+                            || (tc < 600u32 && node_boilerplate_attr_level(dom, nd) >= 2))
                     {
                         should_prune = true
                     }
@@ -4687,7 +5739,7 @@ priv fn run_pass2_bottom_up(
                 // Rule B: High link-density lists, navs, sidebars, upsells, navboxes (>= 55%)
                 if !should_prune && !protect_main_cards && !protect_ref_list && !is_cmt_box && h1c == 0u16 && lcnt >= 2u16 && tc > 0u32 && lc64 * 100 >= tc64 * 55 {
                     should_prune = true
-                    if (tag == "ul" || tag == "ol") && lc64 * 100 >= tc64 * 60 {
+                    if (tag == "ul" || tag == "ol" || tag == "dl") && lc64 * 100 >= tc64 * 60 {
                         out_f2 = out_f2 | F_DENSE_LIST
                     }
                 }
@@ -4700,11 +5752,11 @@ priv fn run_pass2_bottom_up(
                 // Rule B1 (DR #1 Mechanism B1): Repeated-link-card / low sibling-entropy sieve
                 if !should_prune && !protect_main_cards && !protect_ref_list && !is_cmt_box && h1c == 0u16 && pc <= 1u16 && lcnt >= 4u16
                     && tc > 0u32 && lc64 * 100 >= tc64 * 50
-                    && (tag == "div" || tag == "ul" || tag == "ol" || tag == "section")
+                    && (tag == "div" || tag == "ul" || tag == "ol" || tag == "dl" || tag == "section")
                     && has_repeated_link_cards(dom, keep, stats, i2)
                 {
                     should_prune = true
-                    if tag == "ul" || tag == "ol" {
+                    if tag == "ul" || tag == "ol" || tag == "dl" {
                         out_f2 = out_f2 | F_DENSE_LIST
                     }
                 }
@@ -4896,7 +5948,7 @@ priv fn run_pass2_bottom_up(
         // DR #2 Section 3.2: Class-name-independent 512B Bloom 3-shingle novelty guard
         // for large obfuscated templated CMP/vendor-list containers
         if !protect_semantic && !protect_ref_list && !is_cmt_box && !should_prune && tc >= 3500u32
-            && (tag == "div" || tag == "section" || tag == "ul" || tag == "ol")
+            && (tag == "div" || tag == "section" || tag == "ul" || tag == "ol" || tag == "dl")
             && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
         {
             let nov_pct: u64 = container_shingle_novelty_pct(dom, keep, stats, i2)
@@ -4904,6 +5956,80 @@ priv fn run_pass2_bottom_up(
                 should_prune = true
                 if (f2 & F_IN_HEADER) == 0u16 {
                     cmp_pruned_chars += tc64
+                }
+            }
+        }
+
+        // Non-body Schema.org microdata <span>/<meta> stripping
+        if !protect_semantic && !should_prune
+            && (tag == "span" || tag == "meta")
+            && h1c == 0u16 && pc == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
+            && tc < 300u32
+            && is_non_body_microdata_span(dom, nd)
+        {
+            should_prune = true
+        }
+
+        // Newsletter <form> wrapper pruning via F_P2_NL_FORM propagation
+        if !protect_semantic && !is_cmt_box && !should_prune && child_nl_form
+            && (tag == "div" || tag == "section")
+            && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
+            && pc <= 2u16 && tc < 420u32 && tc64 * 100 < raw_body_chars * 50
+        {
+            should_prune = true
+        }
+
+        // Share-link cluster pruning (class-agnostic href intent patterns)
+        if !protect_semantic && !is_cmt_box && !should_prune
+            && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16 && lcnt >= 2u16
+            && (((tag == "ul" || tag == "ol" || tag == "div" || tag == "section")
+                    && tc < 320u32 && pc <= 1u16 && non_link < 120u32)
+                || (tag == "p" && tc < 240u32 && pc <= 1u16 && non_link < 80u32))
+            && has_share_link_cluster(dom, keep, i2)
+        {
+            should_prune = true
+        }
+
+        // Class-agnostic structural comment-section pruning (include_comments == false ONLY)
+        if !include_comments && !protect_semantic && !protect_ref_list && !should_prune
+            && (tag == "div" || tag == "section" || tag == "ul" || tag == "ol")
+            && h1c == 0u16 && tblc == 0u16 && codec == 0u16
+            && tc > 0u32 && tc64 * 100 < raw_body_chars * 85
+        {
+            let rep = has_repeated_comment_items(dom, keep, stats, i2)
+            if rep.0 {
+                let has_cmt_hdr: bool = starts_with_comment_heading(dom, keep, stats, i2)
+                    || ((tag == "ul" || tag == "ol") && has_preceding_comment_heading(dom, keep, stats, i2))
+                if has_cmt_hdr
+                    || (rep.1 && tc64 * 100 < raw_body_chars * 75
+                        && count_comment_hrefs_bounded(dom, keep, i2) >= 4)
+                {
+                    should_prune = true
+                    if (f2 & F_IN_HEADER) == 0u16 {
+                        cmp_pruned_chars += tc64
+                    }
+                }
+            }
+        }
+
+        // Gallery chrome (unconditional) & standalone photo-credit lines (skip_figures == true)
+        if !protect_semantic && !is_cmt_box && !should_prune
+            && (tag == "p" || tag == "div" || tag == "span")
+            && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
+            && pc <= 1u16 && tc > 0u32 && tc < 260u32
+        {
+            let has_img: bool = skip_figures && has_direct_img_child(dom, nd)
+            if has_img || tc < 80u32 || (skip_figures && tc < 180u32) {
+                if has_img || node_may_be_gallery_or_credit(dom, keep, i2, skip_figures) {
+                    let low_raw_gc: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, i2, 260))
+                    let low_trim: str = low_raw_gc.trim()
+                    if tc < 80u32 && is_gallery_chrome_text(low_trim) {
+                        should_prune = true
+                    } else if skip_figures && (has_img || tc < 180u32)
+                        && is_standalone_photo_credit(low_trim, tc, has_img, punc)
+                    {
+                        should_prune = true
+                    }
                 }
             }
         }
@@ -5043,9 +6169,12 @@ priv fn run_pass2_bottom_up(
         if should_prune {
             keep[i2] = false
             any_pruned_p2 = true
-            // Propagate dense list from pure wrapper containers
+            // Propagate dense list / newsletter form markers from pure wrapper containers
             if child_dense_list && pc == 0u16 && hc == 0u16 {
                 out_f2 = out_f2 | F_DENSE_LIST
+            }
+            if child_nl_form && pc == 0u16 && hc == 0u16 {
+                out_f2 = out_f2 | F_P2_NL_FORM
             }
         } else {
             if tag == "table" && !is_pres_table {
@@ -6289,7 +7418,7 @@ priv fn run_pass3_select_and_trim(
                             && node_may_be_comment_attr(dom, ch_nd)
                             && is_pure_comment_container(dom, ch_nd))
                         && !is_pass3_chrome_container(dom, ch_nd, flags[ch])
-                        && (is_layout_descent_child(dom, cnd.text, ch_nd) || is_article_body_attr(dom, ch_nd))
+                        && (is_layout_descent_child(dom, cnd.text, ch, stats[ch].total_chars.to_u64(), ch_nd) || is_article_body_attr(dom, ch_nd))
                     {
                         let ch_st: NodeStats = stats[ch]
                         let ch_h1: u64 = ch_st.h1_count.to_u64()

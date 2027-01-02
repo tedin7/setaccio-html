@@ -911,6 +911,127 @@ priv const F_HIDDEN_MAIN: u16 = 2048u16
 priv const F_IN_ARTICLE: u16 = 4096u16
 priv const F_FIZZ_SUSPENSE: u16 = 8192u16
 priv const F_REF_LIST: u16 = 16384u16
+priv const F_COMMENT_BOX: u16 = 32768u16
+
+/// True when an element is a clean reader-comment container (excludes reply forms,
+/// state flags, sidebars, widgets, navs, footers, and consent chrome).
+priv fn is_pure_comment_container(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.kind != .Element || nd.attr_len == 0u16 {
+        return false
+    }
+    let t: str = nd.text
+    if t != "div" && t != "section" && t != "ol" && t != "ul" && t != "dl" && t != "aside" {
+        return false
+    }
+    let matched: bool = false
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" || an == "aria-label" || an == "data-testid" {
+            let val: str = dom.attrs_pool[ai].value
+            if !val.is_empty() {
+                let low: str = normalize_attr_lower(val)
+                if low.contains("respond") || low.contains("comment form")
+                    || low.contains("comment reply") || low.contains("reply link")
+                    || low.contains("form allowed") || low.contains("leave a reply")
+                    || low.contains("commentary") || low.contains("uncommented")
+                    || low.contains("recommended") || low.contains("has comments")
+                    || low.contains("no comments") || low.contains("with comments")
+                    || low.contains("comments open") || low.contains("comments closed")
+                    || low.contains("sidebar") || low.contains("widget")
+                    || low.contains("related") || low.contains("promo")
+                    || low.contains("newsletter") || low.contains("consent")
+                    || low.contains("cookie") || low.contains("cmp")
+                    || low.contains("footer") || low.contains("nav")
+                {
+                    return false
+                }
+                if !matched {
+                    if low.contains("comment list") || low.contains("comment section")
+                        || low.contains("comments section") || low.contains("comment area")
+                        || low.contains("comments area") || low.contains("comments wrapper")
+                        || low.contains("comment body") || low.contains("comment container")
+                        || low.contains("comments container") || low.contains("comment thread")
+                        || low.contains("comment box") || low.contains("comments box")
+                        || low.contains("disqus thread") || low.contains("dsq comments")
+                        || low.contains("discussion comments") || low.contains("reader comments")
+                        || low.contains("user comments") || low.contains("blog comments")
+                        || low.contains("post comments") || low.contains("article comments")
+                        || low.contains("comment wrap") || low.contains("comment block")
+                    {
+                        matched = true
+                    } else {
+                        let ln: u64 = low.len()
+                        let li: u64 = 0
+                        while li < ln {
+                            while li < ln && low.byte(li) == ' ' {
+                                li += 1
+                            }
+                            let st: u64 = li
+                            while li < ln && low.byte(li) != ' ' {
+                                li += 1
+                            }
+                            if li > st {
+                                let tok: str = low[st..li]
+                                if tok == "comments" || tok == "commentlist" || tok == "commentslist"
+                                    || tok == "disqus" || tok == "blogcomments"
+                                    || tok == "commentbox" || tok == "commentthread"
+                                    || tok == "commentcontainer"
+                                {
+                                    matched = true
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ai += 1
+    }
+    matched
+}
+
+/// True when a descendant inside an active comment container should break top-down
+/// `F_COMMENT_BOX` propagation (reply forms, navs, sidebars, widgets, share/promo chrome).
+priv fn is_comment_subtree_stopper(dom: HtmlDom, nd: HtmlNode) -> bool {
+    if nd.kind != .Element {
+        return false
+    }
+    let t: str = nd.text
+    if t == "form" || t == "nav" || t == "footer" || t == "aside" {
+        return true
+    }
+    if nd.attr_len == 0u16 {
+        return false
+    }
+    let a_st: u64 = nd.attr_start.to_u64()
+    let a_en: u64 = a_st + nd.attr_len.to_u64()
+    let ai: u64 = a_st
+    while ai < a_en && ai < dom.attrs_pool.len() {
+        let an: str = dom.attrs_pool[ai].name
+        if an == "class" || an == "id" || an == "aria-label" || an == "data-testid" {
+            let val: str = dom.attrs_pool[ai].value
+            if !val.is_empty() {
+                let low: str = normalize_attr_lower(val)
+                if low.contains("respond") || low.contains("comment form")
+                    || low.contains("form allowed") || low.contains("leave a reply")
+                    || low.contains("sidebar") || low.contains("widget")
+                    || low.contains("related") || low.contains("promo")
+                    || low.contains("newsletter") || low.contains("consent")
+                    || low.contains("cookie") || low.contains("cmp")
+                    || low.contains("share")
+                {
+                    return true
+                }
+            }
+        }
+        ai += 1
+    }
+    false
+}
 
 priv fn empty_node_stats() -> NodeStats {
     NodeStats {
@@ -1388,9 +1509,105 @@ priv fn is_allowed_html_comment_p(low: str) -> bool {
         || (low.contains("<blockquote") && low.contains("<cite>") && low.contains("<code>"))
 }
 
-/// Cold Pass 2 check for comment-form allowed-HTML hints (`<p>`) and email
-/// subscription prompts (`<p>`/`<label>`), kept out of `select_main_content`
+/// Cold Pass 2 check for comment-form allowed-HTML hints (`<p>`), email
+/// subscription prompts (`<p>`/`<label>`), and surgical guillemet prev/next
+/// or FeedBurner email boxes (`<p>`/`<div>`), kept out of `select_main_content`
 /// so LLVM preserves inlining on the hot DP loop.
+priv fn is_guillemet_nav_text(raw: str) -> bool {
+    let n: u64 = raw.len()
+    let st: u64 = 0
+    while st < n && is_ascii_ws(raw.byte(st)) {
+        st += 1
+    }
+    let en: u64 = n
+    while en > st && is_ascii_ws(raw.byte(en - 1)) {
+        en -= 1
+    }
+    if en - st < 2 {
+        return false
+    }
+    let starts_left: bool = raw.byte(st) == 0xC2u8 && raw.byte(st + 1) == 0xABu8
+    let ends_right: bool = raw.byte(en - 2) == 0xC2u8 && raw.byte(en - 1) == 0xBBu8
+    starts_left || ends_right
+}
+
+priv fn node_has_guillemet_cue(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
+    let n: u64 = dom.nodes.len()
+    let scanned: u64 = 0
+    let ch: u64 = dom.nodes[idx].first_child.to_u64()
+    while ch != 0 && ch < n && scanned < 16 {
+        scanned += 1
+        if ch > idx && keep[ch] {
+            let cnd: HtmlNode = dom.nodes[ch]
+            if cnd.kind == .Text {
+                if cnd.text.contains("«") || cnd.text.contains("»") {
+                    return true
+                }
+            } else if cnd.kind == .Element
+                && (cnd.text == "a" || cnd.text == "span" || cnd.text == "strong"
+                    || cnd.text == "b" || cnd.text == "em" || cnd.text == "small")
+            {
+                let gc: u64 = cnd.first_child.to_u64()
+                let gscan: u64 = 0
+                while gc != 0 && gc < n && gscan < 8 {
+                    gscan += 1
+                    if gc > ch && keep[gc] && dom.nodes[gc].kind == .Text {
+                        let gt: str = dom.nodes[gc].text
+                        if gt.contains("«") || gt.contains("»") {
+                            return true
+                        }
+                    }
+                    gc = dom.nodes[gc].next_sibling.to_u64()
+                }
+            }
+        }
+        ch = dom.nodes[ch].next_sibling.to_u64()
+    }
+    false
+}
+
+priv fn text_may_be_feedburner(s: str) -> bool {
+    s.len() >= 5
+        && (s.contains("FeedBurner") || s.contains("feedburner")
+            || s.contains("Feedburner")
+            || s.contains("Email") || s.contains("email"))
+}
+
+priv fn node_may_be_feedburner(dom: HtmlDom, keep: [bool], idx: u64) -> bool {
+    let n: u64 = dom.nodes.len()
+    let scanned: u64 = 0
+    let ch: u64 = dom.nodes[idx].first_child.to_u64()
+    while ch != 0 && ch < n && scanned < 16 {
+        scanned += 1
+        if ch > idx && keep[ch] {
+            let cnd: HtmlNode = dom.nodes[ch]
+            if cnd.kind == .Text {
+                if text_may_be_feedburner(cnd.text) {
+                    return true
+                }
+            } else if cnd.kind == .Element
+                && (cnd.text == "a" || cnd.text == "span" || cnd.text == "strong"
+                    || cnd.text == "b" || cnd.text == "em" || cnd.text == "small"
+                    || cnd.text == "p" || cnd.text == "label")
+            {
+                let gc: u64 = cnd.first_child.to_u64()
+                let gscan: u64 = 0
+                while gc != 0 && gc < n && gscan < 8 {
+                    gscan += 1
+                    if gc > ch && keep[gc] && dom.nodes[gc].kind == .Text
+                        && text_may_be_feedburner(dom.nodes[gc].text)
+                    {
+                        return true
+                    }
+                    gc = dom.nodes[gc].next_sibling.to_u64()
+                }
+            }
+        }
+        ch = dom.nodes[ch].next_sibling.to_u64()
+    }
+    false
+}
+
 priv fn is_cold_comment_hint_node(
     dom: HtmlDom,
     keep: [bool],
@@ -1399,6 +1616,8 @@ priv fn is_cold_comment_hint_node(
     tag: str,
     i2: u64,
     tc: u32,
+    pc: u16,
+    lcnt: u16,
     h1c: u16,
     tblc: u16,
     codec: u16,
@@ -1415,14 +1634,30 @@ priv fn is_cold_comment_hint_node(
             return true
         }
     }
-    if codec == 0u16 && bqc == 0u16 && tc >= 28u32 && tc < 80u32
-        && node_may_be_comment_notify(dom, keep, i2)
+    if (tag == "p" || tag == "label") && codec == 0u16 && bqc == 0u16
+        && tc >= 28u32 && tc < 80u32 && node_may_be_comment_notify(dom, keep, i2)
     {
         let low_txt: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, i2, 80))
         if low_txt.contains("notify me of follow-up comments")
             || low_txt.contains("notify me of new posts by email")
         {
             return true
+        }
+    }
+    if (tag == "p" || tag == "div") && codec == 0u16 && bqc == 0u16 && pc <= 1u16 {
+        if tc >= 16u32 && tc < 180u32 && lcnt >= 2u16 && node_has_guillemet_cue(dom, keep, i2) {
+            let raw_g: str = collect_node_text_bounded(dom, keep, stats, i2, 220)
+            if is_guillemet_nav_text(raw_g) {
+                return true
+            }
+        }
+        if tc >= 20u32 && tc < 220u32 && node_may_be_feedburner(dom, keep, i2) {
+            let low_fb: str = ascii_lower(collect_node_text_bounded(dom, keep, stats, i2, 240))
+            if low_fb.contains("powered by feedburner")
+                || low_fb.contains("free updates by email")
+            {
+                return true
+            }
         }
     }
     false
@@ -2588,6 +2823,7 @@ priv fn starts_with_related_heading(
 /// button/raw-skip flags, and raw non-header body text snapshot for link-hub fallback.
 priv fn run_pass1_mark_and_prune(
     dom: HtmlDom,
+    include_comments: bool,
     mut stats: Vec<NodeStats>,
     mut flags: Vec<u16>,
     mut keep: Vec<bool>,
@@ -2658,9 +2894,15 @@ priv fn run_pass1_mark_and_prune(
         let f1: u16 = flags[i1]
         if i1 > 0 && p < i1 {
             f1 = f1 | (flags[p] & (F_RAW_SKIP | F_IN_HEADER | F_IN_MAIN | F_IN_ARTICLE | F_HIDDEN_MAIN | F_FIZZ_SUSPENSE))
+            if include_comments && (flags[p] & F_COMMENT_BOX) != 0u16 && !is_comment_subtree_stopper(dom, nd) {
+                f1 = f1 | F_COMMENT_BOX
+            }
             if !keep[p] {
                 keep[i1] = false
             }
+        }
+        if include_comments && (f1 & (F_RAW_SKIP | F_COMMENT_BOX)) == 0u16 && is_pure_comment_container(dom, nd) {
+            f1 = f1 | F_COMMENT_BOX
         }
         if nd.kind == .Element {
             if nd.text == "header" {
@@ -2682,7 +2924,8 @@ priv fn run_pass1_mark_and_prune(
             }
         }
         let allow_aside: bool = nd.kind == .Element && nd.text == "aside"
-            && ((f1 & F_ART_OR_MAIN) != 0u16 || is_positive_article_aside(dom, nd))
+            && ((f1 & F_ART_OR_MAIN) != 0u16 || is_positive_article_aside(dom, nd)
+                || (include_comments && is_pure_comment_container(dom, nd)))
         let allow_form: bool = nd.kind == .Element && nd.text == "form"
             && ((f1 & (F_ART_OR_MAIN | F_TBL_OR_H1)) != 0u16 || stats[i1].p_count >= 2u16)
         if stats[i1].p_count != 0u16 {
@@ -2799,6 +3042,7 @@ priv fn run_pass2_bottom_up(
     dom: HtmlDom,
     raw_body_chars: u64,
     has_any_fizz_template: bool,
+    include_comments: bool,
     mut stats: Vec<NodeStats>,
     mut flags: Vec<u16>,
     mut keep: Vec<bool>,
@@ -3043,6 +3287,7 @@ priv fn run_pass2_bottom_up(
         } else {
             f2
         }
+        let is_cmt_box: bool = include_comments && (f2 & F_COMMENT_BOX) != 0u16
 
         let tc64: u64 = tc.to_u64()
         let lc64: u64 = lc.to_u64()
@@ -3091,7 +3336,7 @@ priv fn run_pass2_bottom_up(
                     should_prune = true
                 }
                 // Rule B: High link-density lists, navs, sidebars, upsells, navboxes (>= 55%)
-                if !should_prune && !protect_main_cards && !protect_ref_list && h1c == 0u16 && lcnt >= 2u16 && tc > 0u32 && lc64 * 100 >= tc64 * 55 {
+                if !should_prune && !protect_main_cards && !protect_ref_list && !is_cmt_box && h1c == 0u16 && lcnt >= 2u16 && tc > 0u32 && lc64 * 100 >= tc64 * 55 {
                     should_prune = true
                     if (tag == "ul" || tag == "ol") && lc64 * 100 >= tc64 * 60 {
                         out_f2 = out_f2 | F_DENSE_LIST
@@ -3104,7 +3349,7 @@ priv fn run_pass2_bottom_up(
                     should_prune = true
                 }
                 // Rule B1 (DR #1 Mechanism B1): Repeated-link-card / low sibling-entropy sieve
-                if !should_prune && !protect_main_cards && !protect_ref_list && h1c == 0u16 && pc <= 1u16 && lcnt >= 4u16
+                if !should_prune && !protect_main_cards && !protect_ref_list && !is_cmt_box && h1c == 0u16 && pc <= 1u16 && lcnt >= 4u16
                     && tc > 0u32 && lc64 * 100 >= tc64 * 50
                     && (tag == "div" || tag == "ul" || tag == "ol" || tag == "section")
                     && has_repeated_link_cards(dom, keep, stats, i2)
@@ -3127,7 +3372,7 @@ priv fn run_pass2_bottom_up(
                 }
                 // Rule D: Short boilerplate/ad/cookie/action/reply-CTA boxes (< 260 chars, no h1/code/table)
                 if !should_prune && h1c == 0u16 && pc <= 1u16 && (tag == "div" || tag == "section" || tag == "header") {
-                    let attr_lv: u64 = if bqc > 0u16 && (tag == "div" || tag == "section") {
+                    let attr_lv: u64 = if is_cmt_box || (bqc > 0u16 && (tag == "div" || tag == "section")) {
                         0
                     } else {
                         node_boilerplate_attr_level(dom, nd)
@@ -3203,7 +3448,7 @@ priv fn run_pass2_bottom_up(
 
         // Unbounded GDPR / IAB CMP consent modal + heavy multi-paragraph boilerplate sections
         // (fused single-pass attribute scan; skips empty tc == 0 wrapper/spacer nodes)
-        if !protect_semantic && !should_prune && tc > 0u32
+        if !protect_semantic && !is_cmt_box && !should_prune && tc > 0u32
             && (tag == "div" || tag == "section" || tag == "ul" || tag == "ol" || tag == "dl" || tag == "header")
             && h1c == 0u16 && tblc == 0u16 && codec == 0u16
         {
@@ -3228,7 +3473,7 @@ priv fn run_pass2_bottom_up(
 
         // DR #2 Section 3.2: Class-name-independent 512B Bloom 3-shingle novelty guard
         // for large obfuscated templated CMP/vendor-list containers
-        if !protect_semantic && !protect_ref_list && !should_prune && tc >= 3500u32
+        if !protect_semantic && !protect_ref_list && !is_cmt_box && !should_prune && tc >= 3500u32
             && (tag == "div" || tag == "section" || tag == "ul" || tag == "ol")
             && h1c == 0u16 && tblc == 0u16 && codec == 0u16 && bqc == 0u16
             && !is_article_body_attr(dom, nd)
@@ -3263,11 +3508,14 @@ priv fn run_pass2_bottom_up(
             }
         }
 
-        // Comment-form allowed-HTML hint (<p>) and email subscription prompt (<p>/<label>)
+        // Comment-form allowed-HTML hint (<p>), email subscription prompt (<p>/<label>),
+        // and surgical guillemet prev/next or FeedBurner email boxes (<p>/<div>)
         if !protect_semantic && !should_prune
-            && (tag == "p" || tag == "label")
+            && (tag == "p" || tag == "label"
+                || (tag == "div" && tc >= 16u32 && tc < 220u32 && pc <= 1u16
+                    && codec == 0u16 && bqc == 0u16))
             && tc > 0u32 && tc < 480u32 && h1c == 0u16 && tblc == 0u16
-            && is_cold_comment_hint_node(dom, keep, stats, nd, tag, i2, tc, h1c, tblc, codec, bqc)
+            && is_cold_comment_hint_node(dom, keep, stats, nd, tag, i2, tc, pc, lcnt, h1c, tblc, codec, bqc)
         {
             should_prune = true
         }
@@ -3395,12 +3643,166 @@ priv fn run_pass2_bottom_up(
     cmp_pruned_chars
 }
 
+priv fn contains_u64(xs: [u64], v: u64) -> bool {
+    let i: u64 = 0
+    while i < xs.len() {
+        if xs[i] == v {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Opt-in DR #4 M2.4 helper: when comments live in a sibling branch after `cur`,
+/// climb at most 4 ancestors to include `F_COMMENT_BOX` branches (`>= 40` chars)
+/// while pruning every unrelated sibling along the joined path.
+priv fn try_attach_sibling_comments(
+    dom: HtmlDom,
+    flags: [u16],
+    stats: [NodeStats],
+    mut keep: Vec<bool>,
+    cur: u64,
+) -> u64 {
+    let n: u64 = dom.nodes.len()
+    if cur == 0 || cur >= n || (flags[cur] & F_COMMENT_BOX) != 0u16 {
+        return cur
+    }
+
+    let prev_on_path: u64 = cur
+    let anc: u64 = dom.nodes[cur].parent.to_u64()
+    let hops: u64 = 0
+    while hops < 4 && anc < prev_on_path && dom.nodes[anc].kind == .Element && dom.nodes[anc].text != "html" {
+        if !keep[anc] {
+            break
+        }
+        let found_cmts: Vec<u64> = []
+        let stack: Vec<u64> = []
+        let scanned: u64 = 0
+        let ch: u64 = dom.nodes[anc].first_child.to_u64()
+        while ch != 0 && ch < n && scanned < 2048 {
+            scanned += 1
+            if ch > prev_on_path && keep[ch] && stats[ch].total_chars >= 40u32 {
+                if (flags[ch] & F_COMMENT_BOX) != 0u16 {
+                    found_cmts.push(ch)
+                } else {
+                    stack.push(ch)
+                }
+            }
+            ch = dom.nodes[ch].next_sibling.to_u64()
+        }
+        let visited: u64 = 0
+        while stack.len() > 0 && visited < 1024 {
+            let x: u64 = stack.pop() catch { NotFound => break }
+            if x >= n || !keep[x] || x <= cur || stats[x].total_chars < 40u32 {
+                continue
+            }
+            visited += 1
+            if (flags[x] & F_COMMENT_BOX) != 0u16 {
+                found_cmts.push(x)
+                continue
+            }
+            let xnd: HtmlNode = dom.nodes[x]
+            if xnd.kind == .Element {
+                let xc: u64 = xnd.first_child.to_u64()
+                while xc != 0 && xc < n && scanned < 4096 {
+                    scanned += 1
+                    if xc > x && keep[xc] && stats[xc].total_chars >= 40u32 {
+                        stack.push(xc)
+                    }
+                    xc = dom.nodes[xc].next_sibling.to_u64()
+                }
+            }
+        }
+        if found_cmts.len() > 0 {
+            let on_path: Vec<u64> = []
+            let wrappers: Vec<u64> = []
+            wrappers.push(anc)
+            on_path.push(cur)
+            let w: u64 = dom.nodes[cur].parent.to_u64()
+            while w > anc && w < n {
+                if !contains_u64(on_path, w) {
+                    on_path.push(w)
+                }
+                if !contains_u64(wrappers, w) {
+                    wrappers.push(w)
+                }
+                keep[w] = true
+                let nw: u64 = dom.nodes[w].parent.to_u64()
+                if nw >= w {
+                    break
+                }
+                w = nw
+            }
+            let fi: u64 = 0
+            while fi < found_cmts.len() {
+                let c: u64 = found_cmts[fi]
+                if !contains_u64(on_path, c) {
+                    on_path.push(c)
+                }
+                keep[c] = true
+                let cw: u64 = dom.nodes[c].parent.to_u64()
+                while cw > anc && cw < n {
+                    if !contains_u64(on_path, cw) {
+                        on_path.push(cw)
+                    }
+                    if !contains_u64(wrappers, cw) {
+                        wrappers.push(cw)
+                    }
+                    keep[cw] = true
+                    let ncw: u64 = dom.nodes[cw].parent.to_u64()
+                    if ncw >= cw {
+                        break
+                    }
+                    cw = ncw
+                }
+                fi += 1
+            }
+            keep[anc] = true
+            let wi: u64 = 0
+            while wi < wrappers.len() {
+                let wn: u64 = wrappers[wi]
+                let wch: u64 = dom.nodes[wn].first_child.to_u64()
+                while wch != 0 && wch < n {
+                    if !contains_u64(on_path, wch) {
+                        keep[wch] = false
+                    }
+                    wch = dom.nodes[wch].next_sibling.to_u64()
+                }
+                wi += 1
+            }
+            let ip: u64 = anc + 1
+            while ip < n {
+                let par: u64 = dom.nodes[ip].parent.to_u64()
+                if par >= anc && par < ip && !keep[par] {
+                    keep[ip] = false
+                }
+                ip += 1
+            }
+            return anc
+        }
+        prev_on_path = anc
+        if anc == 0 {
+            break
+        }
+        let next_anc: u64 = dom.nodes[anc].parent.to_u64()
+        if next_anc >= anc {
+            break
+        }
+        anc = next_anc
+        hops += 1
+    }
+    cur
+}
+
 /// Pass 3 + Pass 3b: Main-content root scoring, top-down descent into tightest container,
 /// and two-pointer `[head -> ... <- tail]` contiguous prose envelope trimmer.
 /// Returns `(best_root, surviving_chars)`.
 priv fn run_pass3_select_and_trim(
     dom: HtmlDom,
+    flags: [u16],
     stats: [NodeStats],
+    include_comments: bool,
     mut keep: Vec<bool>,
 ) -> (u64, u64) {
     let n: u64 = dom.nodes.len()
@@ -3501,6 +3903,10 @@ priv fn run_pass3_select_and_trim(
                     }
                 }
                 let sc: f64 = raw_sc * sem * density_multiplier(dens)
+                if include_comments && (flags[i3] & F_COMMENT_BOX) != 0u16 {
+                    // Never let a standalone comment container outscore the article/wrapper
+                    sc = sc * 0.25
+                }
                 let better: bool = false
                 if sc > best_score {
                     better = true
@@ -3555,7 +3961,10 @@ priv fn run_pass3_select_and_trim(
             while ch != 0 && ch < n {
                 if ch > cur && keep[ch] {
                     let ch_nd: HtmlNode = dom.nodes[ch]
-                    if ch_nd.kind == .Element && (is_layout_descent_child(dom, cnd.text, ch_nd) || is_article_body_attr(dom, ch_nd)) {
+                    if ch_nd.kind == .Element
+                        && !(include_comments && (flags[ch] & F_COMMENT_BOX) != 0u16)
+                        && (is_layout_descent_child(dom, cnd.text, ch_nd) || is_article_body_attr(dom, ch_nd))
+                    {
                         let ch_st: NodeStats = stats[ch]
                         let ch_h1: u64 = ch_st.h1_count.to_u64()
                         let ch_tags: u64 = ch_st.tag_count.to_u64()
@@ -3714,7 +4123,9 @@ priv fn run_pass3_select_and_trim(
                 continue
             }
             let ch_st: NodeStats = stats[ch]
-            if ch_st.h1_count > 0u16 || ch_st.bq_count > 0u16 || ch_st.code_count > 0u16 || ch_st.table_count > 0u16 {
+            if ch_st.h1_count > 0u16 || ch_st.bq_count > 0u16 || ch_st.code_count > 0u16 || ch_st.table_count > 0u16
+                || (include_comments && (flags[ch] & F_COMMENT_BOX) != 0u16)
+            {
                 break
             }
             let ch_nd: HtmlNode = dom.nodes[ch]
@@ -3792,7 +4203,16 @@ priv fn run_pass3_select_and_trim(
         }
     }
 
-    let surviving_chars: u64 = if pass3b_pruned {
+    let attached_comments: bool = false
+    if include_comments {
+        let next_cur: u64 = try_attach_sibling_comments(dom, flags, stats, mut keep, cur)
+        if next_cur != cur {
+            cur = next_cur
+            attached_comments = true
+        }
+    }
+
+    let surviving_chars: u64 = if pass3b_pruned || attached_comments {
         count_surviving_chars(dom, keep, cur)
     } else {
         stats[cur].total_chars.to_u64()
@@ -3800,9 +4220,9 @@ priv fn run_pass3_select_and_trim(
     (cur, surviving_chars)
 }
 
-/// Wave 1 O(N) DP boilerplate cleaner & main-content root selector.
+/// Wave 1 O(N) DP boilerplate cleaner & main-content root selector with opt-in comment retention.
 /// Zero class-name crutches: generalizes to obfuscated Tailwind/CSS-in-JS DOMs.
-pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
+pub fn select_main_content_with(dom: HtmlDom, include_comments: bool) -> (u64, Vec<bool>) {
     let n: u64 = dom.nodes.len()
     if n == 0 {
         return (0, [])
@@ -3813,13 +4233,13 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
     let flags: Vec<u16> = Vec.filled(n, 0u16)
     let keep: Vec<bool> = Vec.filled(n, true)
 
-    let p1 = run_pass1_mark_and_prune(dom, mut stats, mut flags, mut keep)
+    let p1 = run_pass1_mark_and_prune(dom, include_comments, mut stats, mut flags, mut keep)
     let raw_body_chars: u64 = p1.0
     let has_any_fizz_template: bool = p1.1
     let cmp_pruned_chars: u64 = run_pass2_bottom_up(
-        dom, raw_body_chars, has_any_fizz_template, mut stats, mut flags, mut keep,
+        dom, raw_body_chars, has_any_fizz_template, include_comments, mut stats, mut flags, mut keep,
     )
-    let p3 = run_pass3_select_and_trim(dom, stats, mut keep)
+    let p3 = run_pass3_select_and_trim(dom, flags, stats, include_comments, mut keep)
     let cur: u64 = p3.0
     let surviving_chars: u64 = p3.1
 
@@ -3833,4 +4253,10 @@ pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
     }
 
     (cur, move keep)
+}
+
+/// Wave 1 O(N) DP boilerplate cleaner & main-content root selector.
+/// Zero class-name crutches: generalizes to obfuscated Tailwind/CSS-in-JS DOMs.
+pub fn select_main_content(dom: HtmlDom) -> (u64, Vec<bool>) {
+    select_main_content_with(dom, false)
 }

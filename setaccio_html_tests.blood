@@ -555,6 +555,7 @@ test "extract_plain_text_with supports include_h1 and max_input_bytes max_nodes 
     let plain_with_h1: str = extract_plain_text_with(h1_html, ExtractOptions {
         include_h1: true,
         include_figures: false,
+        include_comments: false,
         max_input_bytes: 0,
         max_nodes: 0,
     })
@@ -589,6 +590,7 @@ test "extract_plain_text_with supports include_h1 and max_input_bytes max_nodes 
     let capped_plain: str = extract_plain_text_with(big_html, ExtractOptions {
         include_h1: true,
         include_figures: false,
+        include_comments: false,
         max_input_bytes: 512,
         max_nodes: 30,
     })
@@ -628,6 +630,7 @@ test "extract_plain_text_detailed reports TruncationReason for max_input_bytes a
     let over: PlainTextResult = extract_plain_text_detailed(over_html, ExtractOptions {
         include_h1: false,
         include_figures: false,
+        include_comments: false,
         max_input_bytes: 120,
         max_nodes: 0,
     })
@@ -647,6 +650,7 @@ test "extract_plain_text_detailed reports TruncationReason for max_input_bytes a
     let capped_nodes: PlainTextResult = extract_plain_text_detailed(many_html, ExtractOptions {
         include_h1: false,
         include_figures: false,
+        include_comments: false,
         max_input_bytes: 0,
         max_nodes: 12,
     })
@@ -1070,4 +1074,48 @@ test "v050_deep_misnested_fmt_elided_while_shallow_preserved" {
     assert deep_fmt_count == 0
     let plain: str = extract_plain_text(deep_html)
     assert plain.contains("DEEP_FMT_OK")
+}
+
+test "v050_include_comments_opt_in_nested_and_sibling" {
+    let nested_html: str = "<div id=\"content\"><div class=\"post\"><p>Main article body paragraph explaining deterministic HTML extraction architecture and invariants.</p><p>Second paragraph detailing linear-time memory bounds, zero external dependencies, and compact flat node arenas across large documents.</p><p>Third paragraph summarizing reproducible verification across multilingual web corpora.</p></div><div id=\"comments\"><ol class=\"commentlist\"><li><p>Great engineering post, the flat arena numbers are super informative and reproducible.</p></li><li><p>Thanks for sharing the detailed cross-language benchmark methodology.</p></li></ol><form id=\"respond\"><p>Leave a Reply</p></form></div></div>"
+    let nested_default: str = extract_plain_text(nested_html)
+    assert nested_default.contains("Main article body paragraph")
+    assert nested_default.contains("linear-time memory bounds")
+    assert !nested_default.contains("Great engineering post")
+    assert !nested_default.contains("cross-language benchmark methodology")
+    assert !nested_default.contains("Leave a Reply")
+
+    let nested_comments: str = extract_plain_text_with(nested_html, extract_options_with_comments())
+    assert nested_comments.contains("Main article body paragraph")
+    assert nested_comments.contains("linear-time memory bounds")
+    assert nested_comments.contains("Great engineering post")
+    assert nested_comments.contains("cross-language benchmark methodology")
+    assert !nested_comments.contains("Leave a Reply")
+
+    let sibling_html: str = "<div id=\"wrapper\"><main><article><p>Primary news report covering renewable grid storage milestones across Europe this year.</p><p>Utility engineers confirmed rapid deployment across three coastal regions.</p></article></main><section id=\"comments\"><div class=\"comment-body\"><p>Reader comment noting grid battery prices dropped significantly over the last decade.</p></div></section><aside class=\"sidebar\"><p>Unrelated sidebar promo links and newsletter signup blurb that must stay pruned.</p></aside></div>"
+    let sibling_default: str = extract_plain_text(sibling_html)
+    assert sibling_default.contains("renewable grid storage milestones")
+    assert sibling_default.contains("rapid deployment across three coastal regions")
+    assert !sibling_default.contains("grid battery prices dropped")
+    assert !sibling_default.contains("Unrelated sidebar promo")
+
+    let sibling_comments: str = extract_plain_text_with(sibling_html, extract_options_with_comments())
+    assert sibling_comments.contains("renewable grid storage milestones")
+    assert sibling_comments.contains("rapid deployment across three coastal regions")
+    assert sibling_comments.contains("grid battery prices dropped")
+    assert !sibling_comments.contains("Unrelated sidebar promo")
+}
+
+test "v050_comment_state_classes_not_misclassified" {
+    let html: str = "<article class=\"post has-comments\"><p>Article inside a WordPress has-comments wrapper must never be dropped as a comment section.</p><p>Second paragraph confirming complete extraction in both default and comment modes.</p></article>"
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("WordPress has-comments wrapper")
+}
+
+test "v050_guillemet_prev_next_and_feedburner_pruned" {
+    let html: str = "<div id=\"wrapper\"><div class=\"promo\"><p>Free Updates by Email - Enter your email address - powered by FeedBurner</p></div><div class=\"post\"><p>Core blog essay arguing that clarity and determinism matter more than fragile heuristics.</p><p>Second substantive paragraph illustrating real-world benchmarks.</p><p>« <a href=\"/prev\">Previous Post</a> | <a href=\"/\">Blog Home</a> | <a href=\"/next\">Next Post</a> »</p></div></div>"
+    let plain: str = extract_plain_text(html)
+    assert plain.contains("Core blog essay")
+    assert !plain.contains("powered by FeedBurner")
+    assert !plain.contains("Previous Post")
 }

@@ -65,6 +65,7 @@ pub fn truncation_reason_str(r: TruncationReason) -> str {
 pub struct ExtractOptions {
     pub include_h1: bool
     pub include_figures: bool
+    pub include_comments: bool
     pub max_input_bytes: u64
     pub max_nodes: u64
 }
@@ -74,6 +75,7 @@ pub fn default_extract_options() -> ExtractOptions {
     ExtractOptions {
         include_h1: false,
         include_figures: false,
+        include_comments: false,
         max_input_bytes: 0,
         max_nodes: 0,
     }
@@ -84,6 +86,18 @@ pub fn extract_options_for_markdown() -> ExtractOptions {
     ExtractOptions {
         include_h1: true,
         include_figures: true,
+        include_comments: false,
+        max_input_bytes: 0,
+        max_nodes: 0,
+    }
+}
+
+/// Options for plain-text extraction including reader comment threads (still prunes reply forms, navs, and sidebars).
+pub fn extract_options_with_comments() -> ExtractOptions {
+    ExtractOptions {
+        include_h1: false,
+        include_figures: false,
+        include_comments: true,
         max_input_bytes: 0,
         max_nodes: 0,
     }

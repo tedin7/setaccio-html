@@ -3536,3 +3536,379 @@ test "test_wave34b0_html5_table_cell_implicit_close_unclosed_hidden_div" {
     assert res.markdown.contains("Firefighters and structural engineers spent twelve hours")
     assert !res.markdown.contains("Hidden menu item")
 }
+
+test "test_wave35a_attributed_single_text_leaf_fusion_and_unfuse_parity" {
+    let huge_buf = std.bytes.Bytes.with_capacity(34200)
+    huge_buf.push_str("HUGE_PREFIX_35A ")
+    let hi: u64 = 0
+    while hi < 850 {
+        huge_buf.push_str("Arena slab text block verified cleanly. ")
+        hi += 1
+    }
+    huge_buf.push_str("HUGE_SUFFIX_35A.")
+    let huge_text: str = bytes_to_str_safe(huge_buf)
+    assert huge_text.len() > 34000
+
+    let buf = std.bytes.Bytes.with_capacity(36000)
+    buf.push_str("<html><head><title>Wave 35A Fusion Parity</title></head><body><main><article>")
+    buf.push_str("<h2 class=\"sub\">Attributed Leaf Overview</h2>")
+    buf.push_str("<p class=\"lead\">Deterministic single-text leaf fusion compacts attributed prose blocks cleanly across linear passes.</p>")
+    buf.push_str("<p class=\"body\">Reference <a href=\"https://example.org/p1\">Archival Spec One</a> and <span class=\"hl\">highlighted token</span> beside <custom-tag class=\"x\">Custom</custom-tag> remain intact.</p>")
+    buf.push_str("<p class=\"body\">See <a href=\"#fn1\">[1]</a> <a href=\"#fn2\">[2]</a> <a href=\"#fn3\">[3]</a></p>")
+    buf.push_str("<p class=\"lead\">Alpha <b>Beta</b> Gamma</p>")
+    buf.push_str("<p class=\"body\">Action <a href=\"/u\">Click <em>here</em> now</a> for detailed traces.</p>")
+    buf.push_str("<table><thead><tr><th>Metric</th><th>Col A</th><th>Col B</th><th>Col C</th></tr></thead><tbody>")
+    buf.push_str("<tr><td class=\"num\">42</td><td class=\"span-cell\" colspan=\"3\">Wide</td></tr>")
+    buf.push_str("<tr><td class=\"num\">84</td><td>One</td><td>Two</td><td>Three</td></tr>")
+    buf.push_str("</tbody></table>")
+    buf.push_str("<p class=\"huge\">")
+    buf.push_str(huge_text)
+    buf.push_str("</p>")
+    buf.push_str("</article></main></body></html>")
+    let html: str = bytes_to_str_safe(buf)
+
+    let p1: str = extract_plain_text(html)
+    let p2: str = extract_plain_text(html)
+    assert p1 == p2
+    assert p1.contains("Attributed Leaf Overview")
+    assert p1.contains("Deterministic single-text leaf fusion compacts attributed prose blocks cleanly across linear passes.")
+    assert p1.contains("Reference Archival Spec One and highlighted token beside Custom remain intact.")
+    assert p1.contains("See [1] [2] [3]")
+    assert p1.contains("Alpha Beta Gamma")
+    assert p1.contains("Action Click here now for detailed traces.")
+    assert p1.contains("42")
+    assert p1.contains("Wide")
+    assert p1.contains("HUGE_PREFIX_35A")
+    assert p1.contains("HUGE_SUFFIX_35A.")
+    assert p1.len() > 34000
+
+    let r1: HtmlResult = extract_html(html)
+    let r2: HtmlResult = extract_html(html)
+    assert r1.title == "Wave 35A Fusion Parity"
+    assert r1.markdown == r2.markdown
+    assert r1.clean_bytes == r2.clean_bytes
+    assert r1.markdown.contains("## Attributed Leaf Overview")
+    assert r1.markdown.contains("Deterministic single-text leaf fusion compacts attributed prose blocks cleanly across linear passes.")
+    assert r1.markdown.contains("Reference Archival Spec One and highlighted token beside Custom remain intact.")
+    assert r1.markdown.contains("See [1] [2] [3]")
+    assert r1.markdown.contains("Alpha Beta Gamma")
+    assert r1.markdown.contains("Action Click here now for detailed traces.")
+    assert r1.tables.len() == 1
+    assert r1.tables[0].headers.len() == 4
+    assert r1.tables[0].rows.len() == 2
+    assert r1.tables[0].rows[0].len() == 4
+    assert r1.tables[0].rows[0][0] == "42"
+    assert r1.tables[0].rows[0][1] == "Wide"
+    assert r1.tables[0].rows[0][2] == ""
+    assert r1.tables[0].rows[0][3] == ""
+    assert r1.markdown.contains("HUGE_PREFIX_35A")
+    assert r1.markdown.contains("HUGE_SUFFIX_35A.")
+    assert r1.markdown.len() > 34000
+
+    let dom: HtmlDom = parse_html_dom(html)
+    let saw_span_cell: bool = false
+    let saw_num_cell: bool = false
+    let saw_custom: bool = false
+    let saw_cite_fn1: bool = false
+    let saw_unfused_a: bool = false
+    let di: u64 = 0
+    while di < dom.nodes.len() {
+        let nd: HtmlNode = dom.nodes[di]
+        if nd.kind == .Element {
+            if nd.text == "td" {
+                if html_get_attr(dom, di, "class") is .Some(cls) {
+                    if cls == "span-cell" {
+                        saw_span_cell = true
+                        if html_get_attr(dom, di, "colspan") is .Some(cs) {
+                            assert cs == "3"
+                        } else {
+                            assert false
+                        }
+                        let fc: u64 = nd.first_child.to_u64()
+                        assert fc != 0 && dom.nodes[fc].kind == .Text && dom.nodes[fc].text == "Wide"
+                    } else if cls == "num" {
+                        let fc: u64 = nd.first_child.to_u64()
+                        if fc != 0 && dom.nodes[fc].kind == .Text && dom.nodes[fc].text == "42" {
+                            saw_num_cell = true
+                        }
+                    }
+                }
+            } else if nd.text == "custom-tag" {
+                saw_custom = true
+                if html_get_attr(dom, di, "class") is .Some(cls) {
+                    assert cls == "x"
+                } else {
+                    assert false
+                }
+                let fc: u64 = nd.first_child.to_u64()
+                assert fc != 0 && dom.nodes[fc].kind == .Text && dom.nodes[fc].text == "Custom"
+            } else if nd.text == "a" {
+                if html_get_attr(dom, di, "href") is .Some(href) {
+                    if href == "#fn1" {
+                        saw_cite_fn1 = true
+                        let fc: u64 = nd.first_child.to_u64()
+                        assert fc != 0 && dom.nodes[fc].kind == .Text && dom.nodes[fc].text == "[1]"
+                    } else if href == "/u" {
+                        saw_unfused_a = true
+                    }
+                }
+            }
+        }
+        di += 1
+    }
+    assert saw_span_cell
+    assert saw_num_cell
+    assert saw_custom
+    assert saw_cite_fn1
+    assert saw_unfused_a
+}
+
+test "test_wave35a_simd_punct_and_sneu_32byte_boundary_exactness" {
+    let p_a1: str = "Deterministic parsers scan all, verifying every ASCII chunk now: zero drift across SIMD lanes!"
+    let p_a2: str = "Boundary sentence ends right on. Does the next sentence ask well? Yes; every lane matches cleanly."
+    let p_a3: str = "Throughput holds steady above 1,000 items per second and value 3.14 stays exact across chunks."
+    let p_a4: str = "Check host links at site example.com for deterministic record ok; 1,000 runs finish cleanly."
+    let p_a5: str = "Strict chunk alignment checks ok; verified telemetry counts at 1,000 samples at 3.14 ms."
+    let p_a6: str = "Alert threshold triggers right at! Verification host is example.com with zero boundary drift."
+
+    assert p_a1.len() >= 64 && p_a1.byte(30) == ',' && p_a1.byte(63) == ':'
+    assert p_a2.len() >= 64 && p_a2.byte(31) == '.' && p_a2.byte(64) == '?'
+    assert p_a3.len() >= 64 && p_a3.byte(30) == '1' && p_a3.byte(31) == ',' && p_a3.byte(32) == '0' && p_a3.byte(63) == '3' && p_a3.byte(64) == '.'
+    assert p_a4.len() >= 64 && p_a4.byte(31) == 'e' && p_a4.byte(32) == '.' && p_a4.byte(33) == 'c' && p_a4.byte(64) == ';'
+    assert p_a5.len() >= 64 && p_a5.byte(32) == ';' && p_a5.byte(63) == '1' && p_a5.byte(64) == ','
+    assert p_a6.len() >= 64 && p_a6.byte(33) == '!' && p_a6.byte(62) == 'e' && p_a6.byte(63) == '.' && p_a6.byte(64) == 'c'
+
+    let p_u1: str = "Mixed UTF-8 CJK Han text near 漢字 and ASCII padding up to 文。Deterministic CJK check."
+    let p_u2: str = "Mixed Arabic tatweel text near م\u{0640}رح\u{0640}با\u{060c} ASCII pad to ك\u{0640}ت\u{0640}اب\u{061f} Verified prose."
+    let p_u3: str = "Mixed Cyrillic UTF-8 text near Привет, ASCII pad up to Текст! Verified prose."
+
+    assert p_u1.len() >= 64 && p_u1.byte(30) == 0xE6u8 && p_u1.byte(31) == 0xBCu8 && p_u1.byte(32) == 0xA2u8 && p_u1.byte(33) == 0xE5u8 && p_u1.byte(63) == 0x87u8 && p_u1.byte(64) == 0xE3u8
+    assert p_u2.len() >= 64 && p_u2.byte(31) == 0xD9u8 && p_u2.byte(32) == 0x85u8 && p_u2.byte(33) == 0xD9u8 && p_u2.byte(63) == 0xD9u8 && p_u2.byte(64) == 0x80u8
+    assert p_u3.len() >= 64 && p_u3.byte(31) == 0xD0u8 && p_u3.byte(32) == 0x9Fu8 && p_u3.byte(33) == 0xD1u8 && p_u3.byte(63) == 0xD0u8 && p_u3.byte(64) == 0xB5u8
+
+    let ba = std.bytes.Bytes.new()
+    ba.push_str("<html><head><title>ASCII SIMD 32-Byte Boundary</title></head><body><main><article>")
+    ba.push_str("<p>")
+    ba.push_str(p_a1)
+    ba.push_str("</p><p>")
+    ba.push_str(p_a2)
+    ba.push_str("</p><p>")
+    ba.push_str(p_a3)
+    ba.push_str("</p><p>")
+    ba.push_str(p_a4)
+    ba.push_str("</p><p>")
+    ba.push_str(p_a5)
+    ba.push_str("</p><p>")
+    ba.push_str(p_a6)
+    ba.push_str("</p></article></main><aside class=\"sidebar\"><p>Sidebar ASCII promo</p></aside></body></html>")
+    let html_ascii: str = bytes_to_str_safe(ba)
+
+    let pa1: str = extract_plain_text(html_ascii)
+    let pa2: str = extract_plain_text(html_ascii)
+    assert pa1 == pa2
+    assert pa1.contains(p_a1)
+    assert pa1.contains(p_a2)
+    assert pa1.contains(p_a3)
+    assert pa1.contains(p_a4)
+    assert pa1.contains(p_a5)
+    assert pa1.contains(p_a6)
+    assert !pa1.contains("Sidebar ASCII promo")
+
+    let ra1: HtmlResult = extract_html(html_ascii)
+    let ra2: HtmlResult = extract_html(html_ascii)
+    assert ra1.markdown == ra2.markdown
+    assert ra1.markdown.contains(p_a1)
+    assert ra1.markdown.contains(p_a2)
+    assert ra1.markdown.contains(p_a3)
+    assert ra1.markdown.contains(p_a4)
+    assert ra1.markdown.contains(p_a5)
+    assert ra1.markdown.contains(p_a6)
+    assert !ra1.markdown.contains("Sidebar ASCII promo")
+
+    let bm = std.bytes.Bytes.new()
+    bm.push_str("<html><head><title>Mixed UTF-8 SIMD 32-Byte Boundary</title></head><body><main><article>")
+    bm.push_str("<p>")
+    bm.push_str(p_a1)
+    bm.push_str("</p><p>")
+    bm.push_str(p_a3)
+    bm.push_str("</p><p>")
+    bm.push_str(p_a4)
+    bm.push_str("</p><p>")
+    bm.push_str(p_u1)
+    bm.push_str("</p><p>")
+    bm.push_str(p_u2)
+    bm.push_str("</p><p>")
+    bm.push_str(p_u3)
+    bm.push_str("</p></article></main><aside class=\"sidebar\"><p>Sidebar mixed promo</p></aside></body></html>")
+    let html_mixed: str = bytes_to_str_safe(bm)
+
+    let pm1: str = extract_plain_text(html_mixed)
+    let pm2: str = extract_plain_text(html_mixed)
+    assert pm1 == pm2
+    assert pm1.contains(p_a1)
+    assert pm1.contains(p_a3)
+    assert pm1.contains(p_a4)
+    assert pm1.contains(p_u1)
+    assert pm1.contains(p_u2)
+    assert pm1.contains(p_u3)
+    assert !pm1.contains("Sidebar mixed promo")
+
+    let rm1: HtmlResult = extract_html(html_mixed)
+    let rm2: HtmlResult = extract_html(html_mixed)
+    assert rm1.markdown == rm2.markdown
+    assert rm1.markdown.contains(p_a1)
+    assert rm1.markdown.contains(p_a3)
+    assert rm1.markdown.contains(p_a4)
+    assert rm1.markdown.contains(p_u1)
+    assert rm1.markdown.contains(p_u2)
+    assert rm1.markdown.contains(p_u3)
+    assert !rm1.markdown.contains("Sidebar mixed promo")
+}
+
+test "test_wave35a_attr_memo_cache_repeated_and_distinct_classes" {
+    let buf = std.bytes.Bytes.with_capacity(12000)
+    buf.push_str("<html><head><title>Attr Memo Cache Parity</title></head><body>")
+    let i: u64 = 1
+    while i <= 40 {
+        buf.push_str("<div class=\"card\"><h3 class=\"card-title\">Card ")
+        buf.push_u64(i)
+        buf.push_str("</h3><p class=\"card-body\">Short card teaser.</p></div>")
+        i += 1
+    }
+    buf.push_str("<article><div class=\"entry-content\">")
+    buf.push_str("<p class=\"lead\">Main story paragraph with rich editorial prose and clear punctuation. Deterministic flat-arena extraction inspects repeated class attributes efficiently across large archival pages, ensuring every semantic container receives consistent scoring without redundant string scans.</p>")
+    buf.push_str("<p class=\"body\">Second paragraph confirming repeated class memoization never confuses positive and negative classes. When dozens of boilerplate cards and sidebar promo blocks share identical class tokens beside an editorial entry-content body, memoized attribute flags remain strictly isolated per distinct class string.</p>")
+    buf.push_str("<p class=\"body\">Third editorial paragraph establishing strong prose density, balanced clause structure, and unambiguous article-body mass so structural root selection isolates the main story identically across both plain-text and Markdown renderers on repeated deterministic runs.</p>")
+    buf.push_str("</div></article>")
+    while i <= 80 {
+        buf.push_str("<div class=\"card\"><h3 class=\"card-title\">Card ")
+        buf.push_u64(i)
+        buf.push_str("</h3><p class=\"card-body\">Short card teaser.</p></div>")
+        i += 1
+    }
+    let s: u64 = 1
+    while s <= 20 {
+        buf.push_str("<div class=\"sidebar\">Sidebar promo ")
+        buf.push_u64(s)
+        buf.push_str("</div>")
+        s += 1
+    }
+    buf.push_str("</body></html>")
+    let html: str = bytes_to_str_safe(buf)
+
+    let p1: str = extract_plain_text(html)
+    let p2: str = extract_plain_text(html)
+    assert p1 == p2
+    assert p1.contains("Main story paragraph with rich editorial prose and clear punctuation.")
+    assert p1.contains("Second paragraph confirming repeated class memoization never confuses positive and negative classes.")
+    assert p1.contains("Third editorial paragraph establishing strong prose density")
+    assert !p1.contains("Card 1")
+    assert !p1.contains("Card 40")
+    assert !p1.contains("Card 80")
+    assert !p1.contains("Short card teaser.")
+    assert !p1.contains("Sidebar promo 1")
+    assert !p1.contains("Sidebar promo 20")
+
+    let r1: HtmlResult = extract_html(html)
+    let r2: HtmlResult = extract_html(html)
+    assert r1.markdown == r2.markdown
+    assert r1.clean_bytes == r2.clean_bytes
+    assert r1.markdown.contains("Main story paragraph with rich editorial prose and clear punctuation.")
+    assert r1.markdown.contains("Second paragraph confirming repeated class memoization never confuses positive and negative classes.")
+    assert r1.markdown.contains("Third editorial paragraph establishing strong prose density")
+    assert !r1.markdown.contains("Card 1")
+    assert !r1.markdown.contains("Card 40")
+    assert !r1.markdown.contains("Card 80")
+    assert !r1.markdown.contains("Short card teaser.")
+    assert !r1.markdown.contains("Sidebar promo 1")
+    assert !r1.markdown.contains("Sidebar promo 20")
+}
+
+test "test_wave35a_attributed_leaf_fusion_preserves_parse_html_dom_max_nodes" {
+    let frag_buf = std.bytes.Bytes.new()
+    let doc_buf = std.bytes.Bytes.new()
+    doc_buf.push_str("<html><body><article>")
+    let i: u64 = 1
+    while i <= 50 {
+        frag_buf.push_str("<p class=\"p\">Item ")
+        frag_buf.push_u64(i)
+        frag_buf.push_str("</p>")
+        doc_buf.push_str("<p class=\"p\">Item ")
+        doc_buf.push_u64(i)
+        doc_buf.push_str("</p>")
+        i += 1
+    }
+    doc_buf.push_str("</article></body></html>")
+    let frag_html: str = bytes_to_str_safe(frag_buf)
+    let html: str = bytes_to_str_safe(doc_buf)
+
+    let frag_dom: HtmlDom = parse_html_dom_with(frag_html, 0, 25)
+    assert frag_dom.nodes.len() > 0
+    assert frag_dom.nodes.len() <= 25
+    assert frag_dom.truncated
+    assert frag_dom.truncation_reason == .MaxNodes
+    let frag_elem_count: u64 = 0
+    let frag_text_count: u64 = 0
+    let fi: u64 = 0
+    while fi < frag_dom.nodes.len() {
+        let fnd: HtmlNode = frag_dom.nodes[fi]
+        if fnd.kind == .Element {
+            frag_elem_count += 1
+            assert fnd.text == "p"
+            if html_get_attr(frag_dom, fi, "class") is .Some(cls) {
+                assert cls == "p"
+            } else {
+                assert false
+            }
+        } else if fnd.kind == .Text {
+            frag_text_count += 1
+        }
+        fi += 1
+    }
+    assert frag_elem_count > 0
+    assert frag_text_count > 0
+
+    let dom: HtmlDom = parse_html_dom_with(html, 0, 25)
+    assert dom.nodes.len() > 0
+    assert dom.nodes.len() <= 25
+    assert dom.truncated
+    assert dom.truncation_reason == .MaxNodes
+    let p_count: u64 = 0
+    let text_count: u64 = 0
+    let ni: u64 = 0
+    while ni < dom.nodes.len() {
+        let nd: HtmlNode = dom.nodes[ni]
+        if nd.kind == .Element && nd.text == "p" {
+            p_count += 1
+            if html_get_attr(dom, ni, "class") is .Some(cls) {
+                assert cls == "p"
+            } else {
+                assert false
+            }
+        } else if nd.kind == .Text {
+            text_count += 1
+        }
+        ni += 1
+    }
+    assert p_count > 0
+    assert text_count > 0
+
+    let opts: ExtractOptions = ExtractOptions {
+        include_h1: false,
+        include_figures: false,
+        include_comments: false,
+        max_input_bytes: 0,
+        max_nodes: 25,
+    }
+    let p1: str = extract_plain_text_with(html, opts)
+    let p2: str = extract_plain_text_with(html, opts)
+    assert p1 == p2
+    assert p1.contains("Item 1")
+    assert !p1.contains("Item 50")
+
+    let det: PlainTextResult = extract_plain_text_detailed(html, opts)
+    assert det.truncated
+    assert det.truncation_reason == "max_nodes"
+    assert det.nodes_allocated <= 25
+    assert det.text == p1
+}

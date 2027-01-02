@@ -1925,12 +1925,58 @@ priv fn is_non_ascii_punct(cp: u32) -> bool {
 
 /// Count script-normalized equivalent units (SNEU, scale=8, returned as sneu8 >> 3)
 /// and cross-script prose punctuation. Pure ASCII is 100% calibrated to 1.00× chars.
+@overflow(wrap)
 priv fn count_non_ws_and_punct(s: str) -> (u64, u64) {
     let sneu8: u64 = 0
     let punct: u64 = 0
     let n: u64 = s.len()
     let bs: [u8] = s
     let i: u64 = 0
+    if n >= 32 {
+        let v_hi: simd<u8, 32> = std.simd.u8x32.splat(128u8)
+        let v_semi: simd<u8, 32> = std.simd.u8x32.splat(';')
+        let v_colon: simd<u8, 32> = std.simd.u8x32.splat(':')
+        let v_qmark: simd<u8, 32> = std.simd.u8x32.splat('?')
+        let v_bang: simd<u8, 32> = std.simd.u8x32.splat('!')
+        let v_comma: simd<u8, 32> = std.simd.u8x32.splat(',')
+        let v_dot: simd<u8, 32> = std.simd.u8x32.splat('.')
+        while i + 32 <= n {
+            let v: simd<u8, 32> = std.simd.u8x32.load(bs, i)
+            if std.simd.boolx32.any(v >= v_hi) {
+                break
+            }
+            let pr_mask: u32 = std.simd.boolx32.bitmask(std.simd.u8x32.in_range(v, 33u8, 126u8))
+            sneu8 += std.u32.popcount(pr_mask).to_u64() * 8
+            let u_mask: u32 = std.simd.boolx32.bitmask(
+                (v == v_semi) | (v == v_colon) | (v == v_qmark) | (v == v_bang)
+            )
+            punct += std.u32.popcount(u_mask).to_u64()
+            let c_mask: u32 = std.simd.boolx32.bitmask((v == v_comma) | (v == v_dot))
+            while c_mask != 0u32 {
+                let lane: u64 = std.u32.trailing_zeros(c_mask).to_u64()
+                let pos: u64 = i + lane
+                let cb: u8 = bs[pos]
+                if cb == ',' {
+                    let flanked: bool = pos > 0 && pos + 1 < n
+                        && is_ascii_digit(bs[pos - 1])
+                        && is_ascii_digit(bs[pos + 1])
+                    if !flanked {
+                        punct += 1
+                    }
+                } else {
+                    let flanked: bool = pos > 0 && pos + 1 < n
+                        && is_ascii_digit(bs[pos - 1])
+                        && is_ascii_digit(bs[pos + 1])
+                    let next_lower: bool = pos + 1 < n && bs[pos + 1] >= 'a' && bs[pos + 1] <= 'z'
+                    if !flanked && !next_lower {
+                        punct += 1
+                    }
+                }
+                c_mask = c_mask & (c_mask - 1u32)
+            }
+            i += 32
+        }
+    }
     while i < n {
         let b: u8 = bs[i]
         if b < 0x80u8 {
@@ -9095,51 +9141,64 @@ priv fn run_pass1_mark_and_prune(
 
     // Pre-Pass 0: Bottom-up check for <aside>/<form> wrappers holding main content
     // (temporarily stores p_desc_count in slot[i0], overwritten cleanly in Pass 1)
-    let i0: u64 = n
-    while i0 > 0 {
-        i0 -= 1
-        let nd0: SpanNode = span_node_hot(sdom, i0)
-        if span_node_is_elem(nd0) {
-            let tid0: u8 = span_node_tag_id(nd0)
-            if (span_node_tag_flags(nd0) & TF_RAW_SKIP) != 0u16 {
-                continue
-            }
-            let is_art_cmt: bool = !include_comments
-                && tid0 == TAG_ARTICLE && nd0.attr_len > 0u8
-                && node_may_be_comment_attr(raw, sdom, nd0)
-                && node_has_explicit_comment_attr(raw, sdom, nd0, true)
-            let art_m: bool = (tid0 == TAG_ARTICLE && !is_art_cmt)
-                || tid0 == TAG_MAIN
-                || is_article_body_attr(raw, sdom, nd0)
-            let tbl_h1: bool = tid0 == TAG_TABLE || tid0 == TAG_H1
-            let pc0: u32 = if tid0 == TAG_P { 1u32 } else { 0u32 }
-            let ch0: u64 = span_first_child(nd0)
-            while ch0 != 0 && ch0 < n {
-                if ch0 > i0 {
-                    let cf0: u16 = flags[ch0]
-                    if (cf0 & F_ART_OR_MAIN) != 0u16 {
-                        art_m = true
-                    }
-                    if (cf0 & F_TBL_OR_H1) != 0u16 {
-                        tbl_h1 = true
-                    }
-                    pc0 = sat_add_u32(pc0, slot[ch0])
-                    if pc0 > 60000u32 {
-                        pc0 = 60000u32
-                    }
+    let slab_cnt0: u64 = sdom.node_slabs.len()
+    let si0: u64 = slab_cnt0
+    while si0 > 0 {
+        si0 -= 1
+        let slab0: [SpanNode] = sdom.node_slabs[si0].view_of()
+        let base0: u64 = si0 << SPAN_SLAB_SHIFT
+        let off0: u64 = slab0.len()
+        while off0 > 0 {
+            off0 -= 1
+            let i0: u64 = base0 + off0
+            let nd0: SpanNode = slab0[off0]
+            if span_node_is_elem(nd0) {
+                let tid0: u8 = span_node_tag_id(nd0)
+                if (span_node_tag_flags(nd0) & TF_RAW_SKIP) != 0u16 {
+                    continue
                 }
-                ch0 = span_node_hot(sdom, ch0).next_sibling.to_u64()
-            }
-            let f0: u16 = 0u16
-            if art_m {
-                f0 = f0 | F_ART_OR_MAIN
-            }
-            if tbl_h1 {
-                f0 = f0 | F_TBL_OR_H1
-            }
-            flags[i0] = f0
-            if pc0 > 0u32 {
-                slot[i0] = pc0
+                let is_art_cmt: bool = !include_comments
+                    && tid0 == TAG_ARTICLE && nd0.attr_len > 0u8
+                    && node_may_be_comment_attr(raw, sdom, nd0)
+                    && node_has_explicit_comment_attr(raw, sdom, nd0, true)
+                let art_m: bool = (tid0 == TAG_ARTICLE && !is_art_cmt)
+                    || tid0 == TAG_MAIN
+                    || is_article_body_attr(raw, sdom, nd0)
+                let tbl_h1: bool = tid0 == TAG_TABLE || tid0 == TAG_H1
+                let pc0: u32 = if tid0 == TAG_P { 1u32 } else { 0u32 }
+                let ch0: u64 = span_first_child(nd0)
+                while ch0 != 0 && ch0 < n {
+                    let cnd0: SpanNode = if (ch0 >> SPAN_SLAB_SHIFT) == si0 {
+                        slab0[ch0 & SPAN_SLAB_MASK]
+                    } else {
+                        span_node_hot(sdom, ch0)
+                    }
+                    if ch0 > i0 {
+                        let cf0: u16 = flags[ch0]
+                        if (cf0 & F_ART_OR_MAIN) != 0u16 {
+                            art_m = true
+                        }
+                        if (cf0 & F_TBL_OR_H1) != 0u16 {
+                            tbl_h1 = true
+                        }
+                        pc0 = sat_add_u32(pc0, slot[ch0])
+                        if pc0 > 60000u32 {
+                            pc0 = 60000u32
+                        }
+                    }
+                    ch0 = cnd0.next_sibling.to_u64()
+                }
+                let f0: u16 = 0u16
+                if art_m {
+                    f0 = f0 | F_ART_OR_MAIN
+                }
+                if tbl_h1 {
+                    f0 = f0 | F_TBL_OR_H1
+                }
+                flags[i0] = f0
+                if pc0 > 0u32 {
+                    slot[i0] = pc0
+                }
             }
         }
     }
@@ -9151,9 +9210,16 @@ priv fn run_pass1_mark_and_prune(
     let fizz_suspense_chars: u64 = 0
     let next_elem_slot: u32 = 2u32
     let cmt_state: Vec<u8> = if include_comments { Vec.filled(n, CMT_NONE) } else { [] }
-    let i1: u64 = 0
-    while i1 < n {
-        let nd: SpanNode = span_node_hot(sdom, i1)
+    let slab_cnt1: u64 = sdom.node_slabs.len()
+    let si1: u64 = 0
+    while si1 < slab_cnt1 {
+        let slab1: [SpanNode] = sdom.node_slabs[si1].view_of()
+        let slen1: u64 = slab1.len()
+        let base1: u64 = si1 << SPAN_SLAB_SHIFT
+        let off1: u64 = 0
+        while off1 < slen1 {
+            let i1: u64 = base1 + off1
+            let nd: SpanNode = slab1[off1]
         let p: u64 = nd.parent.to_u64()
         let f1: u16 = flags[i1]
         if i1 > 0 && p < i1 {
@@ -9383,7 +9449,7 @@ priv fn run_pass1_mark_and_prune(
                                 next_elem_slot += 1u32
                             }
                         } else if !is_non_tr_tbl_struct
-                            && (nd.attr_or_tmeta & SPAN_TEXT_LEN_MASK).to_u64() <= SLOT_INLINE_MAX_RAW_BYTES
+                            && span_inline_text_raw_len(nd) <= SLOT_INLINE_MAX_RAW_BYTES
                             && cp.0 <= SLOT_INLINE_TC_MASK.to_u64()
                             && cp.1 <= SLOT_INLINE_PUNC_MASK.to_u64()
                         {
@@ -9407,7 +9473,11 @@ priv fn run_pass1_mark_and_prune(
                         let td_count: u64 = 0
                         let ch1: u64 = span_first_child(nd)
                         while ch1 != 0 && ch1 < n {
-                            let cnd1: SpanNode = span_node_hot(sdom, ch1)
+                            let cnd1: SpanNode = if (ch1 >> SPAN_SLAB_SHIFT) == si1 {
+                                slab1[ch1 & SPAN_SLAB_MASK]
+                            } else {
+                                span_node_hot(sdom, ch1)
+                            }
                             if ch1 > i1 {
                                 if span_node_is_text(cnd1) {
                                     raw_sum += (cnd1.attr_or_tmeta & SPAN_TEXT_LEN_MASK).to_u64()
@@ -9425,7 +9495,7 @@ priv fn run_pass1_mark_and_prune(
                                         break
                                     }
                                     if span_node_has_inline_text(cnd1) {
-                                        raw_sum += (cnd1.attr_or_tmeta & SPAN_TEXT_LEN_MASK).to_u64()
+                                        raw_sum += span_inline_text_raw_len(cnd1)
                                         if raw_sum > SLOT_INLINE_MAX_RAW_BYTES {
                                             tr_can_inline = false
                                             break
@@ -9433,7 +9503,11 @@ priv fn run_pass1_mark_and_prune(
                                     } else {
                                         let gch1: u64 = span_first_child(cnd1)
                                         while gch1 != 0 && gch1 < n {
-                                            let gnd1: SpanNode = span_node_hot(sdom, gch1)
+                                            let gnd1: SpanNode = if (gch1 >> SPAN_SLAB_SHIFT) == si1 {
+                                                slab1[gch1 & SPAN_SLAB_MASK]
+                                            } else {
+                                                span_node_hot(sdom, gch1)
+                                            }
                                             if gch1 > ch1 {
                                                 if !span_node_is_text(gnd1) {
                                                     tr_can_inline = false
@@ -9469,7 +9543,11 @@ priv fn run_pass1_mark_and_prune(
                         let raw_sum: u64 = 0
                         let ch1: u64 = span_first_child(nd)
                         while ch1 != 0 && ch1 < n {
-                            let cnd1: SpanNode = span_node_hot(sdom, ch1)
+                            let cnd1: SpanNode = if (ch1 >> SPAN_SLAB_SHIFT) == si1 {
+                                slab1[ch1 & SPAN_SLAB_MASK]
+                            } else {
+                                span_node_hot(sdom, ch1)
+                            }
                             if ch1 > i1 {
                                 if !span_node_is_text(cnd1) {
                                     inline_leaf = false
@@ -9504,7 +9582,9 @@ priv fn run_pass1_mark_and_prune(
             slot[i1] = 0u32
         }
         flags[i1] = f1
-        i1 += 1
+        off1 += 1
+        }
+        si1 += 1
     }
 
     if has_any_fizz_template {
@@ -9980,7 +10060,9 @@ priv fn has_genuine_non_comment_content(
                                     let a_sl: u32 = slot[anc]
                                     let a_tc: u32 = if (a_sl & SLOT_INLINE_BIT) != 0u32 {
                                         a_sl & SLOT_INLINE_TC_MASK
-                                    } else if ch_c <= 4 && !is_inline && nd.next_sibling == 0u32 {
+                                    } else if ch_c <= 4
+                                        && ((is_inline && anc == k) || (!is_inline && nd.next_sibling == 0u32))
+                                    {
                                         ch_c.to_u32()
                                     } else {
                                         99u32
@@ -10244,6 +10326,509 @@ priv fn try_prune_cmt_widget_chrome(
     (false, out_f2)
 }
 
+/// Wave 35A (DR #7 D.2): Lazy L1d exact-verified single-`ATTR_CLASS` memo cache slot (16 B).
+@derive(Copy)
+priv struct AttrCacheSlot {
+    val_start: u32
+    val_len: u16
+    hash_tag: u16
+    valid_bits: u32
+    val_bits: u32
+}
+
+priv const AC_V_BP: u32 = 1u32
+priv const AC_V_POS_ART: u32 = 2u32
+priv const AC_V_SIDEBAR: u32 = 4u32
+priv const AC_V_AUTHOR: u32 = 8u32
+priv const AC_V_META_CREDIT: u32 = 16u32
+priv const AC_V_CHROME_CLS: u32 = 32u32
+priv const AC_V_UNAMBIG_CHR: u32 = 64u32
+priv const AC_V_CMP: u32 = 128u32
+priv const AC_V_HEAVY_FULL: u32 = 256u32
+priv const AC_V_HEAVY_CMT: u32 = 512u32
+priv const AC_V_CMT_SING: u32 = 1024u32
+priv const AC_V_CMT_PLURAL: u32 = 2048u32
+priv const AC_V_CMT_LI_FAST: u32 = 4096u32
+
+priv const AC_B_POS_ART: u32 = 4u32
+priv const AC_S_SIDEBAR: u32 = 3u32
+priv const AC_S_AUTHOR: u32 = 5u32
+priv const AC_B_META_CREDIT: u32 = 128u32
+priv const AC_B_CHROME_CLS: u32 = 256u32
+priv const AC_B_UNAMBIG_CHR: u32 = 512u32
+priv const AC_B_CMP: u32 = 1024u32
+priv const AC_B_HEAVY_FULL: u32 = 2048u32
+priv const AC_B_HEAVY_CMT: u32 = 4096u32
+priv const AC_B_CMT_SING: u32 = 8192u32
+priv const AC_B_CMT_PLURAL: u32 = 16384u32
+priv const AC_B_CMT_LI_FAST: u32 = 32768u32
+
+@inline
+priv fn empty_attr_cache_slot() -> AttrCacheSlot {
+    AttrCacheSlot {
+        val_start: 0u32,
+        val_len: 0u16,
+        hash_tag: 0u16,
+        valid_bits: 0u32,
+        val_bits: 0u32,
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn attr_cache_hash(bs: [u8], st: u64, en: u64) -> u64 {
+    let h: u64 = 0xCBF29CE484222325u64
+    let i: u64 = st
+    while i < en {
+        h = (h ^ bs[i].to_u64()) * 0x100000001B3u64
+        i += 1
+    }
+    h ^ (h >> 16)
+}
+
+@inline
+priv fn attr_cache_probe(
+    raw_bs: [u8],
+    v_st: u64,
+    vn: u64,
+    mut cache: [AttrCacheSlot],
+) -> u64 {
+    let h: u64 = attr_cache_hash(raw_bs, v_st, v_st + vn)
+    let idx: u64 = h & 63
+    let htag: u16 = ((h >> 6) & 0xFFFF).to_u16()
+    let cs: AttrCacheSlot = cache[idx]
+    let cs_st: u64 = cs.val_start.to_u64()
+    if cs.val_len.to_u64() == vn
+        && cs.hash_tag == htag
+        && (cs_st == v_st || std.bytes.eq(raw_bs[cs_st..cs_st + vn], raw_bs[v_st..v_st + vn]))
+    {
+        return idx
+    }
+    cache[idx] = AttrCacheSlot {
+        val_start: v_st.to_u32(),
+        val_len: vn.to_u16(),
+        hash_tag: htag,
+        valid_bits: 0u32,
+        val_bits: 0u32,
+    }
+    idx
+}
+
+@inline
+priv fn ac_ensure_slot(
+    raw: str,
+    v_st: u64,
+    vn: u64,
+    mut ac_slot: u64,
+    mut cache: [AttrCacheSlot],
+) -> u64 {
+    if ac_slot < 64 {
+        return ac_slot
+    }
+    let raw_bs: [u8] = raw
+    let idx: u64 = attr_cache_probe(raw_bs, v_st, vn, mut cache)
+    ac_slot = idx
+    idx
+}
+
+priv fn ac_bp_level(
+    raw: str,
+    sdom: SpanDom,
+    nd: SpanNode,
+    v_st: u64,
+    vn: u64,
+    mut ac_slot: u64,
+    mut cache: [AttrCacheSlot],
+) -> u64 {
+    if ac_slot == 65 {
+        return node_boilerplate_attr_level(raw, sdom, nd)
+    }
+    if vn < 2 {
+        return 0
+    }
+    let idx: u64 = ac_ensure_slot(raw, v_st, vn, mut ac_slot, mut cache)
+    let cs: AttrCacheSlot = cache[idx]
+    if (cs.valid_bits & AC_V_BP) != 0u32 {
+        return (cs.val_bits & 3u32).to_u64()
+    }
+    let val: view str = raw[v_st..v_st + vn]
+    let lv: u64 = str_boilerplate_level(val)
+    if lv > 0 {
+        let is_pos: bool = if (cs.valid_bits & AC_V_POS_ART) != 0u32 {
+            (cs.val_bits & AC_B_POS_ART) != 0u32
+        } else {
+            let p: bool = str_is_strong_article_body_cue(val)
+            cache[idx].valid_bits = cache[idx].valid_bits | AC_V_POS_ART
+            if p {
+                cache[idx].val_bits = cache[idx].val_bits | AC_B_POS_ART
+            }
+            p
+        }
+        if is_pos {
+            lv = 0
+        }
+    }
+    cache[idx].valid_bits = cache[idx].valid_bits | AC_V_BP
+    cache[idx].val_bits = (cache[idx].val_bits & (0xFFFFFFFFu32 ^ 3u32)) | (lv.to_u32() & 3u32)
+    lv
+}
+
+priv fn ac_pos_art(
+    raw: str,
+    sdom: SpanDom,
+    nd: SpanNode,
+    v_st: u64,
+    vn: u64,
+    mut ac_slot: u64,
+    mut cache: [AttrCacheSlot],
+) -> bool {
+    if ac_slot == 65 {
+        return has_positive_article_attr(raw, sdom, nd)
+    }
+    let idx: u64 = ac_ensure_slot(raw, v_st, vn, mut ac_slot, mut cache)
+    let cs: AttrCacheSlot = cache[idx]
+    if (cs.valid_bits & AC_V_POS_ART) != 0u32 {
+        return (cs.val_bits & AC_B_POS_ART) != 0u32
+    }
+    let res: bool = str_is_strong_article_body_cue(raw[v_st..v_st + vn])
+    cache[idx].valid_bits = cs.valid_bits | AC_V_POS_ART
+    if res {
+        cache[idx].val_bits = cs.val_bits | AC_B_POS_ART
+    }
+    res
+}
+
+priv fn ac_sidebar_kind(
+    raw: str,
+    sdom: SpanDom,
+    nd: SpanNode,
+    v_st: u64,
+    vn: u64,
+    mut ac_slot: u64,
+    mut cache: [AttrCacheSlot],
+) -> u8 {
+    if ac_slot == 65 {
+        return node_sidebar_or_widget_kind(raw, sdom, nd)
+    }
+    if vn < 6 {
+        return 0u8
+    }
+    let idx: u64 = ac_ensure_slot(raw, v_st, vn, mut ac_slot, mut cache)
+    let cs: AttrCacheSlot = cache[idx]
+    if (cs.valid_bits & AC_V_SIDEBAR) != 0u32 {
+        return ((cs.val_bits >> AC_S_SIDEBAR) & 3u32).to_u8()
+    }
+    let res: u8 = node_sidebar_or_widget_kind(raw, sdom, nd)
+    cache[idx].valid_bits = cs.valid_bits | AC_V_SIDEBAR
+    cache[idx].val_bits = (cs.val_bits & (0xFFFFFFFFu32 ^ (3u32 << AC_S_SIDEBAR)))
+        | ((res.to_u32() & 3u32) << AC_S_SIDEBAR)
+    res
+}
+
+priv fn ac_author_tier(
+    raw: str,
+    sdom: SpanDom,
+    nd: SpanNode,
+    v_st: u64,
+    vn: u64,
+    mut ac_slot: u64,
+    mut cache: [AttrCacheSlot],
+) -> u8 {
+    if ac_slot == 65 {
+        return node_author_or_profile_attr_tier(raw, sdom, nd)
+    }
+    if vn < 7 {
+        return 0u8
+    }
+    let idx: u64 = ac_ensure_slot(raw, v_st, vn, mut ac_slot, mut cache)
+    let cs: AttrCacheSlot = cache[idx]
+    if (cs.valid_bits & AC_V_AUTHOR) != 0u32 {
+        return ((cs.val_bits >> AC_S_AUTHOR) & 3u32).to_u8()
+    }
+    let res: u8 = node_author_or_profile_attr_tier(raw, sdom, nd)
+    cache[idx].valid_bits = cs.valid_bits | AC_V_AUTHOR
+    cache[idx].val_bits = (cs.val_bits & (0xFFFFFFFFu32 ^ (3u32 << AC_S_AUTHOR)))
+        | ((res.to_u32() & 3u32) << AC_S_AUTHOR)
+    res
+}
+
+priv fn ac_meta_credit(
+    raw: str,
+    sdom: SpanDom,
+    nd: SpanNode,
+    v_st: u64,
+    vn: u64,
+    mut ac_slot: u64,
+    mut cache: [AttrCacheSlot],
+) -> bool {
+    if ac_slot == 65 {
+        return node_is_meta_credit(raw, sdom, nd)
+    }
+    if vn < 6 {
+        return false
+    }
+    let idx: u64 = ac_ensure_slot(raw, v_st, vn, mut ac_slot, mut cache)
+    let cs: AttrCacheSlot = cache[idx]
+    if (cs.valid_bits & AC_V_META_CREDIT) != 0u32 {
+        return (cs.val_bits & AC_B_META_CREDIT) != 0u32
+    }
+    let res: bool = is_meta_credit_class(raw[v_st..v_st + vn])
+    cache[idx].valid_bits = cs.valid_bits | AC_V_META_CREDIT
+    if res {
+        cache[idx].val_bits = cs.val_bits | AC_B_META_CREDIT
+    }
+    res
+}
+
+priv fn ac_chrome_cls(
+    raw: str,
+    sdom: SpanDom,
+    nd: SpanNode,
+    v_st: u64,
+    vn: u64,
+    mut ac_slot: u64,
+    mut cache: [AttrCacheSlot],
+) -> bool {
+    if ac_slot == 65 {
+        return has_chrome_class_token(raw, sdom, nd)
+    }
+    if vn < 7 {
+        return false
+    }
+    let idx: u64 = ac_ensure_slot(raw, v_st, vn, mut ac_slot, mut cache)
+    let cs: AttrCacheSlot = cache[idx]
+    if (cs.valid_bits & AC_V_CHROME_CLS) != 0u32 {
+        return (cs.val_bits & AC_B_CHROME_CLS) != 0u32
+    }
+    let res: bool = has_chrome_class_token(raw, sdom, nd)
+    cache[idx].valid_bits = cs.valid_bits | AC_V_CHROME_CLS
+    if res {
+        cache[idx].val_bits = cs.val_bits | AC_B_CHROME_CLS
+    }
+    res
+}
+
+priv fn ac_unambig_chrome(
+    raw: str,
+    sdom: SpanDom,
+    nd: SpanNode,
+    v_st: u64,
+    vn: u64,
+    mut ac_slot: u64,
+    mut cache: [AttrCacheSlot],
+) -> bool {
+    if ac_slot == 65 {
+        return node_is_unambiguous_chrome(raw, sdom, nd)
+    }
+    if vn < 8 {
+        return false
+    }
+    let idx: u64 = ac_ensure_slot(raw, v_st, vn, mut ac_slot, mut cache)
+    let cs: AttrCacheSlot = cache[idx]
+    if (cs.valid_bits & AC_V_UNAMBIG_CHR) != 0u32 {
+        return (cs.val_bits & AC_B_UNAMBIG_CHR) != 0u32
+    }
+    let res: bool = node_is_unambiguous_chrome(raw, sdom, nd)
+    cache[idx].valid_bits = cs.valid_bits | AC_V_UNAMBIG_CHR
+    if res {
+        cache[idx].val_bits = cs.val_bits | AC_B_UNAMBIG_CHR
+    }
+    res
+}
+
+priv fn ac_cmp_modal(
+    raw: str,
+    sdom: SpanDom,
+    nd: SpanNode,
+    v_st: u64,
+    vn: u64,
+    mut ac_slot: u64,
+    mut cache: [AttrCacheSlot],
+) -> bool {
+    if ac_slot == 65 {
+        return is_cmp_consent_modal(raw, sdom, nd)
+    }
+    if vn < 3 {
+        return false
+    }
+    let idx: u64 = ac_ensure_slot(raw, v_st, vn, mut ac_slot, mut cache)
+    let cs: AttrCacheSlot = cache[idx]
+    if (cs.valid_bits & AC_V_CMP) != 0u32 {
+        return (cs.val_bits & AC_B_CMP) != 0u32
+    }
+    let raw_bs: [u8] = raw
+    let res: bool = (bytes_scan_cmp_heavy(raw_bs[v_st..v_st + vn], vn, true, false, false, false, false) & 1u8) != 0u8
+    cache[idx].valid_bits = cs.valid_bits | AC_V_CMP
+    if res {
+        cache[idx].val_bits = cs.val_bits | AC_B_CMP
+    }
+    res
+}
+
+priv fn ac_heavy_bp(
+    raw: str,
+    sdom: SpanDom,
+    nd: SpanNode,
+    comments_only: bool,
+    v_st: u64,
+    vn: u64,
+    mut ac_slot: u64,
+    mut cache: [AttrCacheSlot],
+) -> bool {
+    if ac_slot == 65 {
+        return node_is_heavy_boilerplate_match(raw, sdom, nd, comments_only)
+    }
+    if vn < 4 {
+        return false
+    }
+    let idx: u64 = ac_ensure_slot(raw, v_st, vn, mut ac_slot, mut cache)
+    let cs: AttrCacheSlot = cache[idx]
+    let hv_v: u32 = if comments_only { AC_V_HEAVY_CMT } else { AC_V_HEAVY_FULL }
+    let hv_b: u32 = if comments_only { AC_B_HEAVY_CMT } else { AC_B_HEAVY_FULL }
+    if (cs.valid_bits & hv_v) != 0u32 {
+        return (cs.val_bits & hv_b) != 0u32
+    }
+    let raw_bs: [u8] = raw
+    let res: bool = bytes_heavy_boilerplate_match(raw_bs[v_st..v_st + vn], vn, comments_only)
+    cache[idx].valid_bits = cs.valid_bits | hv_v
+    if res {
+        cache[idx].val_bits = cs.val_bits | hv_b
+    }
+    res
+}
+
+priv fn ac_match_cmp_or_heavy(
+    raw: str,
+    sdom: SpanDom,
+    nd: SpanNode,
+    check_heavy: bool,
+    comments_only: bool,
+    check_unbounded_comments: bool,
+    v_st: u64,
+    vn: u64,
+    mut ac_slot: u64,
+    mut cache: [AttrCacheSlot],
+) -> u8 {
+    if ac_slot == 65 {
+        return node_match_cmp_or_heavy(
+            raw, sdom, nd, check_heavy, comments_only, check_unbounded_comments, true,
+        )
+    }
+    if vn < 3 {
+        return 0u8
+    }
+    let idx: u64 = ac_ensure_slot(raw, v_st, vn, mut ac_slot, mut cache)
+    let vb: u32 = cache[idx].valid_bits
+    let valb: u32 = cache[idx].val_bits
+    let hv_v: u32 = if comments_only { AC_V_HEAVY_CMT } else { AC_V_HEAVY_FULL }
+    let hv_b: u32 = if comments_only { AC_B_HEAVY_CMT } else { AC_B_HEAVY_FULL }
+    if (vb & AC_V_CMP) != 0u32 && (valb & AC_B_CMP) != 0u32 {
+        return 2u8
+    }
+    let need_cmp: bool = (vb & AC_V_CMP) == 0u32
+    let need_cmt: bool = check_unbounded_comments && (vb & AC_V_CMT_SING) == 0u32
+    let need_hvy: bool = check_heavy && (vb & hv_v) == 0u32
+    if need_cmp || need_cmt || need_hvy {
+        let raw_bs: [u8] = raw
+        let bs: [u8] = raw_bs[v_st..v_st + vn]
+        let scan_hvy: bool = need_hvy && vn >= 4
+        let scan_cmt: bool = need_cmt && vn >= 6
+        let mask: u8 = if need_cmp || scan_hvy || scan_cmt {
+            bytes_scan_cmp_heavy(bs, vn, need_cmp, scan_hvy, comments_only, false, scan_cmt)
+        } else {
+            0u8
+        }
+        if need_cmp && (mask & 1u8) != 0u8 {
+            cache[idx].valid_bits = vb | AC_V_CMP
+            cache[idx].val_bits = valb | AC_B_CMP
+            return 2u8
+        }
+        let new_vb: u32 = vb
+        let new_valb: u32 = valb
+        if need_cmp {
+            new_vb = new_vb | AC_V_CMP
+        }
+        if need_hvy {
+            new_vb = new_vb | hv_v
+            if (mask & 2u8) != 0u8 {
+                new_valb = new_valb | hv_b
+            }
+        }
+        if need_cmt {
+            new_vb = new_vb | AC_V_CMT_SING
+            if (mask & 8u8) != 0u8 && bytes_explicit_comment_match(bs, vn, true) {
+                new_valb = new_valb | AC_B_CMT_SING
+            }
+        }
+        cache[idx].valid_bits = new_vb
+        cache[idx].val_bits = new_valb
+        valb = new_valb
+    }
+    if check_unbounded_comments && (valb & AC_B_CMT_SING) != 0u32 {
+        return 3u8
+    }
+    if check_heavy && (valb & hv_b) != 0u32 {
+        return 1u8
+    }
+    0u8
+}
+
+priv fn ac_explicit_cmt_plural(
+    raw: str,
+    sdom: SpanDom,
+    nd: SpanNode,
+    v_st: u64,
+    vn: u64,
+    mut ac_slot: u64,
+    mut cache: [AttrCacheSlot],
+) -> bool {
+    if ac_slot == 65 {
+        return node_has_explicit_comment_attr(raw, sdom, nd, false)
+    }
+    if vn < 6 {
+        return false
+    }
+    let idx: u64 = ac_ensure_slot(raw, v_st, vn, mut ac_slot, mut cache)
+    let cs: AttrCacheSlot = cache[idx]
+    if (cs.valid_bits & AC_V_CMT_PLURAL) != 0u32 {
+        return (cs.val_bits & AC_B_CMT_PLURAL) != 0u32
+    }
+    let res: bool = node_has_explicit_comment_attr(raw, sdom, nd, false)
+    cache[idx].valid_bits = cs.valid_bits | AC_V_CMT_PLURAL
+    if res {
+        cache[idx].val_bits = cs.val_bits | AC_B_CMT_PLURAL
+    }
+    res
+}
+
+priv fn ac_explicit_cmt_li_fast(
+    raw: str,
+    sdom: SpanDom,
+    nd: SpanNode,
+    v_st: u64,
+    vn: u64,
+    mut ac_slot: u64,
+    mut cache: [AttrCacheSlot],
+) -> bool {
+    if ac_slot == 65 {
+        return node_has_explicit_comment_attr_fast(raw, sdom, nd, true)
+    }
+    if vn < 6 {
+        return false
+    }
+    let idx: u64 = ac_ensure_slot(raw, v_st, vn, mut ac_slot, mut cache)
+    let cs: AttrCacheSlot = cache[idx]
+    if (cs.valid_bits & AC_V_CMT_LI_FAST) != 0u32 {
+        return (cs.val_bits & AC_B_CMT_LI_FAST) != 0u32
+    }
+    let res: bool = node_has_explicit_comment_attr_fast(raw, sdom, nd, true)
+    cache[idx].valid_bits = cs.valid_bits | AC_V_CMT_LI_FAST
+    if res {
+        cache[idx].val_bits = cs.val_bits | AC_B_CMT_LI_FAST
+    }
+    res
+}
+
 /// Returns `(cmp_pruned_chars, pruned_cmt_box)`.
 priv fn run_pass2_bottom_up(
     raw: str,
@@ -10259,6 +10844,8 @@ priv fn run_pass2_bottom_up(
     mut keep: Vec<bool>,
 ) -> (u64, bool) {
     let n: u64 = span_node_count(sdom)
+    let na: u64 = span_attr_count(sdom)
+    let raw_len: u64 = raw.len()
     let cmp_pruned_chars: u64 = 0
     let pruned_cmt_chars: u64 = 0
     let has_pending_cmt_root: bool = false
@@ -10267,11 +10854,19 @@ priv fn run_pass2_bottom_up(
     let btn_buf = std.bytes.Bytes.with_capacity(128)
     let dfs_stack: Vec<u64> = Vec.with_capacity(16)
     let dfs_tmp: Vec<u64> = Vec.with_capacity(16)
+    let attr_cache: [AttrCacheSlot; 64] = [empty_attr_cache_slot(); 64]
 
-    let i2: u64 = n
-    while i2 > 0 {
-        i2 -= 1
-        let nd: SpanNode = span_node_hot(sdom, i2)
+    let slab_cnt2: u64 = sdom.node_slabs.len()
+    let si2: u64 = slab_cnt2
+    while si2 > 0 {
+        si2 -= 1
+        let slab2: [SpanNode] = sdom.node_slabs[si2].view_of()
+        let base2: u64 = si2 << SPAN_SLAB_SHIFT
+        let off2: u64 = slab2.len()
+        while off2 > 0 {
+            off2 -= 1
+            let i2: u64 = base2 + off2
+            let nd: SpanNode = slab2[off2]
         let f2: u16 = flags[i2]
         if (f2 & F_RAW_SKIP) != 0u16 {
             continue
@@ -10304,7 +10899,11 @@ priv fn run_pass2_bottom_up(
             let punc_d: u32 = 0u32
             let ch: u64 = span_first_child(nd)
             while ch != 0 && ch < n {
-                let cnd_d: SpanNode = span_node_hot(sdom, ch)
+                let cnd_d: SpanNode = if (ch >> SPAN_SLAB_SHIFT) == si2 {
+                    slab2[ch & SPAN_SLAB_MASK]
+                } else {
+                    span_node_hot(sdom, ch)
+                }
                 if ch > i2 && keep[ch] {
                     if span_node_is_text(cnd_d) {
                         let tcp = text_char_punct(slot, text_ovf, ch)
@@ -10349,12 +10948,27 @@ priv fn run_pass2_bottom_up(
         let tid: u8 = span_node_tag_id(nd)
         let tf: u16 = span_node_tag_flags(nd)
         let skip_long_attr_checks: bool = nd.attr_len == 0u8
+        let ac_slot: u64 = 65
+        let ac_v_st: u64 = 0
+        let ac_v_len: u64 = 0
         if nd.attr_len == 1u8 {
             let a0_idx: u64 = nd.attr_or_tmeta.to_u64()
-            if a0_idx < span_attr_count(sdom) {
+            if a0_idx < na {
                 let a0: SpanAttr = span_attr_hot(sdom, a0_idx)
-                if span_attr_id(a0) == ATTR_CLASS && (a0.meta & SPAN_ATTR_LEN_MASK) < 6u32 {
-                    skip_long_attr_checks = true
+                if span_attr_id(a0) == ATTR_CLASS {
+                    let vn0: u64 = (a0.meta & SPAN_ATTR_LEN_MASK).to_u64()
+                    if vn0 < 6 {
+                        skip_long_attr_checks = true
+                    }
+                    let vst0: u64 = a0.val_start.to_u64()
+                    if (a0.meta & SPAN_DECODED_BIT) == 0u32
+                        && vn0 > 0 && vn0 <= 65535
+                        && vst0 + vn0 <= raw_len
+                    {
+                        ac_slot = 64
+                        ac_v_st = vst0
+                        ac_v_len = vn0
+                    }
                 }
             }
         }
@@ -10395,7 +11009,11 @@ priv fn run_pass2_bottom_up(
         } else {
             let ch: u64 = span_first_child(nd)
             while ch != 0 && ch < n {
-                let cnd: SpanNode = span_node_hot(sdom, ch)
+                let cnd: SpanNode = if (ch >> SPAN_SLAB_SHIFT) == si2 {
+                    slab2[ch & SPAN_SLAB_MASK]
+                } else {
+                    span_node_hot(sdom, ch)
+                }
                 if ch > i2 {
                     if span_node_is_text(cnd) {
                         if keep[ch] {
@@ -10685,7 +11303,7 @@ priv fn run_pass2_bottom_up(
             }
         }
         let protect_semantic: bool = (f2 & F_ART_OR_MAIN) != 0u16
-            && (tid != TAG_HEADER || (!skip_long_attr_checks && is_article_body_attr(raw, sdom, nd)))
+            && (tid != TAG_HEADER || (!skip_long_attr_checks && ac_slot == 65 && is_article_body_attr(raw, sdom, nd)))
         let protect_ref_list: bool = !protect_semantic
             && ((tf & TF_LIST) != 0u16 || tid == TAG_DL || (child_ref_list && (tid == TAG_DIV || tid == TAG_SECTION)))
             && non_link >= 600u32 && punc >= 20u32 && lc64 * 100 < tc64 * 70
@@ -10701,7 +11319,7 @@ priv fn run_pass2_bottom_up(
                 if is_pres_table {
                     if h1c == 0u8 && codec == 0u16 && tblc == 0u8 && pc == 0u16 && tc > 0u32
                         && ((lcnt >= 2u16 && lc64 * 100 >= tc64 * 55)
-                            || (tc < 600u32 && node_boilerplate_attr_level(raw, sdom, nd) >= 2))
+                            || (tc < 600u32 && ac_bp_level(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache) >= 2))
                     {
                         should_prune = true
                     }
@@ -10713,7 +11331,7 @@ priv fn run_pass2_bottom_up(
                     should_prune = true
                 } else if h1c == 0u8 && codec == 0u16 && tblc == 0u8 && pc == 0u16
                     && tc > 0u32 && tc < 600u32
-                    && node_boilerplate_attr_level(raw, sdom, nd) >= 2
+                    && ac_bp_level(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache) >= 2
                     && !is_structured_data_table(raw, sdom, i2)
                 {
                     should_prune = true
@@ -10721,7 +11339,7 @@ priv fn run_pass2_bottom_up(
             } else if codec == 0u16 && tblc == 0u8 {
                 let protect_main_cards: bool = false
                 if (f2 & F_IN_MAIN) != 0u16 && hc >= 2u8 {
-                    protect_main_cards = node_boilerplate_attr_level(raw, sdom, nd) == 0
+                    protect_main_cards = ac_bp_level(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache) == 0
                 }
                 // Rule A: Sticky navbar / header with tiny brand <h1><a>Logo</a></h1> + many links
                 if !protect_main_cards && (!is_cmt_box || non_link < 25u32) && pc == 0u16 && lcnt >= 3u16 && tc > 0u32 && lc64 * 100 >= tc64 * 75 {
@@ -10780,7 +11398,7 @@ priv fn run_pass2_bottom_up(
                     let attr_lv: u64 = if is_cmt_box || (has_bq && (tid == TAG_DIV || tid == TAG_SECTION)) {
                         0
                     } else {
-                        node_boilerplate_attr_level(raw, sdom, nd)
+                        ac_bp_level(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache)
                     }
                     if attr_lv >= 2 && tc < 600u32 {
                         should_prune = true
@@ -10871,10 +11489,10 @@ priv fn run_pass2_bottom_up(
                     && tc > 0u32 && !skip_long_attr_checks && raw_body_chars >= tc64 + 55
                     && pos_art_state != 2u8
                 {
-                    let sw: u8 = node_sidebar_or_widget_kind(raw, sdom, nd)
+                    let sw: u8 = ac_sidebar_kind(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache)
                     if sw == 2u8 || (sw == 1u8 && (lc64 * 100 >= tc64 * 15 || (!has_bq && pc <= 12u16 && tc < 3600u32))) {
                         if pos_art_state == 0u8 {
-                            pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
+                            pos_art_state = if ac_pos_art(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache) { 2u8 } else { 1u8 }
                         }
                         if pos_art_state != 2u8 {
                             should_prune = true
@@ -10891,10 +11509,10 @@ priv fn run_pass2_bottom_up(
                     && !(include_comments && (out_f2 & F_HAS_TIME) != 0u16)
                     && pos_art_state != 2u8
                 {
-                    let ap_tier: u8 = node_author_or_profile_attr_tier(raw, sdom, nd)
+                    let ap_tier: u8 = ac_author_tier(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache)
                     if ap_tier > 0u8 {
                         if pos_art_state == 0u8 {
-                            pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
+                            pos_art_state = if ac_pos_art(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache) { 2u8 } else { 1u8 }
                         }
                         if pos_art_state != 2u8
                             && (ap_tier == 2u8
@@ -10917,9 +11535,9 @@ priv fn run_pass2_bottom_up(
             && tc > 0u32 && h1c == 0u8 && tblc == 0u8 && codec == 0u16 && !has_bq
             && !skip_long_attr_checks && raw_body_chars >= tc64 + 55
         {
-            let sw_li: u8 = node_sidebar_or_widget_kind(raw, sdom, nd)
+            let sw_li: u8 = ac_sidebar_kind(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache)
             if (sw_li == 2u8 || (sw_li == 1u8 && (lc64 * 100 >= tc64 * 15 || tc < 3600u32)))
-                && !has_positive_article_attr(raw, sdom, nd)
+                && !ac_pos_art(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache)
             {
                 should_prune = true
                 if (f2 & F_IN_HEADER) == 0u16 {
@@ -10937,7 +11555,7 @@ priv fn run_pass2_bottom_up(
             && is_article_card_grid_safe(raw, sdom, keep, flags, slot, elem_stats, i2)
         {
             let main_guard_b: bool = (f2 & F_IN_MAIN) != 0u16 && hc >= 2u8
-                && node_boilerplate_attr_level(raw, sdom, nd) == 0
+                && ac_bp_level(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache) == 0
             if is_merkle_recirc_grid(
                 raw, sdom, keep, slot, elem_stats, text_ovf, i2, tc, raw_body_chars, include_comments, main_guard_b,
             ) {
@@ -10959,12 +11577,12 @@ priv fn run_pass2_bottom_up(
             let check_heavy: bool = codec == 0u16 && tc64 * 100 < raw_body_chars * 65
             let comments_only: bool = has_bq && (tid == TAG_DIV || tid == TAG_SECTION)
             if tid == TAG_HEADER {
-                if check_heavy && node_is_heavy_boilerplate_match(raw, sdom, nd, comments_only) {
+                if check_heavy && ac_heavy_bp(raw, sdom, nd, comments_only, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache) {
                     should_prune = true
                 }
             } else if codec == 0u16 {
-                let m: u8 = node_match_cmp_or_heavy(
-                    raw, sdom, nd, check_heavy, comments_only, want_unbounded_comments, true,
+                let m: u8 = ac_match_cmp_or_heavy(
+                    raw, sdom, nd, check_heavy, comments_only, want_unbounded_comments, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache,
                 )
                 if m == 2u8 {
                     should_prune = true
@@ -10973,7 +11591,7 @@ priv fn run_pass2_bottom_up(
                     }
                 } else if m == 3u8 {
                     if pos_art_state == 0u8 {
-                        pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
+                        pos_art_state = if ac_pos_art(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache) { 2u8 } else { 1u8 }
                     }
                     if pos_art_state != 2u8 {
                         should_prune = true
@@ -10982,15 +11600,15 @@ priv fn run_pass2_bottom_up(
                         if (f2 & F_IN_HEADER) == 0u16 {
                             cmp_pruned_chars += tc64
                         }
-                    } else if check_heavy && node_is_heavy_boilerplate_match(raw, sdom, nd, comments_only) {
+                    } else if check_heavy && ac_heavy_bp(raw, sdom, nd, comments_only, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache) {
                         should_prune = true
                     }
                 } else if m == 1u8 {
                     should_prune = true
                 }
-            } else if want_unbounded_comments && !skip_long_attr_checks && node_has_explicit_comment_attr(raw, sdom, nd, false) {
+            } else if want_unbounded_comments && !skip_long_attr_checks && ac_explicit_cmt_plural(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache) {
                 if pos_art_state == 0u8 {
-                    pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
+                    pos_art_state = if ac_pos_art(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache) { 2u8 } else { 1u8 }
                 }
                 if pos_art_state != 2u8 {
                     should_prune = true
@@ -11009,10 +11627,10 @@ priv fn run_pass2_bottom_up(
                 && (tc64 * 100 < raw_body_chars * 90 || raw_body_chars >= tc64 + 100)
                 && pos_art_state != 2u8
                 && !skip_long_attr_checks
-                && node_is_unambiguous_chrome(raw, sdom, nd)
+                && ac_unambig_chrome(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache)
             {
                 if pos_art_state == 0u8 {
-                    pos_art_state = if has_positive_article_attr(raw, sdom, nd) { 2u8 } else { 1u8 }
+                    pos_art_state = if ac_pos_art(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache) { 2u8 } else { 1u8 }
                 }
                 if pos_art_state != 2u8 {
                     should_prune = true
@@ -11028,8 +11646,8 @@ priv fn run_pass2_bottom_up(
             && tc > 0u32 && h1c == 0u8 && tblc == 0u8 && codec == 0u16
             && !skip_long_attr_checks
             && (raw_body_chars >= tc64 + 100 || tc64 * 100 < raw_body_chars * 95)
-            && node_has_explicit_comment_attr_fast(raw, sdom, nd, true)
-            && !has_positive_article_attr(raw, sdom, nd)
+            && ac_explicit_cmt_li_fast(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache)
+            && !ac_pos_art(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache)
         {
             should_prune = true
             out_f2 = out_f2 | F_COMMENT_BOX
@@ -11166,7 +11784,7 @@ priv fn run_pass2_bottom_up(
             && h1c == 0u8 && pc == 0u16 && tblc == 0u8 && codec == 0u16 && !has_bq
             && tc > 0u32 && tc < 180u32
             && !skip_long_attr_checks
-            && node_is_meta_credit(raw, sdom, nd)
+            && ac_meta_credit(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache)
         {
             should_prune = true
         }
@@ -11176,7 +11794,8 @@ priv fn run_pass2_bottom_up(
             && h1c == 0u8 && tblc == 0u8 && codec == 0u16 && !has_bq
             && lcnt >= 3u16 && tc > 0u32 && lc64 * 100 >= tc64 * 75 && non_link < 40u32
         {
-            let p_protect_main_cards: bool = (f2 & F_IN_MAIN) != 0u16 && hc >= 2u8 && node_boilerplate_attr_level(raw, sdom, nd) == 0
+            let p_protect_main_cards: bool = (f2 & F_IN_MAIN) != 0u16 && hc >= 2u8
+                && ac_bp_level(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache) == 0
             if !p_protect_main_cards {
                 should_prune = true
             }
@@ -11210,7 +11829,7 @@ priv fn run_pass2_bottom_up(
             && h1c == 0u8 && tblc == 0u8 && codec == 0u16 && pc <= 1u16 && tc < 220u32
             && !(has_bq && (tid == TAG_DIV || tid == TAG_SECTION))
             && !skip_long_attr_checks
-            && has_chrome_class_token(raw, sdom, nd)
+            && ac_chrome_cls(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache)
         {
             should_prune = true
         }
@@ -11218,8 +11837,8 @@ priv fn run_pass2_bottom_up(
         // Safe <main hidden> empty-body rescue: prune unless page body is otherwise empty
         if !should_prune && tid == TAG_MAIN && (f2 & F_HIDDEN_MAIN) != 0u16 {
             if raw_body_chars >= 150
-                || node_boilerplate_attr_level(raw, sdom, nd) != 0
-                || is_cmp_consent_modal(raw, sdom, nd)
+                || ac_bp_level(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache) != 0
+                || ac_cmp_modal(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache)
             {
                 should_prune = true
             }
@@ -11243,8 +11862,8 @@ priv fn run_pass2_bottom_up(
                 && (tblc > 0u8 || (pc >= 1u16 && non_link >= 180u32))
                 && lc64 * 100 < tc64 * 35
             let keep_aria_prose: bool = (is_prose_tab || is_article_hidden)
-                && node_boilerplate_attr_level(raw, sdom, nd) == 0
-                && !is_cmp_consent_modal(raw, sdom, nd)
+                && ac_bp_level(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache) == 0
+                && !ac_cmp_modal(raw, sdom, nd, ac_v_st, ac_v_len, mut ac_slot, mut attr_cache)
             if !keep_aria_prose {
                 should_prune = true
             }
@@ -11262,7 +11881,7 @@ priv fn run_pass2_bottom_up(
         if !should_prune && tid == TAG_ARTICLE
             && h1c == 0u8 && tblc == 0u8 && codec == 0u16 && lcnt >= 2u16
             && tc >= 60u32 && tc <= 4500u32 && tc64 * 100 < raw_body_chars * 85
-            && (skip_long_attr_checks || !is_article_body_attr(raw, sdom, nd))
+            && (skip_long_attr_checks || ac_slot != 65 || !is_article_body_attr(raw, sdom, nd))
             && starts_with_related_heading(raw, sdom, keep, slot, elem_stats, text_ovf, i2)
         {
             should_prune = true
@@ -11279,7 +11898,7 @@ priv fn run_pass2_bottom_up(
             && (tid == TAG_DIV || tid == TAG_LI || tid == TAG_SECTION || tid == TAG_FIGURE || tid == TAG_ARTICLE)
             && h1c == 0u8 && tc > 0u32 && tc64 * 100 < raw_body_chars * 50
             && !skip_long_attr_checks
-            && !is_article_body_attr(raw, sdom, nd)
+            && (ac_slot != 65 || !is_article_body_attr(raw, sdom, nd))
             && is_cloned_carousel_item(raw, sdom, i2)
         {
             should_prune = true
@@ -11378,17 +11997,27 @@ priv fn run_pass2_bottom_up(
             }
         }
         flags[i2] = out_f2
+        }
     }
 
     // Pass 2b: Propagate keep=false top-down to all descendants of newly pruned nodes
     if any_pruned_p2 {
-        let i2b: u64 = 0
-        while i2b < n {
-            let p: u64 = span_node_hot(sdom, i2b).parent.to_u64()
-            if i2b > 0 && p < i2b && !keep[p] {
-                keep[i2b] = false
+        let slab_cnt2b: u64 = sdom.node_slabs.len()
+        let si2b: u64 = 0
+        while si2b < slab_cnt2b {
+            let slab2b: [SpanNode] = sdom.node_slabs[si2b].view_of()
+            let slen2b: u64 = slab2b.len()
+            let base2b: u64 = si2b << SPAN_SLAB_SHIFT
+            let off2b: u64 = 0
+            while off2b < slen2b {
+                let i2b: u64 = base2b + off2b
+                let p: u64 = slab2b[off2b].parent.to_u64()
+                if i2b > 0 && p < i2b && !keep[p] {
+                    keep[i2b] = false
+                }
+                off2b += 1
             }
-            i2b += 1
+            si2b += 1
         }
     }
 

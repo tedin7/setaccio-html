@@ -414,16 +414,47 @@ priv fn is_ascii_ws(b: u8) -> bool {
 
 /// Exact CSS class token cues for inline edit, reaction, breadcrumb, and overlay chrome.
 priv fn is_chrome_class_token(tok: str) -> bool {
-    tok == "mw-editsection" || tok == "editsection"
-        || tok == "breadcrumb" || tok == "breadcrumbs"
-        || tok == "reaction" || tok == "reactions"
-        || tok == "timeline-comment-actions" || tok == "gh-header-actions"
-        || tok == "social-share" || tok == "share-buttons"
-        || tok == "newsletter-box" || tok == "paywall-banner"
-        || tok == "countdown-banner" || tok == "sticky-cart"
-        || tok == "mega-menu"
-        || tok == "sr-only" || tok == "visually-hidden"
-        || tok == "screen-reader-text" || tok == "skip-link"
+    let tl: u64 = tok.len()
+    if tl < 7 || tl > 24 {
+        return false
+    }
+    let b0: u8 = tok.byte(0)
+    if b0 == 's' {
+        return tok == "social-share" || tok == "share-buttons"
+            || tok == "sticky-cart" || tok == "sr-only"
+            || tok == "screen-reader-text" || tok == "skip-link"
+    }
+    if b0 == 'm' {
+        return tok == "mw-editsection" || tok == "mega-menu"
+    }
+    if b0 == 'b' {
+        return tok == "breadcrumb" || tok == "breadcrumbs"
+    }
+    if b0 == 'r' {
+        return tok == "reaction" || tok == "reactions"
+    }
+    if b0 == 'e' {
+        return tok == "editsection"
+    }
+    if b0 == 't' {
+        return tok == "timeline-comment-actions"
+    }
+    if b0 == 'g' {
+        return tok == "gh-header-actions"
+    }
+    if b0 == 'n' {
+        return tok == "newsletter-box"
+    }
+    if b0 == 'p' {
+        return tok == "paywall-banner"
+    }
+    if b0 == 'c' {
+        return tok == "countdown-banner"
+    }
+    if b0 == 'v' {
+        return tok == "visually-hidden"
+    }
+    false
 }
 
 priv fn has_chrome_class_token(dom: HtmlDom, nd: HtmlNode) -> bool {
@@ -613,29 +644,83 @@ priv fn is_attr_delim(b: u8) -> bool {
 
 /// Score universal web boilerplate cues in class/id/aria-label/data-testid (0=none, 1=mild, 2=strong).
 priv fn str_boilerplate_level(raw: str) -> u64 {
-    if raw.is_empty() {
+    if raw.len() < 2 {
         return 0
     }
     let low: str = ascii_lower(raw)
-    if low.contains("ad-slot") || low.contains("ad-box") || low.contains("ad-banner")
-        || low.contains("ad-unit") || low.contains("ad-container") || low.contains("ad_slot")
-        || low.contains("cookie-banner") || low.contains("consent-banner")
-        || low.contains("reply-cta") || low.contains("share-bar")
-        || low.contains("action-bar") || low.contains("post-actions")
-        || low.contains("sign-in") || low.contains("log-in")
-        || low.contains("cookie consent") || low.contains("related articles")
-        || low.contains("article-meta") || low.contains("post-meta")
-        || low.contains("entry-meta") || low.contains("social-share")
-        || low.contains("author-bio") || low.contains("related-stories")
-        || low.contains("related-posts") || low.contains("more-stories")
-        || low.contains("read-more") || low.contains("most-popular")
-        || low.contains("most-read") || low.contains("reprints")
-        || low.contains("copyright-notice")
-    {
-        return 2
+    let n: u64 = low.len()
+    let has_dash: bool = false
+    let has_under: bool = false
+    let has_space: bool = false
+    if n >= 6 {
+        let di: u64 = 0
+        while di < n {
+            let db: u8 = low.byte(di)
+            if db == '-' {
+                has_dash = true
+            } else if db == '_' {
+                has_under = true
+            } else if db == ' ' {
+                has_space = true
+            }
+            if has_dash && has_under && has_space {
+                break
+            }
+            di += 1
+        }
+        if has_dash {
+            if low.contains("ad-")
+                && (low.contains("ad-slot") || low.contains("ad-box")
+                    || low.contains("ad-banner") || low.contains("ad-unit")
+                    || low.contains("ad-container") || low.contains("read-more"))
+            {
+                return 2
+            }
+            if low.contains("cookie-banner") || low.contains("consent-banner") {
+                return 2
+            }
+            if low.contains("related")
+                && (low.contains("related-stories") || low.contains("related-posts"))
+            {
+                return 2
+            }
+            if low.contains("-meta")
+                && (low.contains("article-meta") || low.contains("post-meta")
+                    || low.contains("entry-meta"))
+            {
+                return 2
+            }
+            if low.contains("most-")
+                && (low.contains("most-popular") || low.contains("most-read"))
+            {
+                return 2
+            }
+            if low.contains("share")
+                && (low.contains("share-bar") || low.contains("social-share"))
+            {
+                return 2
+            }
+            if low.contains("reply-cta") || low.contains("action-bar")
+                || low.contains("post-actions") || low.contains("sign-in")
+                || low.contains("log-in") || low.contains("author-bio")
+                || low.contains("more-stories") || low.contains("copyright-notice")
+            {
+                return 2
+            }
+        }
+        if has_under && n >= 7 && low.contains("ad_slot") {
+            return 2
+        }
+        if has_space && n >= 14
+            && (low.contains("cookie consent") || low.contains("related articles"))
+        {
+            return 2
+        }
+        if n >= 8 && low.contains("reprints") {
+            return 2
+        }
     }
     let level: u64 = 0
-    let n: u64 = low.len()
     let i: u64 = 0
     while i < n {
         while i < n && is_attr_delim(low.byte(i)) {
@@ -645,30 +730,117 @@ priv fn str_boilerplate_level(raw: str) -> u64 {
         while i < n && !is_attr_delim(low.byte(i)) {
             i += 1
         }
-        if i > st {
+        let tl: u64 = i - st
+        if tl >= 2 && tl <= 13 {
+            let b0: u8 = low.byte(st)
             let tok: str = low[st..i]
-            if tok == "cookie" || tok == "cookies" || tok == "gdpr" || tok == "consent"
-                || tok == "ad" || tok == "ads" || tok == "advert" || tok == "advertisement"
-                || tok == "adslot" || tok == "adbox" || tok == "adsense"
-                || tok == "sponsored" || tok == "sponsor" || tok == "promo"
-                || tok == "promotion" || tok == "promotional" || tok == "upsell"
-                || tok == "paywall" || tok == "newsletter" || tok == "signup"
-                || tok == "signin" || tok == "subscribe" || tok == "navbox"
-                || tok == "modal" || tok == "popup" || tok == "overlay"
-                || tok == "toaster" || tok == "toast" || tok == "snackbar"
-            {
-                return 2
-            }
-            if tok == "sidebar" || tok == "sidenav" || tok == "navbar" || tok == "topbar"
-                || tok == "footer" || tok == "breadcrumb" || tok == "breadcrumbs"
-                || tok == "related" || tok == "recommended" || tok == "trending"
-                || tok == "popular" || tok == "share" || tok == "social" || tok == "follow"
-                || tok == "toolbar" || tok == "actions" || tok == "pagination" || tok == "pager"
-                || tok == "widget" || tok == "carousel" || tok == "banner" || tok == "legal"
-                || tok == "copyright" || tok == "disclaimer" || tok == "colophon"
-                || tok == "byline" || tok == "dateline" || tok == "meta"
-            {
-                level = 1
+            if b0 == 'a' {
+                if tok == "ad" || tok == "ads" || tok == "advert" || tok == "advertisement"
+                    || tok == "adslot" || tok == "adbox" || tok == "adsense"
+                {
+                    return 2
+                }
+                if level == 0 && tok == "actions" {
+                    level = 1
+                }
+            } else if b0 == 'c' {
+                if tl >= 6 {
+                    if tok == "cookie" || tok == "cookies" || tok == "consent" {
+                        return 2
+                    }
+                    if level == 0 && (tok == "carousel" || tok == "copyright" || tok == "colophon") {
+                        level = 1
+                    }
+                }
+            } else if b0 == 's' {
+                if tl >= 5 && tl <= 9 {
+                    if tok == "sponsored" || tok == "sponsor" || tok == "signup"
+                        || tok == "signin" || tok == "subscribe" || tok == "snackbar"
+                    {
+                        return 2
+                    }
+                    if level == 0 && (tok == "sidebar" || tok == "sidenav"
+                        || tok == "share" || tok == "social")
+                    {
+                        level = 1
+                    }
+                }
+            } else if b0 == 'p' {
+                if tl >= 5 && tl <= 11 {
+                    if tok == "promo" || tok == "promotion" || tok == "promotional"
+                        || tok == "paywall" || tok == "popup"
+                    {
+                        return 2
+                    }
+                    if level == 0 && (tok == "popular" || tok == "pagination" || tok == "pager") {
+                        level = 1
+                    }
+                }
+            } else if b0 == 'n' {
+                if tl >= 6 && tl <= 10 {
+                    if tok == "newsletter" || tok == "navbox" {
+                        return 2
+                    }
+                    if level == 0 && tok == "navbar" {
+                        level = 1
+                    }
+                }
+            } else if b0 == 't' {
+                if tl >= 5 && tl <= 8 {
+                    if tok == "toaster" || tok == "toast" {
+                        return 2
+                    }
+                    if level == 0 && (tok == "topbar" || tok == "trending" || tok == "toolbar") {
+                        level = 1
+                    }
+                }
+            } else if b0 == 'm' {
+                if tl == 5 && tok == "modal" {
+                    return 2
+                }
+                if level == 0 && tl == 4 && tok == "meta" {
+                    level = 1
+                }
+            } else if b0 == 'g' {
+                if tl == 4 && tok == "gdpr" {
+                    return 2
+                }
+            } else if b0 == 'o' {
+                if tl == 7 && tok == "overlay" {
+                    return 2
+                }
+            } else if b0 == 'u' {
+                if tl == 6 && tok == "upsell" {
+                    return 2
+                }
+            } else if level == 0 {
+                if b0 == 'b' {
+                    if tl >= 6 && tl <= 11 && (tok == "breadcrumb" || tok == "breadcrumbs"
+                        || tok == "banner" || tok == "byline")
+                    {
+                        level = 1
+                    }
+                } else if b0 == 'd' {
+                    if (tl == 8 && tok == "dateline") || (tl == 10 && tok == "disclaimer") {
+                        level = 1
+                    }
+                } else if b0 == 'f' {
+                    if tl == 6 && (tok == "footer" || tok == "follow") {
+                        level = 1
+                    }
+                } else if b0 == 'l' {
+                    if tl == 5 && tok == "legal" {
+                        level = 1
+                    }
+                } else if b0 == 'r' {
+                    if (tl == 7 && tok == "related") || (tl == 11 && tok == "recommended") {
+                        level = 1
+                    }
+                } else if b0 == 'w' {
+                    if tl == 6 && tok == "widget" {
+                        level = 1
+                    }
+                }
             }
         }
     }
@@ -714,61 +886,139 @@ priv fn node_boilerplate_attr_level(dom: HtmlDom, nd: HtmlNode) -> u64 {
 /// article footers, breadcrumbs, newsletter/paywall boxes).
 /// When `comments_only` is true, match only explicit comment/disqus sections.
 priv fn low_heavy_boilerplate_match(low: str, comments_only: bool) -> bool {
-    if low.is_empty() {
+    let n: u64 = low.len()
+    if n < 4 {
         return false
     }
-    if low.contains("comment section") || low.contains("comment list")
-        || low.contains("comment box") || low.contains("comment area")
-        || low.contains("comment wrapper") || low.contains("comment container")
-        || low.contains("comments area") || low.contains("comments section")
-        || low.contains("comments wrapper") || low.contains("disqus thread")
-        || low.contains("coral talk") || low.contains("user comments")
-        || low.contains("reader comments") || low.contains("comments list")
-        || low.contains("comment thread") || low.contains("article comments")
-        || low.contains("post comments") || low.contains("story comments")
-    {
-        return true
+    let has_space: bool = false
+    if n >= 7 {
+        let si: u64 = 0
+        while si < n {
+            if low.byte(si) == ' ' {
+                has_space = true
+                break
+            }
+            si += 1
+        }
     }
-    if !comments_only {
-        if low.contains("related posts") || low.contains("related stories")
-            || low.contains("related articles") || low.contains("related news")
-            || low.contains("related content") || low.contains("related links")
-            || low.contains("related box") || low.contains("related items")
-            || low.contains("more stories") || low.contains("more articles")
-            || low.contains("more news") || low.contains("recommended stories")
-            || low.contains("recommended articles") || low.contains("recommended posts")
-            || low.contains("most popular") || low.contains("most read")
-            || low.contains("trending stories") || low.contains("also read")
-            || low.contains("read next") || low.contains("up next")
-            || low.contains("author bio") || low.contains("author box")
-            || low.contains("author card") || low.contains("author info")
-            || low.contains("about author") || low.contains("about the author")
-            || low.contains("article tags") || low.contains("post tags")
-            || low.contains("entry tags") || low.contains("tag list")
-            || low.contains("tags list") || low.contains("share tools")
-            || low.contains("share links") || low.contains("share box")
-            || low.contains("share buttons") || low.contains("social share")
-            || low.contains("social links") || low.contains("social bar")
-            || low.contains("article share") || low.contains("post share")
-            || low.contains("article footer") || low.contains("entry footer")
-            || low.contains("post footer") || low.contains("post navigation")
-            || low.contains("article navigation") || low.contains("newsletter signup")
-            || low.contains("newsletter box") || low.contains("email signup")
-            || low.contains("subscribe box") || low.contains("subscription box")
-            || low.contains("paywall banner")
-            || low.contains("related article") || low.contains("related post")
-            || low.contains("related story") || low.contains("popular posts")
-            || low.contains("recent posts") || low.contains("trending posts")
-            || low.contains("tag cloud") || low.contains("post tag")
-            || low.contains("article tag") || low.contains("social buttons")
-            || low.contains("share container") || low.contains("share wrapper")
-            || low.contains("author profile") || low.contains("disclaimer")
-            || low.contains("recirculation")
+    if has_space && n >= 10
+        && (low.contains("comment") || low.contains("disqus") || low.contains("coral"))
+    {
+        if low.contains("comment section") || low.contains("comment list")
+            || low.contains("comment box") || low.contains("comment area")
+            || low.contains("comment wrapper") || low.contains("comment container")
+            || low.contains("comments area") || low.contains("comments section")
+            || low.contains("comments wrapper") || low.contains("disqus thread")
+            || low.contains("coral talk") || low.contains("user comments")
+            || low.contains("reader comments") || low.contains("comments list")
+            || low.contains("comment thread") || low.contains("article comments")
+            || low.contains("post comments") || low.contains("story comments")
         {
             return true
         }
     }
-    let n: u64 = low.len()
+    if !comments_only {
+        if has_space && n >= 7 {
+            if low.contains("related")
+                && (low.contains("related post") || low.contains("related stories")
+                    || low.contains("related story") || low.contains("related article")
+                    || low.contains("related news") || low.contains("related content")
+                    || low.contains("related links") || low.contains("related box")
+                    || low.contains("related items"))
+            {
+                return true
+            }
+            if low.contains("more ")
+                && (low.contains("more stories") || low.contains("more articles")
+                    || low.contains("more news"))
+            {
+                return true
+            }
+            if low.contains("recommend")
+                && (low.contains("recommended stories") || low.contains("recommended articles")
+                    || low.contains("recommended posts"))
+            {
+                return true
+            }
+            if low.contains("most ")
+                && (low.contains("most popular") || low.contains("most read"))
+            {
+                return true
+            }
+            if low.contains("trending")
+                && (low.contains("trending stories") || low.contains("trending posts"))
+            {
+                return true
+            }
+            if low.contains("read")
+                && (low.contains("also read") || low.contains("read next"))
+            {
+                return true
+            }
+            if low.contains("up next") {
+                return true
+            }
+            if low.contains("author")
+                && (low.contains("author bio") || low.contains("author box")
+                    || low.contains("author card") || low.contains("author info")
+                    || low.contains("about author") || low.contains("about the author")
+                    || low.contains("author profile"))
+            {
+                return true
+            }
+            if low.contains("tag")
+                && (low.contains("article tag") || low.contains("post tag")
+                    || low.contains("entry tags") || low.contains("tag list")
+                    || low.contains("tags list") || low.contains("tag cloud"))
+            {
+                return true
+            }
+            if low.contains("share")
+                && (low.contains("share tools") || low.contains("share links")
+                    || low.contains("share box") || low.contains("share buttons")
+                    || low.contains("social share") || low.contains("article share")
+                    || low.contains("post share") || low.contains("share container")
+                    || low.contains("share wrapper"))
+            {
+                return true
+            }
+            if low.contains("social")
+                && (low.contains("social links") || low.contains("social bar")
+                    || low.contains("social buttons"))
+            {
+                return true
+            }
+            if low.contains("footer")
+                && (low.contains("article footer") || low.contains("entry footer")
+                    || low.contains("post footer"))
+            {
+                return true
+            }
+            if low.contains("navigation")
+                && (low.contains("post navigation") || low.contains("article navigation"))
+            {
+                return true
+            }
+            if low.contains("newsletter")
+                && (low.contains("newsletter signup") || low.contains("newsletter box"))
+            {
+                return true
+            }
+            if low.contains("subscri")
+                && (low.contains("subscribe box") || low.contains("subscription box"))
+            {
+                return true
+            }
+            if low.contains("email signup") || low.contains("paywall banner")
+                || low.contains("popular posts") || low.contains("recent posts")
+            {
+                return true
+            }
+        }
+        if n >= 10 && (low.contains("disclaimer") || low.contains("recirculation")) {
+            return true
+        }
+    }
     let i: u64 = 0
     let prev_is_guard: bool = false
     while i < n {
@@ -779,25 +1029,77 @@ priv fn low_heavy_boilerplate_match(low: str, comments_only: bool) -> bool {
         while i < n && low.byte(i) != ' ' {
             i += 1
         }
-        if i > st {
-            let tok: str = low[st..i]
-            if tok == "commentlist" || tok == "disqus" || tok == "livefyre"
-                || tok == "spotim" || tok == "viafoura"
-            {
-                return true
+        let tl: u64 = i - st
+        if tl == 0 {
+            continue
+        }
+        if tl < 2 || tl > 11 {
+            prev_is_guard = false
+            continue
+        }
+        let b0: u8 = low.byte(st)
+        let tok: str = low[st..i]
+        if tl >= 4 {
+            if b0 == 'c' {
+                if tok == "commentlist" || (!prev_is_guard && tok == "comments") {
+                    return true
+                }
+            } else if b0 == 'd' {
+                if tok == "disqus" {
+                    return true
+                }
+            } else if b0 == 'l' {
+                if tok == "livefyre" {
+                    return true
+                }
+            } else if b0 == 's' {
+                if tok == "spotim" {
+                    return true
+                }
+            } else if b0 == 'v' {
+                if tok == "viafoura" {
+                    return true
+                }
+            } else if b0 == 'r' {
+                if !prev_is_guard && tok == "respond" {
+                    return true
+                }
+                if !comments_only && (tok == "revcontent" || tok == "reprints") {
+                    return true
+                }
+            } else if !comments_only {
+                if b0 == 'o' {
+                    if tok == "outbrain" {
+                        return true
+                    }
+                } else if b0 == 't' {
+                    if tok == "taboola" {
+                        return true
+                    }
+                } else if b0 == 'm' {
+                    if tok == "mgid" {
+                        return true
+                    }
+                } else if b0 == 'z' {
+                    if tok == "zergnet" {
+                        return true
+                    }
+                } else if b0 == 'b' {
+                    if tok == "breadcrumb" || tok == "breadcrumbs" {
+                        return true
+                    }
+                }
             }
-            if !comments_only
-                && (tok == "outbrain" || tok == "taboola" || tok == "recirculation"
-                    || tok == "revcontent" || tok == "mgid" || tok == "zergnet"
-                    || tok == "reprints" || tok == "breadcrumb" || tok == "breadcrumbs")
-            {
-                return true
-            }
-            if (tok == "comments" || tok == "respond") && !prev_is_guard {
-                return true
-            }
-            prev_is_guard = tok == "no" || tok == "has" || tok == "with"
-                || tok == "allow" || tok == "disable" || tok == "enable"
+        }
+        if tl <= 7 {
+            prev_is_guard = (b0 == 'n' && tl == 2 && tok == "no")
+                || (b0 == 'h' && tl == 3 && tok == "has")
+                || (b0 == 'w' && tl == 4 && tok == "with")
+                || (b0 == 'a' && tl == 5 && tok == "allow")
+                || (b0 == 'e' && tl == 6 && tok == "enable")
+                || (b0 == 'd' && tl == 7 && tok == "disable")
+        } else {
+            prev_is_guard = false
         }
     }
     false
@@ -847,44 +1149,73 @@ priv fn node_match_cmp_or_heavy(dom: HtmlDom, nd: HtmlNode, check_heavy: bool, c
                     has_adv_id = true
                 }
                 let low: str = normalize_attr_lower(val)
-                if low.contains("mol ads cmp") || low.contains("qc cmp")
-                    || low.contains("consent modal") || low.contains("consent settings")
-                    || low.contains("consent manager") || low.contains("privacy manager")
-                    || low.contains("privacy settings") || low.contains("cookie settings")
-                    || low.contains("cookie consent") || low.contains("gdpr modal")
-                    || low.contains("gdpr consent") || low.contains("ad settings")
-                    || low.contains("advertising settings") || low.contains("onetrust")
-                    || low.contains("didomi") || low.contains("cookiebot")
-                    || low.contains("trustarc")
-                {
-                    return 2u8
+                let ln: u64 = low.len()
+                let has_cmp: bool = ln >= 3 && low.contains("cmp")
+                if ln >= 6 {
+                    if low.contains("onetrust") || low.contains("didomi")
+                        || low.contains("cookiebot") || low.contains("trustarc")
+                    {
+                        return 2u8
+                    }
+                    if low.contains(" ") {
+                        if has_cmp && (low.contains("mol ads cmp") || low.contains("qc cmp")) {
+                            return 2u8
+                        }
+                        if ln >= 10 {
+                            if low.contains("consent")
+                                && (low.contains("consent modal")
+                                    || low.contains("consent settings")
+                                    || low.contains("consent manager")
+                                    || low.contains("cookie consent")
+                                    || low.contains("gdpr consent"))
+                            {
+                                return 2u8
+                            }
+                            if low.contains("privacy")
+                                && (low.contains("privacy manager")
+                                    || low.contains("privacy settings"))
+                            {
+                                return 2u8
+                            }
+                            if low.contains("cookie settings") || low.contains("gdpr modal") {
+                                return 2u8
+                            }
+                            if low.contains("settings")
+                                && (low.contains("ad settings")
+                                    || low.contains("advertising settings"))
+                            {
+                                return 2u8
+                            }
+                        }
+                    }
                 }
                 if an == "class" && is_div_or_sec && !cls_has_adv_cue {
-                    if low.contains("cmp") || low.contains("consent")
+                    if has_cmp || (ln >= 3 && (low.contains("consent")
                         || low.contains("ads") || low.contains("tab")
                         || low.contains("modal") || low.contains("overlay")
-                        || low.contains("privacy")
+                        || low.contains("privacy")))
                     {
                         cls_has_adv_cue = true
                     }
                 }
-                if low.contains("cmp") {
-                    let n: u64 = low.len()
+                if has_cmp {
                     let j: u64 = 0
-                    while j < n {
-                        while j < n && low.byte(j) == ' ' {
+                    while j < ln {
+                        while j < ln && low.byte(j) == ' ' {
                             j += 1
                         }
                         let st: u64 = j
-                        while j < n && low.byte(j) != ' ' {
+                        while j < ln && low.byte(j) != ' ' {
                             j += 1
                         }
-                        if j > st && low[st..j] == "cmp" {
+                        if j - st == 3 && low[st..j] == "cmp" {
                             return 2u8
                         }
                     }
                 }
-                if check_heavy && !matched_heavy && low_heavy_boilerplate_match(low, comments_only) {
+                if check_heavy && !matched_heavy && ln >= 4
+                    && low_heavy_boilerplate_match(low, comments_only)
+                {
                     matched_heavy = true
                 }
             }
@@ -907,21 +1238,42 @@ priv fn is_cmp_consent_modal(dom: HtmlDom, nd: HtmlNode) -> bool {
 
 /// Detect short metadata/dateline/photo-credit/tags cues in normalized `class` or `id`.
 priv fn is_meta_credit_class(raw: str) -> bool {
-    if raw.is_empty() {
+    if raw.len() < 6 {
         return false
     }
     let low: str = normalize_attr_lower(raw)
-    low.contains("byline") || low.contains("dateline")
-        || low.contains("timestamp") || low.contains("publish date")
-        || low.contains("published date") || low.contains("post date")
-        || low.contains("article date") || low.contains("entry date")
-        || low.contains("updated date") || low.contains("photo credit")
-        || low.contains("image credit") || low.contains("img caption")
-        || low.contains("featured image source") || low.contains("author name")
-        || low.contains("article meta") || low.contains("post meta")
-        || low.contains("entry meta") || low.contains("story meta")
-        || low.contains("article tags") || low.contains("post tags")
-        || low.contains("entry tags")
+    if low.contains("byline") || low.contains("dateline") || low.contains("timestamp") {
+        return true
+    }
+    if low.len() < 9 || !low.contains(" ") {
+        return false
+    }
+    if low.contains("date")
+        && (low.contains("publish date") || low.contains("published date")
+            || low.contains("post date") || low.contains("article date")
+            || low.contains("entry date") || low.contains("updated date"))
+    {
+        return true
+    }
+    if low.contains("meta")
+        && (low.contains("article meta") || low.contains("post meta")
+            || low.contains("entry meta") || low.contains("story meta"))
+    {
+        return true
+    }
+    if low.contains("tags")
+        && (low.contains("article tags") || low.contains("post tags")
+            || low.contains("entry tags"))
+    {
+        return true
+    }
+    if low.contains("credit")
+        && (low.contains("photo credit") || low.contains("image credit"))
+    {
+        return true
+    }
+    low.contains("img caption") || low.contains("featured image source")
+        || low.contains("author name")
 }
 
 priv fn node_is_meta_credit(dom: HtmlDom, nd: HtmlNode) -> bool {
@@ -1349,14 +1701,16 @@ priv fn has_price_token(s: str) -> bool {
 
 /// Check utility/callout styling cues for inline ad boxes inside flat article prose flows.
 priv fn str_has_callout_utility(raw: str) -> bool {
-    if raw.is_empty() {
+    if raw.len() < 2 {
         return false
     }
     let low: str = ascii_lower(raw)
-    if low.contains("text-xs") || low.contains("border-amber") || low.contains("bg-amber") {
+    let n: u64 = low.len()
+    if n >= 7 && (low.contains("text-xs")
+        || (low.contains("amber") && (low.contains("border-amber") || low.contains("bg-amber"))))
+    {
         return true
     }
-    let n: u64 = low.len()
     let i: u64 = 0
     while i < n {
         while i < n && is_attr_delim(low.byte(i)) {
@@ -1366,12 +1720,23 @@ priv fn str_has_callout_utility(raw: str) -> bool {
         while i < n && !is_attr_delim(low.byte(i)) {
             i += 1
         }
-        if i > st {
-            let tok: str = low[st..i]
-            if tok == "ad" || tok == "ads" || tok == "promo"
-                || tok == "sponsor" || tok == "sponsored"
-            {
-                return true
+        let tl: u64 = i - st
+        if tl >= 2 && tl <= 9 {
+            let b0: u8 = low.byte(st)
+            if b0 == 'a' {
+                if tl <= 3 && (low[st..i] == "ad" || low[st..i] == "ads") {
+                    return true
+                }
+            } else if b0 == 'p' {
+                if tl == 5 && low[st..i] == "promo" {
+                    return true
+                }
+            } else if b0 == 's' {
+                if (tl == 7 && low[st..i] == "sponsor")
+                    || (tl == 9 && low[st..i] == "sponsored")
+                {
+                    return true
+                }
             }
         }
     }

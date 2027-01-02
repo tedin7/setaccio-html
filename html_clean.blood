@@ -14405,6 +14405,154 @@ priv fn is_trailing_author_bio(
     }
 }
 
+/// Wave 36C: Length-prefixed byte pool for Wave 36A flat-comment dividers, cues,
+/// and default-mode closed-comment tail phrases (450 B, zero duplicates).
+priv const FLAT_CMT_POOL: [u8; 450] = [
+    8, 99, 111, 109, 109, 101, 110, 116, 115, 7, 114, 101, 115, 112, 111, 110,
+    100, 14, 99, 111, 109, 109, 101, 110, 116, 115, 101, 99, 116, 105, 111, 110,
+    15, 99, 111, 109, 109, 101, 110, 116, 45, 115, 101, 99, 116, 105, 111, 110,
+    15, 99, 111, 109, 109, 101, 110, 116, 95, 115, 101, 99, 116, 105, 111, 110,
+    15, 114, 101, 97, 100, 101, 114, 45, 99, 111, 109, 109, 101, 110, 116, 115,
+    15, 114, 101, 97, 100, 101, 114, 95, 99, 111, 109, 109, 101, 110, 116, 115,
+    14, 99, 111, 109, 109, 101, 110, 116, 115, 95, 105, 110, 116, 114, 111, 15,
+    99, 111, 109, 109, 101, 110, 116, 115, 45, 104, 101, 97, 100, 101, 114, 14,
+    99, 111, 109, 109, 101, 110, 116, 115, 45, 116, 105, 116, 108, 101, 14, 99,
+    111, 109, 109, 101, 110, 116, 45, 104, 101, 97, 100, 101, 114, 16, 99, 111,
+    109, 109, 101, 110, 116, 115, 45, 104, 101, 97, 100, 105, 110, 103, 37, 118,
+    105, 101, 119, 115, 32, 101, 120, 112, 114, 101, 115, 115, 101, 100, 32, 105,
+    110, 32, 116, 104, 101, 32, 99, 111, 110, 116, 101, 110, 116, 115, 32, 97,
+    98, 111, 118, 101, 28, 110, 111, 32, 108, 111, 110, 103, 101, 114, 32, 97,
+    99, 99, 101, 112, 116, 105, 110, 103, 32, 99, 111, 109, 109, 101, 110, 116,
+    115, 23, 99, 111, 109, 109, 101, 110, 116, 115, 32, 97, 114, 101, 32, 110,
+    111, 119, 32, 99, 108, 111, 115, 101, 100, 19, 114, 101, 112, 111, 114, 116,
+    32, 116, 104, 105, 115, 32, 99, 111, 109, 109, 101, 110, 116, 7, 115, 97,
+    105, 100, 46, 46, 46, 14, 112, 111, 115, 116, 32, 97, 32, 99, 111, 109,
+    109, 101, 110, 116, 13, 108, 101, 97, 118, 101, 32, 97, 32, 114, 101, 112,
+    108, 121, 22, 114, 101, 109, 101, 109, 98, 101, 114, 32, 112, 101, 114, 115,
+    111, 110, 97, 108, 32, 105, 110, 102, 111, 26, 110, 111, 32, 99, 111, 109,
+    109, 101, 110, 116, 115, 32, 102, 111, 114, 32, 116, 104, 105, 115, 32, 101,
+    110, 116, 114, 121, 33, 99, 111, 109, 109, 101, 110, 116, 115, 32, 116, 111,
+    32, 116, 104, 105, 115, 32, 101, 110, 116, 114, 121, 32, 97, 114, 101, 32,
+    99, 108, 111, 115, 101, 100, 25, 114, 101, 112, 111, 114, 116, 32, 111, 102,
+    102, 101, 110, 115, 105, 118, 101, 32, 99, 111, 109, 109, 101, 110, 116, 115,
+    17, 111, 112, 116, 105, 111, 110, 115, 32, 116, 111, 32, 108, 111, 103, 32,
+    105, 110
+]
+priv const FCMT_ID_LV1_ST: u64 = 0
+priv const FCMT_ID_LV1_EN: u64 = 9
+priv const FCMT_ID_LV2_ST: u64 = 9
+priv const FCMT_ID_LV2_EN: u64 = 127
+priv const FCMT_CLS_LV2_ST: u64 = 96
+priv const FCMT_CLS_LV2_EN: u64 = 174
+priv const FCMT_TAIL_ST: u64 = 174
+priv const FCMT_TAIL_EN: u64 = 241
+priv const FCMT_DIV_TXT_ST: u64 = 174
+priv const FCMT_DIV_TXT_EN: u64 = 265
+priv const FCMT_CUE_ST: u64 = 212
+priv const FCMT_CUE_EN: u64 = 450
+
+/// Zero-alloc case-insensitive exact-token match against `FLAT_CMT_POOL[pool_st..pool_en]`.
+priv fn flat_cmt_pool_eq_ci_range(bs: [u8], tok_st: u64, tok_en: u64, pool_st: u64, pool_en: u64) -> bool {
+    let tl: u64 = tok_en - tok_st
+    let p: u64 = pool_st
+    while p < pool_en {
+        let m: u64 = FLAT_CMT_POOL[p].to_u64()
+        let base: u64 = p + 1
+        if m == tl {
+            let j: u64 = 0
+            while j < m && to_lower_ascii(bs[tok_st + j]) == FLAT_CMT_POOL[base + j] {
+                j += 1
+            }
+            if j == m {
+                return true
+            }
+        }
+        p = base + m
+    }
+    false
+}
+
+/// Zero-alloc exact-byte substring scan across `FLAT_CMT_POOL[pool_st..pool_en]`.
+priv fn flat_cmt_pool_contains_exact(bs: [u8], pool_st: u64, pool_en: u64) -> bool {
+    let n: u64 = bs.len()
+    let p: u64 = pool_st
+    while p < pool_en {
+        let m: u64 = FLAT_CMT_POOL[p].to_u64()
+        let base: u64 = p + 1
+        if n >= m {
+            let b0: u8 = FLAT_CMT_POOL[base]
+            let lim: u64 = n - m + 1
+            let i: u64 = 0
+            while i < lim {
+                if bs[i] == b0 {
+                    let j: u64 = 1
+                    while j < m && bs[i + j] == FLAT_CMT_POOL[base + j] {
+                        j += 1
+                    }
+                    if j == m {
+                        return true
+                    }
+                }
+                i += 1
+            }
+        }
+        p = base + m
+    }
+    false
+}
+
+/// Wave 36C: Fast zero-copy prefilter for inline-text Trigger A2 candidates.
+/// Returns `false` only when raw bytes cannot match any `PHF_CMT_HEADING`,
+/// `<digits> comment(s)`, or `FLAT_CMT_POOL` divider phrase.
+priv fn bytes_may_be_comment_divider_text_ci(bs: [u8]) -> bool {
+    let n: u64 = bs.len()
+    if n < 3 {
+        return false
+    }
+    if n > 192 {
+        return true
+    }
+    let i: u64 = 0
+    while i < n {
+        let b0: u8 = bs[i]
+        if b0 >= 0x80u8 || b0 == '&' {
+            return true
+        }
+        let c0: u8 = to_lower_ascii(b0)
+        if i + 3 <= n && (c0 == 'c' || c0 == 'k')
+            && to_lower_ascii(bs[i + 1]) == 'o'
+            && to_lower_ascii(bs[i + 2]) == 'm'
+        {
+            return true
+        }
+        if i + 4 <= n {
+            if c0 == 'r'
+                && to_lower_ascii(bs[i + 1]) == 'e'
+                && to_lower_ascii(bs[i + 2]) == 'p'
+                && to_lower_ascii(bs[i + 3]) == 'l'
+            {
+                return true
+            }
+            if c0 == 'd'
+                && to_lower_ascii(bs[i + 1]) == 'i'
+                && to_lower_ascii(bs[i + 2]) == 's'
+                && to_lower_ascii(bs[i + 3]) == 'c'
+            {
+                return true
+            }
+            if c0 == 'v'
+                && to_lower_ascii(bs[i + 1]) == 'i'
+                && to_lower_ascii(bs[i + 2]) == 'e'
+                && to_lower_ascii(bs[i + 3]) == 'w'
+            {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
 /// Wave 36A: Returns `2u8` for an unambiguous flat-sibling comment-section divider
 /// in `id`/`name`/`class`, `1u8` for generic `id`/`name="comments"` (requiring sibling
 /// corroboration so programming-language docs like `<h2 id="comments">Comments</h2>`
@@ -14435,19 +14583,11 @@ priv fn attr_flat_comment_divider_level(raw: str, sdom: SpanDom, nd: SpanNode) -
                 }
                 let tl: u64 = en - st
                 if tl >= 7 && tl <= 15 {
-                    if tl == 8 && bytes_eq_ci_range(bs, st, en, "comments") {
+                    if tl == 8 && flat_cmt_pool_eq_ci_range(bs, st, en, FCMT_ID_LV1_ST, FCMT_ID_LV1_EN) {
                         if best < 1u8 {
                             best = 1u8
                         }
-                    } else if (tl == 7 && bytes_eq_ci_range(bs, st, en, "respond"))
-                        || (tl == 14 && (bytes_eq_ci_range(bs, st, en, "commentsection")
-                            || bytes_eq_ci_range(bs, st, en, "comments_intro")))
-                        || (tl == 15 && (bytes_eq_ci_range(bs, st, en, "comment-section")
-                            || bytes_eq_ci_range(bs, st, en, "comment_section")
-                            || bytes_eq_ci_range(bs, st, en, "reader-comments")
-                            || bytes_eq_ci_range(bs, st, en, "reader_comments")
-                            || bytes_eq_ci_range(bs, st, en, "comments-header")))
-                    {
+                    } else if flat_cmt_pool_eq_ci_range(bs, st, en, FCMT_ID_LV2_ST, FCMT_ID_LV2_EN) {
                         return 2u8
                     }
                 }
@@ -14467,11 +14607,8 @@ priv fn attr_flat_comment_divider_level(raw: str, sdom: SpanDom, nd: SpanNode) -
                         i += 1
                     }
                     let tl: u64 = i - st
-                    if (tl == 14 && (bytes_eq_ci_range(bs, st, i, "comments-title")
-                            || bytes_eq_ci_range(bs, st, i, "comments_intro")
-                            || bytes_eq_ci_range(bs, st, i, "comment-header")))
-                        || (tl == 15 && bytes_eq_ci_range(bs, st, i, "comments-header"))
-                        || (tl == 16 && bytes_eq_ci_range(bs, st, i, "comments-heading"))
+                    if tl >= 14 && tl <= 16
+                        && flat_cmt_pool_eq_ci_range(bs, st, i, FCMT_CLS_LV2_ST, FCMT_CLS_LV2_EN)
                     {
                         return 2u8
                     }
@@ -14568,9 +14705,7 @@ priv fn bytes_is_flat_comment_divider_text(low_bs: [u8]) -> bool {
     if n < 20 || n > 128 {
         return false
     }
-    bytes_contains_exact(low_bs, "comments are now closed")
-        || bytes_contains_exact(low_bs, "no longer accepting comments")
-        || bytes_contains_exact(low_bs, "views expressed in the contents above")
+    flat_cmt_pool_contains_exact(low_bs, FCMT_DIV_TXT_ST, FCMT_DIV_TXT_EN)
 }
 
 /// Wave 36A: True when lowercased text contains a comment-item attribution cue
@@ -14630,18 +14765,8 @@ priv fn bytes_has_comment_item_text_cue(low_bs: [u8]) -> bool {
     if n < 7 {
         return false
     }
-    bytes_contains_exact(low_bs, "report this comment")
-        || bytes_has_posted_by_meta(low_bs)
-        || bytes_contains_exact(low_bs, "said...")
-        || bytes_contains_exact(low_bs, "post a comment")
-        || bytes_contains_exact(low_bs, "leave a reply")
-        || bytes_contains_exact(low_bs, "remember personal info")
-        || bytes_contains_exact(low_bs, "comments are now closed")
-        || bytes_contains_exact(low_bs, "no longer accepting comments")
-        || bytes_contains_exact(low_bs, "no comments for this entry")
-        || bytes_contains_exact(low_bs, "comments to this entry are closed")
-        || bytes_contains_exact(low_bs, "report offensive comments")
-        || bytes_contains_exact(low_bs, "options to log in")
+    bytes_has_posted_by_meta(low_bs)
+        || flat_cmt_pool_contains_exact(low_bs, FCMT_CUE_ST, FCMT_CUE_EN)
 }
 
 /// Wave 36A: Exact whitespace-separated CSS `class` token check (case-insensitive).
@@ -14729,7 +14854,7 @@ priv fn is_strong_comment_item_sibling(
             return true
         }
     }
-    if tc > 0 && tc <= 2500 {
+    if sst.link_count >= 1u16 && tc >= 19 && tc <= 2500 {
         collect_node_text_bounded_into(
             raw, sdom, keep, slot, elem_stats, text_ovf, s, 1200, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
         )
@@ -14948,63 +15073,73 @@ priv fn run_pass3b_truncate_flat_comments(
                         || ch_tid == TAG_P || ch_tid == TAG_DIV
                         || ch_tid == TAG_B || ch_tid == TAG_STRONG || ch_tid == TAG_SPAN
                     if is_a2_tag {
-                        collect_node_text_bounded_into(
-                            raw, sdom, keep, slot, elem_stats, text_ovf, ch, 128, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
-                        )
-                        let low_raw: str = txt_buf.to_str() catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
-                        let low_t: str = low_raw.trim()
-                        let low_bs: [u8] = low_t
-                        let is_closed_div_txt: bool = bytes_is_flat_comment_divider_text(low_bs)
-                        if is_comment_section_heading(low_t) || is_closed_div_txt {
-                            let corrob: bool = is_closed_div_txt
-                            let saw_prot: bool = false
-                            let la: u64 = ch_nd.next_sibling.to_u64()
-                            let la_seen: u64 = 0
-                            let la_steps: u64 = 0
-                            while la != 0 && la < n && la_seen < 8 && la_steps < 48 {
-                                la_steps += 1
-                                let la_nd: SpanNode = span_node(sdom, la)
-                                if keep[la] {
-                                    let la_elem: bool = span_node_is_elem(la_nd)
-                                    let la_txt: bool = span_node_is_text(la_nd)
-                                    if la_elem && is_protected_flat_sibling(raw, sdom, flags, keep, slot, elem_stats, text_ovf, la) {
-                                        saw_prot = true
-                                        break
-                                    }
-                                    let la_tc: u64 = if la_elem {
-                                        elem_stat(sdom, slot, elem_stats, la).total_chars.to_u64()
-                                    } else if la_txt {
-                                        text_char_punct(slot, text_ovf, la).0.to_u64()
-                                    } else {
-                                        0
-                                    }
-                                    let la_cid: bool = la_elem && attr_is_c_digits_comment_id(raw, sdom, la_nd)
-                                    if la_tc > 0 || la_cid {
-                                        la_seen += 1
-                                        if !corrob {
-                                            if la_elem && is_strong_comment_item_sibling(
-                                                raw, sdom, flags, keep, slot, elem_stats, text_ovf, la,
-                                                mut txt_buf, mut dfs_stack, mut dfs_tmp,
-                                            ) {
-                                                corrob = true
-                                            } else if la_tc > 0 && (la_txt || la_tc <= 600) {
-                                                collect_node_text_bounded_into(
-                                                    raw, sdom, keep, slot, elem_stats, text_ovf, la, 400, true,
+                        let skip_a2_txt: bool = false
+                        if span_node_has_inline_text(ch_nd) {
+                            let raw_v: view str = span_text_view(raw, sdom, ch_nd)
+                            let raw_bs: [u8] = raw_v
+                            if !bytes_may_be_comment_divider_text_ci(raw_bs) {
+                                skip_a2_txt = true
+                            }
+                        }
+                        if !skip_a2_txt {
+                            collect_node_text_bounded_into(
+                                raw, sdom, keep, slot, elem_stats, text_ovf, ch, 128, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
+                            )
+                            let low_raw: str = txt_buf.to_str() catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
+                            let low_t: str = low_raw.trim()
+                            let low_bs: [u8] = low_t
+                            let is_closed_div_txt: bool = bytes_is_flat_comment_divider_text(low_bs)
+                            if is_comment_section_heading(low_t) || is_closed_div_txt {
+                                let corrob: bool = is_closed_div_txt
+                                let saw_prot: bool = false
+                                let la: u64 = ch_nd.next_sibling.to_u64()
+                                let la_seen: u64 = 0
+                                let la_steps: u64 = 0
+                                while la != 0 && la < n && la_seen < 8 && la_steps < 48 {
+                                    la_steps += 1
+                                    let la_nd: SpanNode = span_node(sdom, la)
+                                    if keep[la] {
+                                        let la_elem: bool = span_node_is_elem(la_nd)
+                                        let la_txt: bool = span_node_is_text(la_nd)
+                                        if la_elem && is_protected_flat_sibling(raw, sdom, flags, keep, slot, elem_stats, text_ovf, la) {
+                                            saw_prot = true
+                                            break
+                                        }
+                                        let la_tc: u64 = if la_elem {
+                                            elem_stat(sdom, slot, elem_stats, la).total_chars.to_u64()
+                                        } else if la_txt {
+                                            text_char_punct(slot, text_ovf, la).0.to_u64()
+                                        } else {
+                                            0
+                                        }
+                                        let la_cid: bool = la_elem && attr_is_c_digits_comment_id(raw, sdom, la_nd)
+                                        if la_tc > 0 || la_cid {
+                                            la_seen += 1
+                                            if !corrob {
+                                                if la_elem && is_strong_comment_item_sibling(
+                                                    raw, sdom, flags, keep, slot, elem_stats, text_ovf, la,
                                                     mut txt_buf, mut dfs_stack, mut dfs_tmp,
-                                                )
-                                                if bytes_has_comment_item_text_cue(txt_buf.view_of()) {
+                                                ) {
                                                     corrob = true
+                                                } else if la_tc > 0 && (la_txt || la_tc <= 600) {
+                                                    collect_node_text_bounded_into(
+                                                        raw, sdom, keep, slot, elem_stats, text_ovf, la, 400, true,
+                                                        mut txt_buf, mut dfs_stack, mut dfs_tmp,
+                                                    )
+                                                    if bytes_has_comment_item_text_cue(txt_buf.view_of()) {
+                                                        corrob = true
+                                                    }
                                                 }
                                             }
                                         }
                                     }
+                                    la = la_nd.next_sibling.to_u64()
                                 }
-                                la = la_nd.next_sibling.to_u64()
-                            }
-                            if corrob && !saw_prot {
-                                cut_node = ch
-                                should_cut = true
-                                break
+                                if corrob && !saw_prot {
+                                    cut_node = ch
+                                    should_cut = true
+                                    break
+                                }
                             }
                         }
                     }
@@ -15085,6 +15220,139 @@ priv fn run_pass3b_truncate_flat_comments(
     true
 }
 
+/// Wave 36C: Descend up to 4 nested dominant (`>= 85%` chars) wrapper containers.
+/// Writes the chain into `desc_chain[0..desc_len]` and returns `desc_len` (`1..=5`).
+priv fn descend_envelope_wrapper_chain(
+    sdom: SpanDom,
+    flags: [u16],
+    keep: [bool],
+    slot: [u32],
+    elem_stats: [NodeStats],
+    include_comments: bool,
+    allow_form: bool,
+    out_cur: u64,
+    mut desc_chain: [u64],
+) -> u64 {
+    let n: u64 = span_node_count(sdom)
+    let env_idx: u64 = out_cur
+    desc_chain[0] = out_cur
+    let desc_len: u64 = 1
+    let w_steps: u64 = 0
+    while w_steps < 4 {
+        w_steps += 1
+        let env_nd: SpanNode = span_node(sdom, env_idx)
+        let env_tc: u64 = elem_stat(sdom, slot, elem_stats, env_idx).total_chars.to_u64()
+        let dom_ch: u64 = env_idx
+        let ch_w: u64 = span_first_child(env_nd)
+        while ch_w != 0 && ch_w < n {
+            if ch_w > env_idx && keep[ch_w] {
+                let ch_nd: SpanNode = span_node(sdom, ch_w)
+                let ch_tid: u8 = span_node_tag_id(ch_nd)
+                if span_node_is_elem(ch_nd)
+                    && !(!include_comments && (flags[ch_w] & F_COMMENT_BOX) != 0u16)
+                    && (ch_tid == TAG_DIV || ch_tid == TAG_SECTION
+                        || ch_tid == TAG_ARTICLE || ch_tid == TAG_MAIN
+                        || (allow_form && ch_tid == TAG_FORM))
+                    && elem_stat(sdom, slot, elem_stats, ch_w).total_chars.to_u64() * 100 >= env_tc * 85
+                {
+                    dom_ch = ch_w
+                    break
+                }
+            }
+            ch_w = span_node(sdom, ch_w).next_sibling.to_u64()
+        }
+        if dom_ch == env_idx {
+            break
+        }
+        env_idx = dom_ch
+        desc_chain[desc_len] = env_idx
+        desc_len += 1
+    }
+    desc_len
+}
+
+/// Wave 36C: Shared inner/outer tail-boilerplate classifier for `run_pass3b_trim_envelope`.
+/// Returns `(is_boilerplate, needs_author_bio_check)`.
+/// `extract_page_author_view` is kept cold in the caller and run only when `needs_author_bio_check`.
+priv fn is_pass3b_tail_boilerplate(
+    raw: str,
+    sdom: SpanDom,
+    flags: [u16],
+    keep: [bool],
+    slot: [u32],
+    elem_stats: [NodeStats],
+    text_ovf: [TextOvf],
+    include_comments: bool,
+    ch: u64,
+    container_tc: u64,
+    has_pruned_tail: bool,
+    allow_bio: bool,
+    mut txt_buf: std.bytes.Bytes,
+    mut dfs_stack: Vec<u64>,
+    mut dfs_tmp: Vec<u64>,
+) -> (bool, bool) {
+    let ch_st: NodeStats = elem_stat(sdom, slot, elem_stats, ch)
+    let ch_nd: SpanNode = span_node(sdom, ch)
+    let is_tail_cmt: bool = !include_comments
+        && ns_h1_count(ch_st) == 0u8 && ch_st.table_count == 0u8
+        && !is_article_body_attr(raw, sdom, ch_nd)
+        && !has_positive_article_attr(raw, sdom, ch_nd)
+        && node_may_be_comment_attr(raw, sdom, ch_nd)
+        && is_pure_comment_container(raw, sdom, ch_nd)
+    if is_tail_cmt {
+        return (true, false)
+    }
+    if ns_h1_count(ch_st) > 0u8 || ns_has_bq(ch_st) || ch_st.code_count > 0u16 || ch_st.table_count > 0u8
+        || (include_comments && ((flags[ch] & F_COMMENT_BOX) != 0u16
+            || has_direct_kept_comment_box(sdom, flags, keep, ch)))
+    {
+        return (false, false)
+    }
+    let ch_tid: u8 = span_node_tag_id(ch_nd)
+    let ch_tf: u16 = span_node_tag_flags(ch_nd)
+    let ch_tc: u64 = ch_st.total_chars.to_u64()
+    let ch_lc: u64 = ch_st.link_chars.to_u64()
+    let is_pure_link: bool = ch_st.link_count >= 1u16 && ch_tc < 180 && ch_lc * 100 >= ch_tc * 80
+    let is_bp_attr: bool = ch_tc < 600
+        && (node_boilerplate_attr_level(raw, sdom, ch_nd) >= 1 || node_is_meta_credit(raw, sdom, ch_nd))
+    // DR #1 Section 4.2: language-agnostic trailing dangling heading amputation
+    let is_dangling_heading: bool = (ch_tf & TF_HEADING) != 0u16
+        && ch_tid != TAG_H1
+        && ch_st.p_count == 0u16
+        && ch_tc < 140
+    if is_pure_link || is_bp_attr || is_dangling_heading {
+        return (true, false)
+    }
+    if ch_tc < 280 {
+        collect_node_text_bounded_into(
+            raw, sdom, keep, slot, elem_stats, text_ovf, ch, 300, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
+        )
+        let low_raw_t: str = txt_buf.to_str() catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
+        let low_t: str = low_raw_t.trim()
+        let is_tail_marker: bool = ch_tc < 140 && is_tail_cutoff_marker(low_t, ch_st.p_count.to_u64())
+        let low_tb: [u8] = low_t
+        let is_tail_blurb: bool = bytes_is_trailing_blurb(low_tb)
+            || (!include_comments && flat_cmt_pool_contains_exact(low_tb, FCMT_TAIL_ST, FCMT_TAIL_EN))
+        let is_short_non_prose_heading: bool = has_pruned_tail
+            && ch_st.p_count == 0u16
+            && ch_tc < 80
+            && (ch_tid == TAG_H2 || ch_tid == TAG_H3 || ch_tid == TAG_H4
+                || ch_tid == TAG_P || ch_tid == TAG_DIV || ch_tid == TAG_SPAN)
+            && is_tail_cutoff_marker(low_t, 0)
+        if is_tail_marker || is_tail_blurb || is_short_non_prose_heading {
+            return (true, false)
+        }
+    }
+    if allow_bio
+        && ch_tc >= 30 && ch_tc <= 560 && container_tc >= 500
+        && (ch_tid == TAG_DIV || ch_tid == TAG_SECTION || ch_tid == TAG_P
+            || ch_tid == TAG_ASIDE || ch_tid == TAG_ADDRESS || ch_tid == TAG_FOOTER)
+    {
+        return (false, true)
+    }
+    (false, false)
+}
+
 /// Pass 3b: Two-pointer `[head -> ... <- tail]` contiguous prose envelope trimmer,
 /// sibling comment attachment, and surviving-character count.
 /// Returns `(final_root, surviving_chars)`.
@@ -15104,42 +15372,14 @@ priv fn run_pass3b_trim_envelope(
     let pass3b_pruned: bool = false
     let cur_st0: NodeStats = elem_stat(sdom, slot, elem_stats, out_cur)
     if cur_st0.p_count >= 3u16 && cur_st0.total_chars >= 300u32 && cur_st0.table_count == 0u8 {
-        let txt_buf = std.bytes.Bytes.with_capacity(256)
-        let dfs_stack: Vec<u64> = Vec.with_capacity(16)
-        let dfs_tmp: Vec<u64> = Vec.with_capacity(16)
-        let env_idx: u64 = out_cur
+        let txt_buf = std.bytes.Bytes.new()
+        let dfs_stack: Vec<u64> = []
+        let dfs_tmp: Vec<u64> = []
         let desc_chain: [u64; 5] = [0u64; 5]
-        desc_chain[0] = out_cur
-        let desc_len: u64 = 1
-        let w_steps: u64 = 0
-        while w_steps < 4 {
-            w_steps += 1
-            let env_nd: SpanNode = span_node(sdom, env_idx)
-            let env_tc: u64 = elem_stat(sdom, slot, elem_stats, env_idx).total_chars.to_u64()
-            let dom_ch: u64 = env_idx
-            let ch_w: u64 = span_first_child(env_nd)
-            while ch_w != 0 && ch_w < n {
-                if ch_w > env_idx && keep[ch_w] {
-                    let ch_nd: SpanNode = span_node(sdom, ch_w)
-                    if span_node_is_elem(ch_nd)
-                        && !(!include_comments && (flags[ch_w] & F_COMMENT_BOX) != 0u16)
-                        && (span_node_tag_id(ch_nd) == TAG_DIV || span_node_tag_id(ch_nd) == TAG_SECTION
-                            || span_node_tag_id(ch_nd) == TAG_ARTICLE || span_node_tag_id(ch_nd) == TAG_MAIN)
-                        && elem_stat(sdom, slot, elem_stats, ch_w).total_chars.to_u64() * 100 >= env_tc * 85
-                    {
-                        dom_ch = ch_w
-                        break
-                    }
-                }
-                ch_w = span_node(sdom, ch_w).next_sibling.to_u64()
-            }
-            if dom_ch == env_idx {
-                break
-            }
-            env_idx = dom_ch
-            desc_chain[desc_len] = env_idx
-            desc_len += 1
-        }
+        let desc_len: u64 = descend_envelope_wrapper_chain(
+            sdom, flags, keep, slot, elem_stats, include_comments, false, out_cur, mut desc_chain,
+        )
+        let env_idx: u64 = desc_chain[desc_len - 1]
 
         let env_node: SpanNode = span_node(sdom, env_idx)
         let env_tc_final: u64 = elem_stat(sdom, slot, elem_stats, env_idx).total_chars.to_u64()
@@ -15212,60 +15452,13 @@ priv fn run_pass3b_trim_envelope(
             if !keep[ch] {
                 continue
             }
-            let ch_st: NodeStats = elem_stat(sdom, slot, elem_stats, ch)
-            let ch_nd: SpanNode = span_node(sdom, ch)
-            let is_tail_cmt: bool = !include_comments
-                && ns_h1_count(ch_st) == 0u8 && ch_st.table_count == 0u8
-                && !is_article_body_attr(raw, sdom, ch_nd)
-                && !has_positive_article_attr(raw, sdom, ch_nd)
-                && node_may_be_comment_attr(raw, sdom, ch_nd)
-                && is_pure_comment_container(raw, sdom, ch_nd)
-            if !is_tail_cmt && (ns_h1_count(ch_st) > 0u8 || ns_has_bq(ch_st) || ch_st.code_count > 0u16 || ch_st.table_count > 0u8
-                || (include_comments && ((flags[ch] & F_COMMENT_BOX) != 0u16
-                    || has_direct_kept_comment_box(sdom, flags, keep, ch))))
-            {
-                break
-            }
-            let ch_tid: u8 = span_node_tag_id(ch_nd)
-            let ch_tf: u16 = span_node_tag_flags(ch_nd)
-            let ch_tc: u64 = ch_st.total_chars.to_u64()
-            let ch_lc: u64 = ch_st.link_chars.to_u64()
-            let is_pure_link: bool = ch_st.link_count >= 1u16 && ch_tc < 180 && ch_lc * 100 >= ch_tc * 80
-            let is_bp_attr: bool = ch_tc < 600
-                && (node_boilerplate_attr_level(raw, sdom, ch_nd) >= 1 || node_is_meta_credit(raw, sdom, ch_nd))
-            // DR #1 Section 4.2: language-agnostic trailing dangling heading amputation
-            let is_dangling_heading: bool = (ch_tf & TF_HEADING) != 0u16
-                && ch_tid != TAG_H1
-                && ch_st.p_count == 0u16
-                && ch_tc < 140
-            let is_trailing_bp: bool = is_pure_link || is_bp_attr || is_dangling_heading || is_tail_cmt
-            if !is_trailing_bp && ch_tc < 280 {
-                collect_node_text_bounded_into(
-                    raw, sdom, keep, slot, elem_stats, text_ovf, ch, 300, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
-                )
-                let low_raw_t: str = txt_buf.to_str() catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
-                let low_t: str = low_raw_t.trim()
-                let is_tail_marker: bool = ch_tc < 140 && is_tail_cutoff_marker(low_t, ch_st.p_count.to_u64())
-                let low_tb: [u8] = low_t
-                let is_tail_blurb: bool = bytes_is_trailing_blurb(low_tb)
-                    || (!include_comments
-                        && (bytes_contains_exact(low_tb, "no longer accepting comments")
-                            || bytes_contains_exact(low_tb, "views expressed in the contents above")))
-                let is_short_non_prose_heading: bool = pruned_tail_count >= 1
-                    && ch_st.p_count == 0u16
-                    && ch_tc < 80
-                    && (ch_tid == TAG_H2 || ch_tid == TAG_H3 || ch_tid == TAG_H4
-                        || ch_tid == TAG_P || ch_tid == TAG_DIV || ch_tid == TAG_SPAN)
-                    && is_tail_cutoff_marker(low_t, 0)
-                if is_tail_marker || is_tail_blurb || is_short_non_prose_heading {
-                    is_trailing_bp = true
-                }
-            }
-            if !is_trailing_bp && bio_pruned_count < 2
-                && ch_tc >= 30 && ch_tc <= 560 && env_tc_final >= 500
-                && (ch_tid == TAG_DIV || ch_tid == TAG_SECTION || ch_tid == TAG_P
-                    || ch_tid == TAG_ASIDE || ch_tid == TAG_ADDRESS || ch_tid == TAG_FOOTER)
-            {
+            let tb = is_pass3b_tail_boilerplate(
+                raw, sdom, flags, keep, slot, elem_stats, text_ovf, include_comments,
+                ch, env_tc_final, pruned_tail_count >= 1, bio_pruned_count < 2,
+                mut txt_buf, mut dfs_stack, mut dfs_tmp,
+            )
+            let is_trailing_bp: bool = tb.0
+            if !is_trailing_bp && tb.1 {
                 if !author_loaded {
                     page_author = extract_page_author_view(raw, sdom)
                     author_loaded = true
@@ -15370,60 +15563,13 @@ priv fn run_pass3b_trim_envelope(
                         if !keep[sib] {
                             continue
                         }
-                        let sib_st: NodeStats = elem_stat(sdom, slot, elem_stats, sib)
-                        let sib_nd: SpanNode = span_node(sdom, sib)
-                        let sib_tail_cmt: bool = !include_comments
-                            && ns_h1_count(sib_st) == 0u8 && sib_st.table_count == 0u8
-                            && !is_article_body_attr(raw, sdom, sib_nd)
-                            && !has_positive_article_attr(raw, sdom, sib_nd)
-                            && node_may_be_comment_attr(raw, sdom, sib_nd)
-                            && is_pure_comment_container(raw, sdom, sib_nd)
-                        if !sib_tail_cmt && (ns_h1_count(sib_st) > 0u8 || ns_has_bq(sib_st)
-                            || sib_st.code_count > 0u16 || sib_st.table_count > 0u8
-                            || (include_comments && ((flags[sib] & F_COMMENT_BOX) != 0u16
-                                || has_direct_kept_comment_box(sdom, flags, keep, sib))))
-                        {
-                            break
-                        }
-                        let sib_tid: u8 = span_node_tag_id(sib_nd)
-                        let sib_tf: u16 = span_node_tag_flags(sib_nd)
-                        let sib_tc: u64 = sib_st.total_chars.to_u64()
-                        let sib_lc: u64 = sib_st.link_chars.to_u64()
-                        let sib_pure_link: bool = sib_st.link_count >= 1u16 && sib_tc < 180 && sib_lc * 100 >= sib_tc * 80
-                        let sib_bp_attr: bool = sib_tc < 600
-                            && (node_boilerplate_attr_level(raw, sdom, sib_nd) >= 1 || node_is_meta_credit(raw, sdom, sib_nd))
-                        let sib_dangling_h: bool = (sib_tf & TF_HEADING) != 0u16
-                            && sib_tid != TAG_H1
-                            && sib_st.p_count == 0u16
-                            && sib_tc < 140
-                        let sib_is_bp: bool = sib_pure_link || sib_bp_attr || sib_dangling_h || sib_tail_cmt
-                        if !sib_is_bp && sib_tc < 280 {
-                            collect_node_text_bounded_into(
-                                raw, sdom, keep, slot, elem_stats, text_ovf, sib, 300, true, mut txt_buf, mut dfs_stack, mut dfs_tmp,
-                            )
-                            let low_raw_o: str = txt_buf.to_str() catch { std.Malformed { .. } => bytes_to_str_safe(std.bytes.Bytes.new()) }
-                            let low_o: str = low_raw_o.trim()
-                            let sib_tail_marker: bool = sib_tc < 140 && is_tail_cutoff_marker(low_o, sib_st.p_count.to_u64())
-                            let low_ob: [u8] = low_o
-                            let sib_tail_blurb: bool = bytes_is_trailing_blurb(low_ob)
-                                || (!include_comments
-                                    && (bytes_contains_exact(low_ob, "no longer accepting comments")
-                                        || bytes_contains_exact(low_ob, "views expressed in the contents above")))
-                            let sib_short_h: bool = outer_pruned_tail >= 1
-                                && sib_st.p_count == 0u16
-                                && sib_tc < 80
-                                && (sib_tid == TAG_H2 || sib_tid == TAG_H3 || sib_tid == TAG_H4
-                                    || sib_tid == TAG_P || sib_tid == TAG_DIV || sib_tid == TAG_SPAN)
-                                && is_tail_cutoff_marker(low_o, 0)
-                            if sib_tail_marker || sib_tail_blurb || sib_short_h {
-                                sib_is_bp = true
-                            }
-                        }
-                        if !sib_is_bp && outer_bio_pruned < 2
-                            && sib_tc >= 30 && sib_tc <= 560 && par_tc >= 500
-                            && (sib_tid == TAG_DIV || sib_tid == TAG_SECTION || sib_tid == TAG_P
-                                || sib_tid == TAG_ASIDE || sib_tid == TAG_ADDRESS || sib_tid == TAG_FOOTER)
-                        {
+                        let tb_o = is_pass3b_tail_boilerplate(
+                            raw, sdom, flags, keep, slot, elem_stats, text_ovf, include_comments,
+                            sib, par_tc, outer_pruned_tail >= 1, outer_bio_pruned < 2,
+                            mut txt_buf, mut dfs_stack, mut dfs_tmp,
+                        )
+                        let sib_is_bp: bool = tb_o.0
+                        if !sib_is_bp && tb_o.1 {
                             if !author_loaded {
                                 page_author = extract_page_author_view(raw, sdom)
                                 author_loaded = true
@@ -15475,38 +15621,14 @@ priv fn run_pass3b_trim_envelope(
         }
     } else if !include_comments && cur_st0.total_chars >= 300u32 {
         // Wave 36A: Flat-sibling comment truncation for envelopes with table_count > 0 or p_count < 3
-        let txt_buf = std.bytes.Bytes.with_capacity(256)
-        let dfs_stack: Vec<u64> = Vec.with_capacity(16)
-        let dfs_tmp: Vec<u64> = Vec.with_capacity(16)
-        let env_idx2: u64 = out_cur
-        let w_steps2: u64 = 0
-        while w_steps2 < 4 {
-            w_steps2 += 1
-            let env_nd2: SpanNode = span_node(sdom, env_idx2)
-            let env_tc2: u64 = elem_stat(sdom, slot, elem_stats, env_idx2).total_chars.to_u64()
-            let dom_ch2: u64 = env_idx2
-            let ch_w2: u64 = span_first_child(env_nd2)
-            while ch_w2 != 0 && ch_w2 < n {
-                if ch_w2 > env_idx2 && keep[ch_w2] {
-                    let ch_nd2: SpanNode = span_node(sdom, ch_w2)
-                    if span_node_is_elem(ch_nd2)
-                        && (flags[ch_w2] & F_COMMENT_BOX) == 0u16
-                        && (span_node_tag_id(ch_nd2) == TAG_DIV || span_node_tag_id(ch_nd2) == TAG_SECTION
-                            || span_node_tag_id(ch_nd2) == TAG_ARTICLE || span_node_tag_id(ch_nd2) == TAG_MAIN
-                            || span_node_tag_id(ch_nd2) == TAG_FORM)
-                        && elem_stat(sdom, slot, elem_stats, ch_w2).total_chars.to_u64() * 100 >= env_tc2 * 85
-                    {
-                        dom_ch2 = ch_w2
-                        break
-                    }
-                }
-                ch_w2 = span_node(sdom, ch_w2).next_sibling.to_u64()
-            }
-            if dom_ch2 == env_idx2 {
-                break
-            }
-            env_idx2 = dom_ch2
-        }
+        let txt_buf = std.bytes.Bytes.new()
+        let dfs_stack: Vec<u64> = []
+        let dfs_tmp: Vec<u64> = []
+        let desc_chain2: [u64; 5] = [0u64; 5]
+        let desc_len2: u64 = descend_envelope_wrapper_chain(
+            sdom, flags, keep, slot, elem_stats, include_comments, true, out_cur, mut desc_chain2,
+        )
+        let env_idx2: u64 = desc_chain2[desc_len2 - 1]
         if run_pass3b_truncate_flat_comments(
             raw, sdom, flags, slot, elem_stats, text_ovf, env_idx2, mut keep, mut txt_buf, mut dfs_stack, mut dfs_tmp,
         ) {
